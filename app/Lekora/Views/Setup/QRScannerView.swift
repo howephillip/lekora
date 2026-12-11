@@ -83,8 +83,8 @@ public class ScannerViewController: UIViewController {
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         if let connection = previewView.previewLayer.connection {
-            if connection.isVideoOrientationSupported {
-                connection.videoOrientation = .portrait
+            if connection.isVideoRotationAngleSupported(90) {
+                connection.videoRotationAngle = 90  // portrait
             }
             connection.isEnabled = true
         }
@@ -186,8 +186,8 @@ public class ScannerViewController: UIViewController {
                 self.previewView.previewLayer.session = self.captureSession
                 if let connection = self.previewView.previewLayer.connection {
                     connection.isEnabled = true
-                    if connection.isVideoOrientationSupported {
-                        connection.videoOrientation = .portrait
+                    if connection.isVideoRotationAngleSupported(90) {
+                        connection.videoRotationAngle = 90  // portrait
                     }
                     NSLog("LekoraCamera: previewLayer attached with connection: isEnabled=%d", connection.isEnabled)
                 } else {

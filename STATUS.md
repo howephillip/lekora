@@ -9,9 +9,11 @@ README rewritten as a how-to-use guide (2026-11-17): a section per feature with 
 
 **Phase 2 (complete chat) is complete** (all seven features confirmed on your iPhone, 2026-11-10). **Phase 3 (files both ways) is complete** (confirmed on your iPhone 2026-11-11). **Phase 4 (voice) is complete** (confirmed on your iPhone 2026-11-15): voice notes, hearing replies (with direct streaming voice), hands-free calls, your name for agents, and the fixes from your list. **Phase 5 (artifacts) is complete** (confirmed 2026-11-15), with past chats, offline mode and the fixes from your notes. **Phase 6 (kanban and scheduler) is complete**: the Board (confirmed 2026-11-17) and Cron Jobs (confirmed 2026-11-18).
 
-**Phase 7 (delegation and group chats) is complete** (your go-ahead 2026-11-21): delegation cards confirmed 2026-11-19; group chats tested by you (with @mentions, starting groups from a one-to-one chat, swipe to delete, group details). The limit you parked (only the default agent had Lekora's artifact and file tools) is now being fixed (below). **Phase 8 (analytics, skills, MCP library, Tailscale polish, live calling) has started.**
+**Phase 7 (delegation and group chats) is complete** (your go-ahead 2026-11-21): delegation cards confirmed 2026-11-19; group chats tested by you (with @mentions, starting groups from a one-to-one chat, swipe to delete, group details). The limit you parked (only the default agent had Lekora's artifact and file tools) is fixed (below).
 
-## Built, waiting for your phone check: live calling, part 2 (GPT-Live and Fish Live 3; spec: `docs/live-calls.md`)
+**Phase 8 (analytics, skills, MCP library, Tailscale polish, live calling) is built and confirmed on your phone (2026-12-04)**, apart from two checks: GPT-Live (needs an OpenAI API key on the instance) and live calling part 1 (calls with your agent's own voice: call model, thinking sound, pause and resume). **Next: fine-tuning.**
+
+## Done, confirmed on your phone 2026-12-04 (Fish Live 3; GPT-Live not tried yet, it needs an OpenAI key): live calling, part 2 (GPT-Live and Fish Live 3; spec: `docs/live-calls.md`)
 - **Where:** the call screen's **Engine** menu: Your agent / GPT-Live / Fish Live 3. Kept per agent until changed; switch mid-call.
 - **How they work:** a real-time voice talks with you instantly and asks your agent for anything real. Its turn shows in the chat as usual.
 - **GPT-Live:** your sound goes through your Hermes instance, which holds the OpenAI key. Needs an OpenAI API key on the instance (`OPENAI_API_KEY` in the agent's `.env`); about $0.05/min plus the agent's usage.
@@ -84,7 +86,7 @@ README rewritten as a how-to-use guide (2026-11-17): a section per feature with 
 - **To check on your phone (after updating the plugin):** ask Bruce or Carl for an artifact, in their own chat and in a group.
 - **Rule 7 note:** the skill is Hermes' own way of telling agents about a capability, and agents load it when they need it. If you want it written into AGENTS.md as an exception, the line is in my message.
 
-## Built, waiting for your phone check: Skills (Phase 8, feature 2; spec: `docs/skills.md`)
+## Done, confirmed on your phone 2026-12-04 (add, remove, edit): Skills (Phase 8, feature 2; spec: `docs/skills.md`)
 - **Where (your change, 2026-11-22: not per agent):** left menu › **Skills**, one page for all agents. Each skill appears once, grouped by category, with the bots of the agents that have it (faded where it's off), or "All agents".
 - **Open a skill:** every agent is listed: an on/off switch for those that have it (off = everywhere; `hermes-agent` stays on), **Add** for those that don't (catalog skills installed by Hermes, others copied), swipe to **Remove** (confirmed: catalog ones uninstalled by Hermes, others moved to a backup on the instance). **Edit** changes every agent's own copy.
 - **+ › Find in Catalog:** search Hermes' catalog; each result shows who made it (Official / Trusted / Community); tap for **Hermes' safety scan** (verdict and findings) before **Install** for the agents you pick (all by default; confirmed; Hermes blocks what it finds dangerous).
@@ -92,7 +94,7 @@ README rewritten as a how-to-use guide (2026-11-17): a section per feature with 
 - **Rule 8 exception you chose (2026-11-22):** the switch changes only `skills.disabled` in the agent's config.yaml, after a backup (original + 10 newest). I can't edit AGENTS.md myself; the line to add is in my last message.
 - **Checked on your instance (read-only):** default 107 skills, Ashlyn 79, Brenda 74; a real catalog search and Hermes' scan (Anthropic's PDF skill: trusted, safe); a real unattended install in a throwaway folder; the on/off switch on a throwaway copy of Brenda's settings (Hermes reads it as off; nothing else in the file changed). The one-page list on your instance: 113 skills across your agents, each shown once. Plugin 468 pass, app 255 pass; checked in the simulator (list, add to an agent, off stays off, catalog scan with the agent picker, New Skill's agent picker).
 
-## Built, waiting for your phone check: Home in the side menu (your ask, 2026-11-22)
+## Done, confirmed on your phone 2026-12-04: Home in the side menu (your ask, 2026-11-22)
 - **Home** is now the first item in the left menu. Home, Board, Cron Jobs and Analytics are pages you switch between from the menu; each keeps the menu button top left instead of Back, and the menu marks the page you're on. Chats opened from Home keep Back (and swipe back). Checked in the simulator; app 250 pass.
 
 ## Done: Analytics (Phase 8, feature 1; confirmed by you 2026-11-22; spec: `docs/analytics.md`)
@@ -101,7 +103,7 @@ README rewritten as a how-to-use guide (2026-11-17): a section per feature with 
 - **Real spend (your ask):** an Accounts section with what each provider your agents use reports, through Hermes' own account checks: OpenRouter (today / week / month, credit balance, key limit), Nous Portal credits, Claude and OpenAI Codex plan limits. Providers that don't report (Google, plain API keys, local models) say so.
 - **Checked against your real instance (read-only, 2026-11-21):** last 7 days $35.94 estimated across 669 conversations (Ashlyn $29.40, mostly Board work on Claude Sonnet); OpenRouter itself reports $3.24 this week, $17.13 this month, $8.81 credit, $82.87 of $100 key limit left. Plugin 453 pass (9 new), app 250 pass (4 new); checked in the simulator.
 
-## Built, waiting for your phone check: group chats (Phase 7, feature 2; spec: `docs/group-chats.md`)
+## Done, confirmed on your phone 2026-12-04 (works in principle; fine-tuning later): group chats (Phase 7, feature 2; spec: `docs/group-chats.md`)
 - **What you get:** **+ › New Group** on the Agents screen: a name and two or more agents. Groups sit at the top of the list with their members' bots together. In a group, **@name** talks to one or a few agents (suggestions appear as you type "@", Everyone first); **no @mention means everyone answers**. Each reply shows who said it; agents answer at the same time; typing shows who's working. Tap the group's name to rename it, change its agents or delete it.
 - **Shared conversation:** each agent gets what you and the others said since its last turn, then your message. A reply of "(pass)" is never shown, and an agent @mentioning another brings it in (at most 3 rounds and 10 agent messages per message of yours, so they can't loop).
 - **Works in groups:** streaming replies, approval and question cards, artifacts, files both ways, Delegated cards. **Not yet:** voice notes, hearing replies and calls (hidden in groups).
@@ -111,7 +113,7 @@ README rewritten as a how-to-use guide (2026-11-17): a section per feature with 
 - **Tests:** plugin 438 pass (24 new); real Hermes routing for members' chats, on this Mac and your instance (23 pass); app 242 pass (9 new). Checked in the simulator against the demo host: groups list, New Group, @ suggestions, replies with names, group settings.
 - **Also fixed:** older messages loaded by scrolling up kept no Delegated cards; a reply re-using an id could replace an earlier one on the phone.
 
-## Delegation shown as a tree (Phase 7, feature 1; spec: `docs/delegation.md`): cards confirmed working on your iPhone 2026-11-19; the files-as-artifacts and audio fixes below wait for your phone check
+## Delegation shown as a tree (Phase 7, feature 1; spec: `docs/delegation.md`): cards confirmed working on your iPhone 2026-11-19; the follow-up fixes confirmed 2026-12-04
 - **Reworked after your first try (2026-11-19).** The first version only watched sub-agent copies, which your agents almost never use, so nothing showed. Your agents delegate by giving Board tasks to each other (Lauren → Ashlyn), so that's what the card follows now. The extra "ask another agent" tool is gone.
 - **What you'll see:** when an agent hands work to another agent, its chat shows a **"Lauren delegated"** card. Each task shows who has it, what it is, and where it's at: waiting, working (what's happening), blocked (with the reason), done, or stopped. If Ashlyn hands part on to Carl, it branches under her. Sub-agent copies show in the same card as "Sub-agent". Tap a row for the whole task and what came back, Open in Board, or Stop.
 - **Fixed: agents never got their delegated results back (your report, 2026-11-19).** Hermes refused to hand finished work back to a Lekora chat because the chat's saved sender ("Lekora", from before you set your name) didn't match your messages ("Phillip"). Every delegation from Lekora hit this, results were dropped, so agents went quiet. Lekora now keeps that saved sender in step. Checked against Hermes' real session code on this Mac and your instance (9 pass).
@@ -120,7 +122,7 @@ README rewritten as a how-to-use guide (2026-11-17): a section per feature with 
 - **Tests:** plugin 405 pass (fake Hermes and a fake Board). Real Hermes code, on this Mac and on your instance: 10 pass (the Board records which chat a task came from and which task made it; the hooks match). App 233 pass.
 - **To check on your phone** (after `hermes plugins update lekora` and restarting Hermes): in Lauren's chat ask her to get Ashlyn (or Carl) on something. The card appears within a few seconds; keep chatting while it runs; tap the task, try Open in Board.
 
-## Built, waiting for your phone check: paste and copy in chats (your report, 2026-11-18; spec: `docs/files.md`, `docs/chat-screen.md`)
+## Done, confirmed on your phone 2026-12-04: paste and copy in chats (your report, 2026-11-18; spec: `docs/files.md`, `docs/chat-screen.md`)
 - **Paste photos and files:** the message bar is now the standard iPhone text view (as in Messages), whose Paste takes photos and files as well as text. A pasted photo or file becomes an attachment above the bar, like one chosen with +; text pastes as text. Offline, it says photos and files go once connected.
 - **Copy from messages:** long-press any message for **Copy**, **Select Text…** (pick any part, or Copy All) and **Share…**. Voice notes: **Copy Transcript**; spoken replies: **Copy Text**. Agents' replies copy without the ** and ` marks.
 - **Also fixed on the way:** the commands list ("/") could run behind the message bar when there were many commands; it now stops above the bar and scrolls.
@@ -334,6 +336,11 @@ The plugin had been installed here by mistake (Hermes runs on a separate Tailsca
 - ✅ Signing team is now set in the project settings (your Personal Team), so it no longer gets lost when the project is regenerated. A command-line build for iPhone succeeds.
 
 Done since: tapping a `lekora-pair://` link now starts pairing (bad links show a clear error); Keychain errors are readable; route-probe crash fixed. Event 1/2 gap is expected (ping and pong are stored on the host).
+
+## Xcode issues cleared (2026-12-11)
+- The QR scanner's deprecated camera-orientation calls use the current API (video rotation angle).
+- Project settings updated to Xcode's recommendations (no old-style header search; upgrade check current).
+- "Missing package product 'LiveKit'" in Xcode: LiveKit is downloaded and command-line builds work; the open Xcode window needs **File › Packages › Resolve Package Versions** once (or reopening the project) to see it.
 
 ## Open / known limits
 - 🐞 **Fixed, needs your update (2026-11-08): pairing codes pointed at a dead port.** Creating an agent from the phone started a second copy of Lekora inside that agent's profile. That copy moved to port 40225 and saved it over the real port (45733), so every new code advertised a port nothing listened on. Your existing pairing kept working; only new codes broke. Fix: Lekora runs only from the default profile (other copies stay idle), one copy per machine (lock), and `hermes lekora pair` refuses to print a code for a port nothing answers on. Plugin 144 tests.
