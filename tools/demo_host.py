@@ -20,9 +20,9 @@ PROFILES = [
     {"profile_id": "atlas", "name": "Atlas", "avatar": "sparkles"},
 ]
 SEED = {
-    "default": [("user", "Good morning! What's on my plate today?"),
-                ("assistant", "Morning! Three things today:\n\n1. **10:00** invoice review with Priya\n2. **14:00** call with Dana about the launch\n3. The **draft announcement** you wanted to finish\n\nWant me to block time for the draft?"),
-                ("user", "Yes please, after lunch.")],
+    "default": [("assistant", "**Morning brief** (scheduled, weekdays 8:00)\n\n**Calendar**\n- 10:00 Invoice review with Priya\n- 14:00 Call with Dana about the launch\n\n**Email**: 3 need a reply, 1 is urgent (Dana: contract draft)\n\n**Weather**: dry, 14°C. Good for the walk you planned.\n\nWant me to draft the replies?"),
+                ("user", "Yes, start with the one to Dana. And block an hour for the launch announcement after lunch."),
+                ("assistant", "Done. The reply to Dana is saved as a draft for you to check, and **13:00 to 14:00** is blocked as \"Write launch announcement\".")],
     "scout": [("user", "Find me a quiet cafe near the office with good wifi."),
               ("assistant", "Found two:\n\n- **Fernwood Coffee**: 8 min walk, power outlets at every table\n- **The Quiet Cup**: 12 min walk, no music before noon\n\nFernwood is the better bet for a long work session.")],
     "juniper": [("user", "Can you summarise the meeting notes from Monday?"),
@@ -206,12 +206,91 @@ class DemoAnalytics:
 
     def accounts(self, pairs):
         return [{"provider": "openrouter", "title": "Account limits",
-                 "windows": [{"label": "API key quota", "used_percent": 17.1, "detail": "$82.87 of $100.00 remaining • resets monthly"}],
-                 "details": ["Credits balance: $8.81", "API key usage: $106.19 total • $0.06 today • $3.24 this week • $17.13 this month"],
+                 "windows": [{"label": "API key quota", "used_percent": 38.6, "detail": "$61.40 of $100.00 remaining • resets monthly"}],
+                 "details": ["Credits balance: $61.40", "API key usage: $138.60 total • $1.12 today • $9.84 this week • $38.60 this month"],
                  "agents": sorted({p for p, _ in pairs})}]
 
     def configured_provider(self, profile):
         return "openrouter"
+
+
+class DemoCron:
+    """Made-up Hermes cron jobs (docs/scheduler.md), in memory."""
+
+    def __init__(self, root):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugin"))
+        from tests.test_schedules import FakeCron
+        import datetime as dt
+        self.dt = dt
+        self.inner = FakeCron(root)
+        self.inner.preview = self.preview
+        self.inner.runs = self.runs
+        self.inner.output = self.output
+        now = dt.datetime.now().astimezone()
+
+        def at(days, hour, minute=0):
+            return (now + dt.timedelta(days=days)).replace(hour=hour, minute=minute, second=0, microsecond=0).isoformat()
+        seed = [
+            ("default", "Morning brief", "Check my calendar and unread email and send me a short brief of the day, urgent things first.",
+             "weekdays at 8:00 AM", at(1, 8), at(0, 8), "ok", "scheduled"),
+            ("default", "Friday wrap-up", "List what I got done this week from my calendar and the board, and what slipped to next week.",
+             "Fridays at 4:00 PM", at(1, 16), at(-6, 16), "ok", "scheduled"),
+            ("scout", "Coffee price watch", "Check the price of the Fernwood Coffee house blend and tell me if it drops below $14.",
+             "daily at 7:00 PM", at(0, 19), at(-1, 19), "ok", "scheduled"),
+            ("juniper", "Standup notes", "Before standup, summarise yesterday's board activity in five bullet points.",
+             "weekdays at 9:45 AM", at(1, 9, 45), at(-3, 9, 45), "ok", "paused"),
+        ]
+        for profile, name, prompt, when, nxt, last, status, state in seed:
+            job = self.inner.create(profile, {"name": name, "prompt": prompt, "schedule": when, "deliver": "lekora:" + profile})
+            job.update(next_run_at=self.preview(when)["next"][0], last_run_at=last, last_status=status, schedule_display=when,
+                       schedule={"kind": "cron", "display": when, "expr": self.preview(when)["expr"]})
+            if state == "paused":
+                self.inner.pause(profile, job["id"])
+        self.inner.created.clear()
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+    def preview(self, text):
+        import re
+        low = text.lower()
+        cron = re.fullmatch(r"(\d+) (\d+) \* \* (\S+)", text.strip())
+        if cron:  # the app asks again with the expression itself
+            minute, hour = int(cron.group(1)), int(cron.group(2))
+            dow = cron.group(3)
+            want = set(range(7)) if dow == "*" else (set(range(5)) if dow == "1-5" else {(int(x) - 1) % 7 for x in dow.split(",")})
+            return self._upcoming(text, hour, minute, want, dow)
+        m = re.search(r"(\d{1,2})(?::(\d\d))?\s*(am|pm)", low)
+        hour = (int(m.group(1)) % 12) + (12 if m and m.group(3) == "pm" else 0) if m else 9
+        minute = int(m.group(2)) if m and m.group(2) else 0
+        days = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+        want = {d for d in range(7) if days[d][:3] in low} or (set(range(5)) if "weekday" in low else set(range(7)))
+        dow = "*" if len(want) == 7 else ("1-5" if want == set(range(5)) else ",".join(str((d + 1) % 7) for d in sorted(want)))
+        return self._upcoming(text, hour, minute, want, dow)
+
+    def _upcoming(self, text, hour, minute, want, dow):
+        now = self.dt.datetime.now().astimezone()
+        out, day = [], 0
+        while len(out) < 3 and day < 30:
+            d = (now + self.dt.timedelta(days=day)).replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if d.weekday() in want and d > now:
+                out.append(d.isoformat())
+            day += 1
+        return {"kind": "cron", "display": text, "expr": f"{minute} {hour} * * {dow}", "next": out}
+
+    def runs(self, profile, job_id):
+        now = self.dt.datetime.now().timestamp()
+        return [{"id": f"cron_output:{job_id}:{i}", "started_at": now - 86400 * i, "ended_at": now - 86400 * i + 41,
+                 "status": "ok", "title": "Brief"} for i in range(1, 4)]
+
+    def output(self, profile, job_id, run_id):
+        return "Calendar: 2 events. Email: 3 to reply, 1 urgent. Brief sent to your Lekora chat."
+
+
+async def demo_draft(instructions, text):
+    """Stands in for Hermes' model drafting a cron job from the person's words."""
+    return {"name": "Friday update", "prompt": "Remind me to send the weekly update to the team, and list what I got done this week from my calendar and the board.",
+            "schedule": "fridays at 3:00 PM"}
 
 
 class Demo:
@@ -242,6 +321,8 @@ class Demo:
                           "One question before I lock it in:", "Searching the web…")
             await self.svc.prompts.ask_question(profile_id, "demo", "Which day would you like the kayak outing on?",
                                                 ["Saturday", "Sunday", "Skip kayaking"], "demo-q")
+        elif "supplier" in t:
+            await self._research(profile_id)
         elif "itinerary" in t or "page" in t:
             await _stream(gw, profile_id, "Here's the plan as a page you can keep and edit:", "Writing the itinerary…")
             await gw.artifacts.create(profile_id, "Coast weekend itinerary", "html", ITINERARY_HTML)
@@ -249,20 +330,52 @@ class Demo:
             await _stream(gw, profile_id, "Sure, I'm on it. I'll gather what I need, draft a first version, and "
                           "check with you before anything is sent.", "Thinking…")
 
+    async def _research(self, pid):
+        """Helpers working in parallel, shown as a live tree in the chat (docs/delegation.md)."""
+        gw = self.svc.gateway
+        await _stream(gw, pid, "Good idea. I'll have three helpers look at the suppliers at the same time, then compare what they find.",
+                      "Delegating…")
+        d = gw.delegations
+        goals = [("h1", "Roast & Co: prices, delivery and minimum order", ["web_search", "browser_navigate", "web_search"],
+                  "Beans from $13.20/kg, free delivery over $80, no minimum order."),
+                 ("h2", "Fernwood Wholesale: prices, delivery and minimum order", ["web_search", "browser_navigate", "read_file"],
+                  "Beans from $14.80/kg, delivery $9, minimum 5 kg."),
+                 ("h3", "Harbour Beans: prices, delivery and minimum order", ["web_search", "browser_navigate"],
+                  "Beans from $12.50/kg, delivery $12, minimum 10 kg.")]
+        for hid, goal, _, _ in goals:
+            await d.started(chat_id=pid, turn="demo-research", helper_id=hid, goal=goal)
+        for step in range(3):
+            await asyncio.sleep(1.1)
+            for hid, _, tools, _ in goals:
+                if step < len(tools):
+                    await d.used_tool(hid, tools[step])
+        self.hold_research = asyncio.get_running_loop().create_task(self._finish_research(pid, goals))
+
+    async def _finish_research(self, pid, goals):
+        d = self.svc.gateway.delegations
+        await asyncio.sleep(float(os.environ.get("DEMO_RESEARCH_HOLD", "40")))
+        for hid, _, _, summary in goals:
+            await d.finished(helper_id=hid, status="completed", summary=summary, duration_ms=52000)
+        await _stream(self.svc.gateway, pid, "All three are back. **Harbour Beans** is cheapest per kilo ($12.50) but needs a 10 kg minimum. "
+                      "**Roast & Co** has the best deal for you: $13.20/kg, free delivery over $80 and no minimum. I'd order from them.", "Comparing…")
+
     async def _group_turn(self, chat, text):
         """A member's turn in a group chat (docs/group-chats.md): a short scripted reply."""
         member = chat.rsplit(".", 1)[-1]
         newest = text.strip().split("\n")[-1].lower()
         lines = {
-            "scout": "I can look for places along the coast: quiet cafes, a good bakery and somewhere to park.",
-            "juniper": "I'll keep the notes: dates, budget and who's bringing what. @atlas, can you draft the plan?",
-            "atlas": "Here's a first idea: Saturday cliff walk and the pier at sunset, Sunday slow breakfast and home by four.",
+            "scout": "Harbour Bakery opens at 8 and does a great cinnamon bun, with seats outside if it stays dry. It's a 2-minute walk from the pier.",
+            "juniper": "I'll keep the notes: dates, budget and who's bringing what. @atlas, can you check the cliff walk?",
+            "atlas": "A slow weekend suits the coast: an easy cliff walk, the pier at sunset and a long breakfast on Sunday. I can draft a plan.",
             "default": "I'll put it in your calendar once you're happy with the plan.",
         }
-        if "@atlas" in newest and member != "atlas" and "can you draft" not in newest:
+        mentioned = {n for n in ("scout", "juniper", "atlas", "default") if "@" + n in newest}
+        everyone = "@all" in newest or "@everyone" in newest
+        reply = lines.get(member, "Sounds good to me.")
+        if member == "atlas" and "@atlas" in newest:
+            reply = "Yes, the Lantern Point trail is open: 5 km, about two hours, and the path is dry this week. Best light is around 5 pm."
+        if mentioned and not everyone and member not in mentioned:
             reply = "(pass)"
-        else:
-            reply = lines.get(member, "Sounds good to me.")
         await asyncio.sleep({"scout": 0.3, "juniper": 0.9, "atlas": 1.5}.get(member, 0.6))
         await _stream(self.svc.gateway, chat, reply, "Thinking…", lead=0.4)
 
@@ -414,7 +527,7 @@ async def main():
                         commands_provider=lambda pid: COMMANDS, kanban_boards=demo_board(),
                         settings_reader=lambda pid: demo.settings_for(pid), model_info=_model_info,
                         resolvers=demo.resolvers(), tools_reader=tools_read, tools_writer=tools_write,
-                        hermes_analytics=DemoAnalytics(), run_cli=demo_cli, hermes_mcp=demo_mcp(),
+                        hermes_analytics=DemoAnalytics(), hermes_schedules=DemoCron(tmp / "cron"), draft_llm=demo_draft, run_cli=demo_cli, hermes_mcp=demo_mcp(),
                         skills_scan=demo_scan, skill_llm=demo_skill_llm,
                         config_io=(lambda path: _demo_configs.get(str(path), {}),
                                    lambda path, data: _demo_configs.__setitem__(str(path), data)))

@@ -2,39 +2,34 @@
 
 **A native iPhone app for your [Hermes](https://github.com/NousResearch/hermes-agent) agents.**
 
-Lekora gives the agents you already run on Hermes a proper home on your phone: a Messages-style list of your agents, live streaming chat, voice and calls, files, artifacts, a task board, and the controls Hermes normally hides behind a terminal. It sits on top of your existing Hermes. Nothing about your setup has to change, and Hermes is never made to open an API.
+Lekora gives the agents you already run on Hermes a proper home on your phone. Chat with them like you would in Messages, approve what they want to do, send them off on errands, hear them talk back, and keep an eye on what it all costs. It sits on top of your existing Hermes: nothing about your setup has to change, and Hermes is never made to open an API.
 
-> **Status: alpha.** Lekora isn't on the App Store yet; for now you build the app yourself in Xcode ([steps below](#getting-started)). Foundation, a complete chat experience, files, voice and artifacts are finished and in daily use. The task board has just landed. See [STATUS.md](STATUS.md) for exactly what works today.
+> **Status: alpha.** Lekora isn't on the App Store yet; for now you build the app yourself in Xcode ([steps below](#getting-started)). Everything described here works and is in daily use; the project is now in fine-tuning. See [STATUS.md](STATUS.md) for exactly what's confirmed.
 
 <p align="center">
-  <img src="docs/screenshots/agents-list.png" width="23%" alt="The Agents list">
-  <img src="docs/screenshots/chat-approval.png" width="23%" alt="A chat with an approval card">
-  <img src="docs/screenshots/chat-artifact.png" width="23%" alt="A chat with a question and an artifact">
-  <img src="docs/screenshots/board.png" width="23%" alt="The task board">
+  <img src="docs/screenshots/agents-list.png" width="23%" alt="The Agents list, with a group chat on top">
+  <img src="docs/screenshots/chat-approval.png" width="23%" alt="An agent asking permission to run a command">
+  <img src="docs/screenshots/delegation.png" width="23%" alt="An agent sending three helpers off at once">
+  <img src="docs/screenshots/analytics.png" width="23%" alt="A week of spend, by day">
 </p>
 
-<sub>All screenshots in this README use a demo host with made-up agents and conversations (see <code>tools/demo_host.py</code>), so no real chats appear.</sub>
+<sub>All screenshots in this README use a demo host with made-up agents and conversations (see <code>tools/demo_host.py</code>), so no real chats or accounts appear.</sub>
 
 ## Contents
 
 - [How it works](#how-it-works)
 - [Getting started](#getting-started)
-- [Using Lekora](#using-lekora)
-  - [Your agents](#your-agents)
-  - [Chatting](#chatting)
-  - [Approvals and questions](#approvals-and-questions)
-  - [Slash commands](#slash-commands)
-  - [Chat settings](#chat-settings)
-  - [Choosing a model](#choosing-a-model)
-  - [OpenRouter: advanced settings](#openrouter-advanced-settings)
-  - [Voice notes, voice replies and calls](#voice-notes-voice-replies-and-calls)
-  - [Files](#files)
-  - [Artifacts](#artifacts)
-  - [The task board](#the-task-board)
-  - [Past chats and offline mode](#past-chats-and-offline-mode)
-  - [Several Hermes instances](#several-hermes-instances)
+- [What you can do with it](#what-you-can-do-with-it)
+  1. [Start the day with a brief you didn't have to ask for](#1-start-the-day-with-a-brief-you-didnt-have-to-ask-for)
+  2. [Let an agent do real work, with you in control](#2-let-an-agent-do-real-work-with-you-in-control)
+  3. [Plan something together, with a little team](#3-plan-something-together-with-a-little-team)
+  4. [Send helpers off while you get on with your day](#4-send-helpers-off-while-you-get-on-with-your-day)
+  5. [Talk instead of type](#5-talk-instead-of-type)
+  6. [Keep an eye on what it costs](#6-keep-an-eye-on-what-it-costs)
+  7. [Teach your agents new tricks](#7-teach-your-agents-new-tricks)
+  8. [Stay connected wherever you are](#8-stay-connected-wherever-you-are)
+- [Everyday details](#everyday-details)
 - [Works anywhere Hermes does](#works-anywhere-hermes-does)
-- [Coming next](#coming-next)
 - [Repository](#repository)
 - [License](#license)
 - [Security and privacy](#security-and-privacy)
@@ -78,188 +73,216 @@ In Xcode, select the Lekora target, set your own team under Signing & Capabiliti
 **3. Pair.** Open the app and scan the code (or tap the pairing link). Then tell Lekora what your agents should call you, and pick which agents to show.
 
 <p align="center">
-  <img src="docs/screenshots/setup-agents.png" width="30%" alt="Choose your agents and your name">
+  <img src="docs/screenshots/pair.png" width="30%" alt="The pairing screen">
+  <img src="docs/screenshots/setup-agents.png" width="30%" alt="Choosing your name and your agents">
 </p>
 
 Full details, including removing phones and undoing the install, are in [docs/install.md](docs/install.md).
 
-## Using Lekora
+## What you can do with it
 
-### Your agents
+### 1. Start the day with a brief you didn't have to ask for
 
-The home screen is a Messages-style list of every Hermes profile on your instance. Each agent has its own animated avatar, its last message, the time, and a blue dot when it has replies you haven't read. While an agent is working, its row shows what it's doing; when it's waiting on you, the row says so in orange. The most recent conversation is at the top.
+*Scenario: you want a short summary of your day waiting for you every weekday morning, and a wrap-up on Fridays.*
 
-The **menu button** (top left) opens a pane with the Board, your name, your Hermes instances and Manage Agents. The **+** adds an agent. In **Manage Agents** you choose which agents appear on this phone, add new ones (cloned from your default agent's settings), and delete them (swipe left; it asks first, keeps a backup, and never deletes `default`).
+Hermes has its own scheduler. Lekora's **Cron Jobs** page (menu › Cron Jobs) shows every agent's scheduled jobs in plain words, so you never touch a cron expression. Results arrive in the agent's chat like any other message.
 
 <p align="center">
-  <img src="docs/screenshots/agents-list.png" width="23%" alt="The Agents list with unread dots">
-  <img src="docs/screenshots/menu.png" width="23%" alt="The left menu">
-  <img src="docs/screenshots/manage-agents.png" width="23%" alt="Manage Agents">
-  <img src="docs/screenshots/your-name.png" width="23%" alt="Your Name">
+  <img src="docs/screenshots/morning-brief.png" width="23%" alt="A scheduled morning brief in the chat">
+  <img src="docs/screenshots/cron-list.png" width="23%" alt="Cron Jobs, grouped by agent">
+  <img src="docs/screenshots/cron-detail.png" width="23%" alt="A job's schedule, next runs and what it asks">
+  <img src="docs/screenshots/cron-drafted.png" width="23%" alt="A job drafted from a sentence">
 </p>
 
-All agents are equal: every feature works for every profile. **Your Name** (in the menu) is what your agents call you instead of "Lekora".
+- Each job shows when it runs ("Weekdays at 8:00 AM"), the next few runs, the last run and whether it worked, and where results go.
+- **Swipe** a job to Run Now or Delete (swipe all the way to delete at once), or open it to pause it, edit it, or read the output of past runs.
+- **Describe It:** type "Every Friday afternoon, remind me to send the weekly update to the team and list what I got done", tap **Draft It for Me**, and Hermes' model drafts the name, the instruction and the schedule. You check it, change anything, then tap Add. Nothing is made until you do.
+- A simple picker covers the common cases (days of the week, a time); **Advanced** gives you the rest.
 
-### Chatting
+### 2. Let an agent do real work, with you in control
 
-Open an agent and talk, as in Messages. Replies **stream in word by word**, with a live "thinking" line ("Searching the web…") showing what the agent is doing. Hermes' own notices ("new session started") appear as small system lines. Drag the chat left to see the time of every message, and tap the ⌄ button to jump to the newest.
+*Scenario: your laptop is almost full. You ask your agent to clear out old installers, and you stay in charge of what it actually runs.*
 
-<p align="center">
-  <img src="docs/screenshots/chat.png" width="30%" alt="A chat with Scout">
-</p>
-
-Across the top of a chat: the back button (with a count of other agents' unread replies), the agent's name and model (tap it for [chat settings](#chat-settings)), a **headphones** button to start a [call](#voice-notes-voice-replies-and-calls), a **waveform** button for voice replies, and a **chip** button for the [model picker](#choosing-a-model). The **+** next to the message box attaches [files and photos](#files).
-
-### Approvals and questions
-
-When an agent needs your permission or a decision, a card appears right in the conversation instead of a wall of text.
-
-**Approvals.** When Hermes pauses an agent to ask before running something risky, you see exactly what it wants to run, why it's asking, and a countdown. **Deny** (optionally with a reason the agent sees) or **Allow**. The "…" button offers **Allow for This Chat** and **Always Allow** (which asks you to confirm first). Afterwards the card shows the outcome ("Allowed once", "Denied", "Timed out — nothing ran"), and the agent carries on.
+When Hermes pauses an agent to ask before doing something risky, a card appears in the conversation instead of a wall of text. You see exactly what it wants to run, why it's asking, and a countdown. **Deny** (optionally with a reason the agent sees) or **Allow**. The "…" button offers **Allow for This Chat** and **Always Allow** (which asks you to confirm first). Afterwards the card shows the outcome, and the agent carries on.
 
 <p align="center">
-  <img src="docs/screenshots/chat-approval.png" width="23%" alt="An approval card for a command that deletes files">
+  <img src="docs/screenshots/chat-approval.png" width="23%" alt="The agent asks to delete a folder, with the command and why">
   <img src="docs/screenshots/approval-options.png" width="23%" alt="More ways to allow">
-  <img src="docs/screenshots/chat-approved.png" width="23%" alt="After allowing: the agent reports the result">
-  <img src="docs/screenshots/chat-question.png" width="23%" alt="A question card with choices">
+  <img src="docs/screenshots/chat-approved.png" width="23%" alt="After allowing: the agent reports 2.3 GB freed">
 </p>
 
-**Questions.** When an agent needs you to choose, you get a card with a button per option (or ticks, if you can pick several), **Other…** for your own answer, or an answer box for open questions. Answer once and the card records your choice; the agent carries on. Answers sync across your phones.
-
-Hermes' other confirmations (for example `/new`) show up as cards too.
-
-### Slash commands
-
-Type `/` in the message bar and the agent's real commands appear above it with their descriptions: Hermes' built-in commands (in your language), your skills, plugin commands and your `quick_commands`. Keep typing to narrow the list. Commands with fixed options (`/reasoning`, `/approvals`) offer them next. Tap to fill the bar, then send.
+You decide how much to be asked. In Chat Settings, **Approvals** can be Ask Me, Smart or Never Ask for an agent, and **Auto-Approve** lets one chat run risky commands without asking (it asks you to confirm first, and a small amber **Auto** badge shows in the chat while it's on).
 
 <p align="center">
-  <img src="docs/screenshots/slash-commands.png" width="30%" alt="Slash command suggestions">
-  <img src="docs/screenshots/slash-options.png" width="30%" alt="Options for /reasoning">
-</p>
-
-### Chat settings
-
-Tap the agent's name at the top of a chat. **Chat Settings** shows what the chat is running on and lets you change it without typing commands.
-
-<p align="center">
-  <img src="docs/screenshots/settings-top.png" width="23%" alt="Chat Settings: model, context and cost">
-  <img src="docs/screenshots/settings-agent.png" width="23%" alt="Session and agent settings">
+  <img src="docs/screenshots/settings-top.png" width="23%" alt="Chat Settings: model, memory use and cost">
+  <img src="docs/screenshots/settings-agent.png" width="23%" alt="Personality, approvals and voice settings">
   <img src="docs/screenshots/settings-personality.png" width="23%" alt="Choosing a personality">
-  <img src="docs/screenshots/settings-actions.png" width="23%" alt="Chat actions">
+  <img src="docs/screenshots/settings-actions.png" width="23%" alt="New Chat, Compress, Retry and Undo">
 </p>
 
-- **At a glance:** the model, how full the chat's memory (context) is, and what the chat has cost so far. Tap the chat's name to rename it.
-- **This session only:** Model, Reasoning (Off to Extra High), Fast Mode and **Auto-Approve**. Auto-Approve asks you to confirm first, and a small amber **Auto** badge shows in the chat header while it's on.
-- **All of an agent's chats:** Personality, Approvals (Ask Me, Smart, Never Ask) and Show Reasoning. These are saved in that agent's Hermes settings, so each agent keeps its own.
-- **Voice:** replies off, to your voice notes, or always; the voice and its speed. See [Voice](#voice-notes-voice-replies-and-calls).
-- **Tools in Lekora Chats:** every Hermes toolset, on or off for this agent's Lekora chats (the task board, web search, files, terminal…), or **Same as Telegram**. Lekora chats are their own Hermes platform, so this is where you give an agent the tools it should have here.
-- **Actions:** New Chat, Compress Conversation, Retry Last Message, and Undo Last Turn. The destructive ones ask first.
+### 3. Plan something together, with a little team
+
+*Scenario: you're planning a slow weekend by the coast and want a few agents to help.*
+
+**One agent, with decisions on cards.** Ask for a plan and the agent can stop and ask you a real question. Questions show as cards with a button per option (or ticks, if you can pick several), **Other…** for your own answer, or an answer box. Tap once and the agent carries on. Here it then builds the finished itinerary as an **artifact**: a web page, document, diagram, code or interactive component that opens in the app as its own page, with a preview right in the chat.
 
 <p align="center">
-  <img src="docs/screenshots/settings-tools.png" width="23%" alt="Tools in Lekora Chats">
-  <img src="docs/screenshots/settings-newchat.png" width="23%" alt="Starting a new chat asks first">
+  <img src="docs/screenshots/chat-question.png" width="23%" alt="The agent asks which day you want the kayak outing">
+  <img src="docs/screenshots/chat-artifact.png" width="23%" alt="You answered, and the itinerary arrives as a page">
+  <img src="docs/screenshots/artifact-viewer.png" width="23%" alt="The itinerary open as a page">
+  <img src="docs/screenshots/artifact-change-menu.png" width="23%" alt="Edit it yourself or ask the agent">
 </p>
 
-### Choosing a model
+Every change to an artifact is a **new version**; earlier ones are kept (use the version arrows, and **Show Changes** to see what was removed and added). **Edit it yourself** in a real code editor, or **ask the agent**. In code and text you can tap a line (or a range) to add a **comment**, then **Review & Send** all your comments at once. Share an artifact as the file itself or as a PDF.
 
-Tap the **chip** button in a chat (or type `/model`). A card shows the model the agent is using; **Choose a Model…** opens a searchable list of every model your Hermes can use, grouped by provider. Every model shows its **price** (per million tokens in and out), its context size, and badges for reasoning and image reading. Tap one and Hermes switches and confirms. If Hermes flags a model (for example, expensive), the app asks "Switch anyway?" first. `/reasoning` and `/fast` get a card with one button per option.
+<p align="center">
+  <img src="docs/screenshots/artifact-editor.png" width="23%" alt="Editing the page's code yourself">
+</p>
+
+**Several agents at once.** Make a **group** (the **+** button › New Group), pick two or more agents, and talk to them together. Everyone answers when you don't @mention anyone; **@name** talks to one or a few, and a reply from an agent shows who said it. Agents can bring each other in too: here Juniper asks Atlas to check the cliff walk, and Atlas answers.
+
+<p align="center">
+  <img src="docs/screenshots/group-new.png" width="23%" alt="Making a group from three agents">
+  <img src="docs/screenshots/group-chat.png" width="23%" alt="Scout, Juniper and Atlas answer together">
+  <img src="docs/screenshots/group-mention.png" width="23%" alt="Typing @ suggests who to talk to">
+  <img src="docs/screenshots/group-settings.png" width="23%" alt="Group settings, with each agent's model and cost">
+</p>
+
+Each agent sees what the others said since its last turn, and one with nothing to add stays quiet. Everything a one-to-one chat can do works in a group: streaming, approval and question cards, artifacts and files. In an agent's own chat, typing "@" and another agent's name offers to start a group from that conversation. Group settings let you add or remove agents and show each one's model, context, tokens and cost.
+
+### 4. Send helpers off while you get on with your day
+
+*Scenario: you need three coffee suppliers compared for the office. That's three jobs that can happen at the same time.*
+
+When an agent delegates, a **Delegated** card appears in the chat showing who has what, live: waiting, working (and what it's doing now), blocked (with the reason), finished. Helpers can be copies of the agent working in parallel, or other agents it hands a task to through Hermes' board. The agent stays free to talk while they work, and tells you in the chat when they're back.
+
+<p align="center">
+  <img src="docs/screenshots/delegation.png" width="23%" alt="Three helpers working at once, with Stop All">
+  <img src="docs/screenshots/delegation-detail.png" width="23%" alt="One helper's task, with Stop">
+  <img src="docs/screenshots/delegation-done.png" width="23%" alt="All finished, and the agent's comparison">
+</p>
+
+Tap a helper to see its whole task and result, **Stop** one, or **Stop All**. The **Board** (menu › Board) is Hermes' own kanban board, with every task, who's working on what, and its run history. Create, edit, comment, move, assign, archive and stop tasks from the phone; it refreshes by itself as agents work.
+
+<p align="center">
+  <img src="docs/screenshots/board.png" width="23%" alt="The board, grouped by status">
+  <img src="docs/screenshots/board-task.png" width="23%" alt="A running task, with Stop">
+</p>
+
+### 5. Talk instead of type
+
+*Scenario: you're cooking, walking, or driving, and want to hand something over without looking at a screen.*
+
+- **Voice notes.** With nothing typed, the message bar shows a waveform button. Hold it for half a second (a ring fills, so a stray tap does nothing), then talk. Let go to review: play it back, add more, send or discard. Your note shows as a voice bubble with what Hermes heard in small print underneath.
+- **Hear replies.** Tap the speaker under any reply to hear it. Or turn on **voice replies** (the waveform button at the top of a chat): replies then arrive as streamed voice notes in the agent's own Hermes voice, with the text underneath. Choose plain **Voice** or **Personality Voice**, where the agent writes the way it talks. Agents without a Hermes voice use your iPhone's voices, which you pick in Chat Settings.
+- **Calls.** Tap the **headphones** button for a hands-free conversation, full screen like a phone call. Just talk: when you stop, your words go to the agent (recognised on your iPhone, so there's no upload) and it answers out loud. Talk over it to interrupt. It keeps going with the screen locked, and the agent knows it's a live call, so it keeps replies short and hands longer work to a background task while you keep talking.
+
+<p align="center">
+  <img src="docs/screenshots/voice-note.png" width="23%" alt="Recording a voice note">
+  <img src="docs/screenshots/voice-note-review.png" width="23%" alt="Review a voice note before sending">
+  <img src="docs/screenshots/settings-voice.png" width="23%" alt="Voice replies: off, to my voice notes, always">
+  <img src="docs/screenshots/call-listening.png" width="23%" alt="A hands-free call with Juniper">
+</p>
+
+Calls can also use a live voice engine (GPT-Live or Fish Live 3) for near-instant replies, if you've set one up on your Hermes instance; you can switch engine mid-call.
+
+### 6. Keep an eye on what it costs
+
+*Scenario: you've got several agents, several models and a few scheduled jobs. Where is the money going, and can it go further?*
+
+**Analytics** (menu › Analytics) shows spend and tokens for today, 7 or 30 days: a daily chart, then breakdowns **by agent**, **by model**, and **by where it came from** (your chats, scheduled jobs, board workers, helpers, background tasks). Under **Accounts** it also shows what your providers themselves report (balance, key limits, spend), the same figures as Hermes' own `/usage`. Everything is read from Hermes; Lekora stores nothing.
+
+<p align="center">
+  <img src="docs/screenshots/analytics.png" width="23%" alt="Seven days of spend">
+  <img src="docs/screenshots/analytics-breakdown.png" width="23%" alt="Spend by where it came from and by model">
+  <img src="docs/screenshots/analytics-accounts.png" width="23%" alt="Your provider account's real figures">
+</p>
+
+**Choose the right model for the job.** Tap the **chip** button in a chat (or type `/model`). **Choose a Model…** opens a searchable list of every model your Hermes can use, grouped by provider, each with its **price** per million tokens, context size, and badges for reasoning and image reading. If Hermes flags a model (for example, an expensive one), the app asks "Switch anyway?" first.
 
 <p align="center">
   <img src="docs/screenshots/model-card.png" width="30%" alt="The model card in the chat">
   <img src="docs/screenshots/model-picker.png" width="30%" alt="The searchable model list with prices">
 </p>
 
-### OpenRouter: advanced settings
-
-If you use OpenRouter, the picker has **Browse all OpenRouter models**: its whole catalogue of models that can use tools (hundreds), grouped by maker, with live prices. Search, sort (by maker, cheapest, newest, largest context) and filter (free, reasoning, reads images).
+**OpenRouter, in depth.** If you use OpenRouter, the picker can **browse its whole catalogue** of tool-capable models with live prices: search, sort (by maker, cheapest, newest, largest context) and filter (free, reasoning, reads images). Tap a model to use it for this session only, always for this agent, or open **Advanced…**.
 
 <p align="center">
   <img src="docs/screenshots/openrouter-browse.png" width="23%" alt="Browsing OpenRouter models">
   <img src="docs/screenshots/openrouter-filters.png" width="23%" alt="Sort and filter">
   <img src="docs/screenshots/openrouter-search.png" width="23%" alt="Searching the catalogue">
-  <img src="docs/screenshots/openrouter-choose.png" width="23%" alt="Use for this session, always, or Advanced">
+  <img src="docs/screenshots/openrouter-choose.png" width="23%" alt="Session only, always, or Advanced">
 </p>
 
-Tap a model to use it **for this session only**, **always for this agent**, or open **Advanced…**:
-
-- **Hosts:** every company that hosts the model, cheapest first, with prices, uptime, context size, and badges for region and setup so same-named hosts can be told apart. Touch and hold a host for its privacy policy and terms.
-- **Routing:** which hosts OpenRouter may use for this model: **Balanced** (OpenRouter's default), **Cheapest**, **Fastest**, **One Host**, **Prefer These** or **Only These**.
-- **No training on my data:** OpenRouter skips hosts that store or train on your prompts.
-
-Saving routing changes the agent's Hermes settings for that one model only. The app asks you to confirm, a backup is kept first (the original plus the newest ten), and Hermes uses it from the next message.
+Advanced shows **every company hosting the model**, cheapest first, with prices, uptime, region and setup. You choose which hosts OpenRouter may use for it: **Balanced**, **Cheapest**, **Fastest**, **One Host**, **Prefer These** or **Only These**, with an optional **No training on my data**. Saving changes only that model's routing in that agent's Hermes settings; the app asks you to confirm and a backup is kept first.
 
 <p align="center">
   <img src="docs/screenshots/openrouter-advanced.png" width="23%" alt="A model's details and routing">
   <img src="docs/screenshots/openrouter-routing.png" width="23%" alt="Routing choices">
-  <img src="docs/screenshots/openrouter-hosts.png" width="23%" alt="The hosts for a model, cheapest first">
+  <img src="docs/screenshots/openrouter-hosts.png" width="23%" alt="Hosts for a model, cheapest first">
   <img src="docs/screenshots/openrouter-confirm.png" width="23%" alt="Confirming a routing change">
 </p>
 
-### Voice notes, voice replies and calls
+### 7. Teach your agents new tricks
 
-**Voice notes.** With nothing typed, the message bar shows a waveform button. Hold it for half a second (a ring fills, so a stray tap does nothing), then talk. Let go to review: play it back, add more, send or discard. Your note shows as a voice bubble, with what Hermes heard in small print underneath. Hermes transcribes it with its own speech-to-text.
+*Scenario: you want an agent that can read PDFs, or one that can see your issue tracker.*
 
-**Hearing replies.** Tap the speaker under any reply to hear it. The **waveform button** at the top of a chat turns on voice replies: replies then arrive as streamed voice notes, in the agent's own Hermes voice (any voice Hermes can use, including custom and plugin voices), with the text in small print underneath. Choose **Voice** (the reply as written) or **Personality Voice** (the agent writes the way it talks, in a personality and cadence you choose). Agents with no Hermes voice use your iPhone's voices, which you can pick in Chat Settings.
-
-<p align="center">
-  <img src="docs/screenshots/settings-voice.png" width="23%" alt="Voice replies: off, to my voice notes, always">
-  <img src="docs/screenshots/settings-voice2.png" width="23%" alt="Choosing an iPhone voice">
-</p>
-
-**Calls.** Tap the **headphones** button for a hands-free conversation, full screen like a call. Just talk: when you stop, your words go to the agent (recognised on your iPhone, so there's no upload and no waiting) and it answers out loud. Talk over it to interrupt. The call shows the agent's face with rings that move with your voice, and its status: *Listening…*, *Thinking…*, *Speaking…*, or *Muted*. It keeps going with the screen locked. Laughs, sighs and other sounds are noted alongside your words so the agent knows how you said it. The agent knows it's a live call, so it keeps replies short and hands longer work to a background task while it keeps talking. Everything said stays in the chat as normal messages.
+**Skills** (menu › Skills) lists every skill once, with the agents that have it. Turn one off or on, open it to read or edit its instructions, add it to another agent, or remove it. **Find in Catalog** searches Hermes' skills catalog; before anything is installed, Lekora shows who made it (official, trusted, community) and **Hermes' safety scan** of it, and you choose which agents get it. **New Skill** lets you describe one in a sentence and have Hermes' model draft it, or write it yourself.
 
 <p align="center">
-  <img src="docs/screenshots/call-listening.png" width="30%" alt="A hands-free call: the agent is listening">
+  <img src="docs/screenshots/skills.png" width="23%" alt="Skills, with the agents that have each">
+  <img src="docs/screenshots/skills-catalog.png" width="23%" alt="Searching the catalog">
+  <img src="docs/screenshots/skills-scan.png" width="23%" alt="Hermes' safety scan before installing">
 </p>
 
-### Files
-
-The **+** next to the message box attaches **Photos** (up to 10), a **Take Photo** shot, or **Files**. Attachments show as small previews you can remove, and upload with a progress ring. Photos show as pictures in the chat and other files as a row with an icon, name and size; tap any to open Apple's preview (zoom, read PDFs and Office files, play audio and video, share or save). Agents send files back too, with a real `send file` tool that Lekora gives them. Files are kept on your Hermes instance (up to 100 MB each), and each instance's page shows the space used.
-
-### Artifacts
-
-Agents can make things that open in the app as their own page instead of a wall of text: **web pages**, **documents** (Markdown), **code** (with syntax colours), **images** (SVG), **diagrams** (Mermaid) and **interactive components** (React). An artifact appears as a card in the chat, with a preview; tap to open it.
+**MCP servers** (menu › MCP Servers) give agents extra tools: an issue tracker, a design tool, your notes, your own services. One page shows every agent's servers once. Switch one on or off per agent, add it to another agent (keys and sign-in are shared on your instance), test the connection, or remove it. Add servers from Hermes' catalog, the public MCP registry (not vetted, and marked so), or your own address, and sign in to accounts right on the phone.
 
 <p align="center">
-  <img src="docs/screenshots/chat-artifact.png" width="23%" alt="An artifact card in the chat">
-  <img src="docs/screenshots/artifact-viewer.png" width="23%" alt="The artifact open as a page">
-  <img src="docs/screenshots/artifact-change-menu.png" width="23%" alt="Edit yourself or ask the agent">
-  <img src="docs/screenshots/artifact-editor.png" width="23%" alt="The code editor">
+  <img src="docs/screenshots/mcp.png" width="23%" alt="MCP servers across your agents">
+  <img src="docs/screenshots/mcp-server.png" width="23%" alt="One server: which agents have it, and Test Connection">
+  <img src="docs/screenshots/settings-tools.png" width="23%" alt="Tools in Lekora Chats">
 </p>
 
-Every change is a **new version** and the earlier ones are kept (use the version arrows, and **Show Changes** to see what was removed and added). To change an artifact, **edit it yourself** in a real code editor, or **ask the agent**. In code and text you can tap a line (or a range) to add a **comment**, then **Review & Send** all of your comments at once as one structured message. If a page hits an error, you see the real error text and can **Ask the agent to fix it**. Share an artifact as the file itself, as a PDF, or copy it. Each agent has its own list of artifacts in Chat Settings.
+Under **Chat Settings › Tools in Lekora Chats** you choose which of Hermes' built-in toolsets (the task board, web search, files, terminal…) an agent has in Lekora chats, or copy what it has on Telegram. Every agent can also make artifacts and send files through a small `lekora` command Lekora gives it.
 
-### The task board
+### 8. Stay connected wherever you are
 
-Hermes' own kanban board, on your phone. Open it from the menu (top left) › **Board**. It shows tasks grouped by status (Triage, Todo, Ready, Running, Blocked, Review, Done), as **lists** by default or **columns** side by side (Options menu). Filter by agent, show archived tasks, and switch boards when your instance has more than one.
+*Scenario: you leave the house, the Wi-Fi drops, or Hermes restarts mid-conversation.*
+
+- **Offline mode.** You stay in your chats with everything kept on the phone, and the header says "Offline". Messages you write show "sends when connected", survive quitting the app, and go out by themselves, once. Lekora retries every few seconds and is back moments after Hermes is.
+- **Tailscale.** The instance sends its current addresses every time you connect, so turning Tailscale on later, or a new home IP, never needs re-pairing. If you can't connect and your instance is on Tailscale but your phone isn't, Lekora says so and opens the Tailscale app for you.
+- **Several Hermes instances.** Pair more than one (say, one on a Raspberry Pi and one on a Mac). Each connects on its own, so one being off doesn't affect the others. The Agents list shows every instance's agents, by recent conversation or grouped by instance.
+- **Past chats.** An agent can have many conversations. The chat shows only the current one (so long-used agents stay fast), earlier ones fold away into **Past Chats** where you can search every message, read them, or continue one.
 
 <p align="center">
-  <img src="docs/screenshots/board.png" width="30%" alt="The board as lists">
-  <img src="docs/screenshots/board-task.png" width="30%" alt="A task's details">
+  <img src="docs/screenshots/offline.png" width="23%" alt="Writing a message while offline">
+  <img src="docs/screenshots/instances.png" width="23%" alt="Hermes Instances">
+  <img src="docs/screenshots/manage-agents.png" width="23%" alt="Choosing which agents show on this phone">
+  <img src="docs/screenshots/menu.png" width="23%" alt="The menu: Board, Cron Jobs, Skills, MCP, Analytics">
 </p>
 
-Every action is there: **New Task** (title, description, agent, priority, what it waits on), edit, **comment** (signed with your name), move (only where Hermes allows it, and if it refuses you see Hermes' reason), assign to any agent, add or remove what a task waits on, archive and restore, and **Stop** a running task. Each task shows its latest summary, every run (agent, outcome, time), comments, and its history. The board refreshes by itself within seconds of any change, by an agent, by Hermes, or from another phone. Lekora stores nothing about the board: it goes through Hermes' own kanban code, so Hermes' rules and history stay correct.
+## Everyday details
 
-### Past chats and offline mode
+- **Slash commands that suggest themselves.** Type `/` and the agent's real commands appear above the message bar with their descriptions: Hermes' built-ins, your skills, plugin commands and your own `quick_commands`. Keep typing to narrow the list; commands with fixed options offer them next.
 
-One agent can have many conversations. The chat shows only the current one (as Hermes counts them: New Chat, `/new`, or Hermes' own reset), so long-used agents stay fast. Earlier conversations fold into an **Earlier chats** pill at the top. In **Past Chats** you can **search** titles and every message, read any conversation, or **Continue This Chat** to pick it up again.
+  <p align="center">
+    <img src="docs/screenshots/slash-commands.png" width="30%" alt="Slash command suggestions">
+    <img src="docs/screenshots/slash-options.png" width="30%" alt="Options for /reasoning">
+  </p>
 
-If your phone can't reach the instance (no network, or Hermes restarting), you stay in your chats with everything kept on the phone; the header says "Offline". Messages you write show "sends when connected", survive quitting the app, and go out by themselves, once. Lekora retries every few seconds and is back moments after Hermes is.
+- **Streaming chat.** Replies stream in word by word, with a live "thinking" line ("Searching the web…") showing what the agent is doing. Drag the chat left to see the time of every message.
+- **Files both ways.** The **+** next to the message box attaches photos, a new photo, or files (up to 100 MB each); you can also paste photos and files into the bar. Photos show as pictures and other files as rows that open in Apple's preview. Agents send files back too. Files are kept on your Hermes instance.
+- **Copy and share.** Long-press a message or voice note to Copy, Select Text or Share.
+- **Your agents, your way.** Each agent has its own animated avatar. Add and delete agents from the phone (it asks first, keeps a backup, and never deletes `default`). **Your Name** (menu) is what your agents call you instead of "Lekora".
 
-### Several Hermes instances
-
-Pair more than one Hermes instance (say, one on a Raspberry Pi and one on a Mac). Menu › **Hermes Instances** lists them with their status, and **Add Hermes Instance** pairs another. The Agents list shows every instance's agents, either by **recent** conversation (with the instance's name in small grey text) or **grouped by instance**. Each instance connects on its own, so one being off doesn't affect the others.
-
-<p align="center">
-  <img src="docs/screenshots/instances.png" width="30%" alt="Hermes Instances">
-</p>
+  <p align="center">
+    <img src="docs/screenshots/your-name.png" width="23%" alt="Telling agents what to call you">
+    <img src="docs/screenshots/settings-newchat.png" width="23%" alt="Starting a new chat asks first">
+  </p>
 
 ## Works anywhere Hermes does
 
 Linux, macOS, Windows/WSL, Raspberry Pi or a VPS. The plugin uses only the Python standard library, picks its own free port, and keeps its data in Hermes's own folder.
-
-## Coming next
-
-The scheduler (create, pause and run Hermes' scheduled jobs), then agents delegating to each other, group chats, and usage analytics, skills and MCP management. The full plan is in [docs/product-spec.md](docs/product-spec.md). Push notifications and Apple Watch are not planned yet.
 
 ## Repository
 
@@ -277,7 +300,7 @@ Lekora is source-available under the [PolyForm Noncommercial License 1.0.0](LICE
 
 - Every connection is encrypted with a certificate your machine creates itself. The pairing code carries its fingerprint, and the phone accepts only that certificate; plain connections are refused.
 - Pairing codes work once and expire in 30 minutes. Phones can be listed and revoked with `hermes lekora devices`.
-- Lekora never writes to Hermes config outside its own labelled section, backs up before any change, and confirms before deleting anything.
+- Lekora never writes to Hermes config outside its own labelled sections, backs up before any change, and confirms before deleting anything.
 - Your chats, files and settings stay on your Hermes machine; the phone is a cache. Nothing goes to a Lekora server, because there isn't one.
 
 More in [docs/encryption.md](docs/encryption.md).
