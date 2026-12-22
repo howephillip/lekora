@@ -845,6 +845,35 @@ def lekora_target(ref: str):
     return (ref, None) if ref and _profiles._valid_id(ref) else None
 
 
+# How Lekora describes itself to the agent: Hermes' own per-platform hint (system prompt, like
+# Telegram's or iMessage's), set once at registration; never added to a message. Owner,
+# 2026-12-22: replies were far too long for a phone app; short by default, long only on request,
+# then back to short. The user can change it in Hermes config (`platform_hints.lekora`).
+# Spec: docs/reply-length.md.
+PLATFORM_HINT = (
+    "You are on Lekora, the user's iPhone app for talking with their Hermes agents. Replies appear "
+    "as chat bubbles on a phone, and may be read aloud. Keep every reply short: answer first, in "
+    "one to four sentences or a few bullets. No preamble, no recap, no step-by-step account of what "
+    "you did or checked, and no status updates unless something needs the user. Give a long or "
+    "detailed reply only when the user explicitly asks for one in their latest message; after that "
+    "reply, go straight back to short. If the user asked for something long (a report, a plan, a "
+    "document, code), put the long part in an artifact or file if you can, and reply with a "
+    "one-line summary. Markdown renders (bold, lists, code, tables)."
+)
+
+
+def _platform_options() -> dict:
+    """Options only newer Hermes knows: the platform hint and scheduled-result delivery."""
+    wanted = {"platform_hint": PLATFORM_HINT}
+    try:
+        import dataclasses
+        from gateway.platform_registry import PlatformEntry
+        known = {f.name for f in dataclasses.fields(PlatformEntry)}
+    except Exception:
+        return {}
+    return {**{k: v for k, v in wanted.items() if k in known}, **_schedule_delivery_options()}
+
+
 def _schedule_delivery_options() -> dict:
     """Lets Hermes' scheduler deliver results to Lekora chats (``deliver: lekora:<agent>``);
     without ``cron_deliver_env_var`` Hermes refuses "lekora" as an unknown delivery target.
@@ -926,7 +955,7 @@ def register(ctx) -> None:
         # activity in the working indicator instead of as extra chat messages.
         display_overrides={"streaming": hermes_streaming.STREAMING_MARK, "tool_progress": "off"},
         pii_safe=False,
-        **_schedule_delivery_options(),
+        **_platform_options(),
     )
     # Agents send files with a real tool (rule 7), offered only in Lekora chats (docs/files.md).
     try:

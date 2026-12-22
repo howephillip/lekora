@@ -58,7 +58,8 @@ def voice_turn_instructions(settings: dict, preset_persona: str = "") -> str:
                         PACE.get(settings.get("pace", 1), PACE[1])])
     spoken = ("Every reply you write in this chat is spoken aloud to the user as a voice note, word for "
               "word. Write exactly what you'd say out loud. Don't use Markdown, headings, lists, tables, "
-              "links or code; say them in words.")
+              "links or code; say them in words. Keep it short: a few sentences, under about twenty seconds "
+              "spoken, unless the user asks for detail in their latest message; then back to short.")
     chosen = None
     if settings.get("style_source") == "custom" and settings.get("style_instructions"):
         chosen = settings["style_instructions"].strip()

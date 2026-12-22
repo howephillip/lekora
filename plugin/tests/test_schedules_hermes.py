@@ -142,3 +142,32 @@ def test_drafting_goes_through_hermes_model_for_plugins(hermes):
         hermes_adapter._PLUGIN_CTX = None
     assert got["schedule"] == "0 9 * * 1-5" and got["preview"]["kind"] == "cron" and len(got["preview"]["next"]) == 3
     assert hermes.list("default") == [], "a draft creates nothing"
+
+
+def test_lekora_describes_itself_to_agents_with_hermes_platform_hint(hermes):
+    """Short replies by default (docs/reply-length.md): Lekora's hint reaches the system prompt
+    through Hermes' own per-platform hint, and Hermes' `platform_hints.lekora` can still change it."""
+    pytest.importorskip("gateway.platform_registry")
+    from gateway.platform_registry import PlatformEntry, platform_registry
+    from lekora import hermes_adapter
+    if "platform_hint" not in {f.name for f in __import__("dataclasses").fields(PlatformEntry)}:
+        pytest.skip("this Hermes has no platform hints")
+
+    class Ctx:
+        def __getattr__(self, name):
+            return lambda *a, **k: None
+
+        def register_platform(self, name, label, adapter_factory, check_fn, validate_config=None,
+                              required_env=None, install_hint="", **kw):
+            platform_registry.register(PlatformEntry(
+                name=name, label=label, adapter_factory=adapter_factory, check_fn=check_fn,
+                validate_config=validate_config, required_env=required_env or [], install_hint=install_hint,
+                source="plugin", plugin_name="lekora", **kw))
+
+    hermes_adapter.register(Ctx())
+    from agent import system_prompt
+    hint = system_prompt._default_platform_hint("lekora")
+    assert hint == hermes_adapter.PLATFORM_HINT and "short" in hint
+    from types import SimpleNamespace
+    agent = SimpleNamespace(_platform_hint_overrides={"lekora": {"append": "Be playful."}})
+    assert system_prompt._resolve_platform_hint(agent, "lekora", hint).endswith("Be playful.")
