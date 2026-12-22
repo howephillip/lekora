@@ -13,7 +13,16 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 
 **Phase 7 (delegation and group chats) is complete** (your go-ahead 2026-11-21): delegation cards confirmed 2026-11-19; group chats tested by you (with @mentions, starting groups from a one-to-one chat, swipe to delete, group details). The limit you parked (only the default agent had Lekora's artifact and file tools) is fixed (below).
 
-**Phase 8 (analytics, skills, MCP library, Tailscale polish, live calling) is built and confirmed on your phone (2026-12-04)**, apart from two checks: GPT-Live (needs an OpenAI API key on the instance) and live calling part 1 (calls with your agent's own voice: call model, thinking sound, pause and resume). **Next: fine-tuning.**
+**Phase 8 (analytics, skills, MCP library, Tailscale polish, live calling) is built and confirmed on your phone (2026-12-04)**, apart from two checks: GPT-Live (needs an OpenAI API key on the instance) and live calling part 1 (calls with your agent's own voice: call model, thinking sound, pause and resume). **Now: fine-tuning** (round 1 below).
+
+## Built, waiting for your phone check: fine-tuning, round 1 (your asks, 2026-12-22)
+- **Short replies** (spec: `docs/reply-length.md`): agents now answer first, in a few sentences, with no recaps or step-by-step accounts. They go long only when your latest message asks for detail, then back to short. Spoken replies keep to about 20 seconds. It uses Hermes' own way for a messaging app to describe itself to agents (as Telegram and iMessage do); nothing is added to your messages. Open chats pick it up when Hermes starts their instructions afresh (a new chat, `/new`, or after compression).
+- **Status Updates: Minimal** (spec: `docs/status-updates.md`): a new setting in Chat Settings (and group settings), **Minimal** by default. It hides Board pings ("✔ @ashlyn Kanban … done"), "Hindsight — recalled N memories", interrupt/steer/queued lines, background-task-finished lines, restart lines and stray "📄 Reading…" lines. It still shows failures (a cron job failing, a background task failing) and Board tasks that need your decision. Nothing is deleted: **All** shows them again. Your older chats tidy up too: on first start the plugin tags the ~1,050 such lines already saved (about 170 Board pings among them).
+- **Model button:** the chip button (top right) and Chat Settings › Model open the model list straight away. No "/model" line and no card in the chat; Hermes still makes the switch and adds its one-line confirmation.
+- **Call button:** the headphones are now a phone.
+- **Checked:** plugin 559 pass (57 new), app 277 pass (9 new); against real Hermes on your instance 21 pass (Hermes puts Lekora's hint in the agent's instructions); the notice matcher against Hermes' real message catalogue, and read-only over your saved chats (no agent words caught); in the simulator: the model list opening directly, the phone icon, Minimal and All.
+- **Spotted on the way:** "⚠️ Couldn't deliver the audio attachment." shows 95 times in your history, from agents' messages. It looks like a separate voice-delivery problem; next to look at.
+- **To do on the instance:** `hermes plugins update lekora`, then restart Hermes.
 
 ## Done, confirmed on your phone 2026-12-04 (Fish Live 3; GPT-Live not tried yet, it needs an OpenAI key): live calling, part 2 (GPT-Live and Fish Live 3; spec: `docs/live-calls.md`)
 - **Where:** the call screen's **Engine** menu: Your agent / GPT-Live / Fish Live 3. Kept per agent until changed; switch mid-call.
