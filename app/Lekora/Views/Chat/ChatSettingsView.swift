@@ -15,6 +15,13 @@ struct ChatSettingsView: View {
     @State private var confirmingUndo = false
     @State private var renaming = false
     @State private var newTitle = ""
+    /// The Model row's list (docs/model-picker.md).
+    @State private var choosingModel = false
+
+    private var isConnected: Bool {
+        if case .connected = gateway.state { return true }
+        return false
+    }
 
     static let reasoningLevels: [(value: String, title: String)] = [
         ("none", "Off"), ("minimal", "Minimal"), ("low", "Low"), ("medium", "Medium"),
@@ -176,9 +183,9 @@ struct ChatSettingsView: View {
 
     private var thisChat: some View {
         Section {
+            // Straight to Hermes' own model list, over these settings; nothing in the chat.
             Button {
-                dismiss()
-                Task { await gateway.openModelPicker() }
+                choosingModel = true
             } label: {
                 LabeledContent("Model") {
                     HStack(spacing: 4) {
@@ -188,6 +195,16 @@ struct ChatSettingsView: View {
                 }
             }
             .foregroundStyle(.primary)
+            .disabled(!isConnected)
+            .sheet(isPresented: $choosingModel, onDismiss: {
+                // Hermes switches a moment after the choice: then show the new model here.
+                Task {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    await gateway.loadSettings(for: profileId)
+                }
+            }) {
+                ModelButtonSheet(gateway: gateway, profileId: profileId, agentName: agentName)
+            }
 
             if let reasoning = settings?.reasoning {
                 Picker("Reasoning", selection: Binding(get: { reasoning.effort },
@@ -481,5 +498,49 @@ struct ChatHeaderTitle: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityHint(runsWithoutAsking ? "Auto-approve is on" : "")
+    }
+}
+
+// MARK: - The Model button
+
+// The Model button (in a chat's toolbar and in Chat Settings): straight to the model list,
+// nothing in the chat (docs/model-picker.md).
+
+extension GatewayClient {
+    /// What a card's buttons do, for this agent (docs/prompts.md, docs/model-picker.md).
+    func promptActions(for card: PromptCard, in profileId: String) -> LKPromptActions {
+        LKPromptActions(
+            approve: { choice, reason in
+                try await self.answerApproval(card, in: profileId, choice: choice, reason: reason)
+            },
+            answer: { answers, text in
+                try await self.answerQuestion(card, in: profileId, answers: answers, text: text)
+            },
+            pickModel: { model, provider, confirmed, scope in
+                try await self.pickModel(card, in: profileId, model: model, provider: provider,
+                                         confirmed: confirmed, scope: scope)
+            },
+            models: LKModelSource(
+                catalog: { provider, models in
+                    try await self.modelCatalog(provider: provider, models: models, in: profileId).models
+                },
+                hosts: { model in try await self.modelHosts(model, in: profileId) },
+                setRouting: { model, mode, hosts, noTraining in
+                    try await self.setRouting(model, mode: mode, hosts: hosts, noTraining: noTraining, in: profileId)
+                }))
+    }
+}
+
+/// The Model button's sheet for one agent.
+struct ModelButtonSheet: View {
+    let gateway: GatewayClient
+    let profileId: String
+    let agentName: String
+
+    var body: some View {
+        LKModelButtonSheet(agentName: agentName,
+                           open: { try await gateway.openModelPicker(in: profileId) },
+                           actions: { gateway.promptActions(for: $0, in: profileId) },
+                           cancel: { await gateway.cancelModelPicker($0, in: profileId) })
     }
 }

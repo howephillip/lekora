@@ -71,6 +71,8 @@ public struct WalkingSkeletonPingView: View {
     /// Chat Settings sheet, opened by tapping the agent at the top.
     @State private var showingSettings = false
     @State private var showingPastChats = false
+    /// The Model button's list (docs/model-picker.md): straight to it, nothing in the chat.
+    @State private var choosingModel = false
     // Photos and files (docs/files.md).
     @State private var attachments: [LKPendingAttachment] = []
     @State private var photoItems: [PhotosPickerItem] = []
@@ -294,17 +296,18 @@ public struct WalkingSkeletonPingView: View {
                     }
                 }
                 if group == nil {
-                // Hands-free conversation (docs/voice.md §3).
+                // Hands-free call (docs/voice.md §3).
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         speaker.stop()
                         player.stop()
                         handsFree = true
                     } label: {
-                        Image(systemName: "headphones")
+                        Image(systemName: "phone")
                     }
                     .disabled(!isConnected)
-                    .accessibilityLabel("Hands-free conversation")
+                    .accessibilityLabel("Call")
+                    .accessibilityHint("Starts a hands-free call with \(profileName)")
                 }
                 // Voice mode, one tap away (docs/voice.md §2).
                 ToolbarItem(placement: .primaryAction) {
@@ -330,10 +333,10 @@ public struct WalkingSkeletonPingView: View {
                     .accessibilityLabel(voiceMode ? "Voice replies on" : "Voice replies off")
                     .accessibilityHint("Replies come as voice notes")
                 }
-                // Change this agent's model: opens Hermes' own model picker (as /model does).
+                // Change this agent's model: straight to Hermes' own model list, nothing in the chat.
                 ToolbarItem(placement: .primaryAction) {
                     Button {
-                        Task { await gateway.openModelPicker() }
+                        choosingModel = true
                     } label: {
                         Label("Model", systemImage: "cpu")
                     }
@@ -388,6 +391,9 @@ public struct WalkingSkeletonPingView: View {
             .sheet(isPresented: $showingSettings) {
                 ChatSettingsView(gateway: gateway, profileId: gateway.activeProfileId, agentName: profileName)
                     .presentationDetents([.large])
+            }
+            .sheet(isPresented: $choosingModel) {
+                ModelButtonSheet(gateway: gateway, profileId: gateway.activeProfileId, agentName: profileName)
             }
             // Opened by a push: once it has slid in and the message bar is measured, show
             // the newest message in full.
@@ -1213,26 +1219,7 @@ public struct WalkingSkeletonPingView: View {
 
     /// Answers from a card go to the host, for this chat's agent (docs/prompts.md).
     private func promptActions(for card: PromptCard) -> LKPromptActions {
-        let profileId = gateway.activeProfileId
-        return LKPromptActions(
-            approve: { choice, reason in
-                try await gateway.answerApproval(card, in: profileId, choice: choice, reason: reason)
-            },
-            answer: { answers, text in
-                try await gateway.answerQuestion(card, in: profileId, answers: answers, text: text)
-            },
-            pickModel: { model, provider, confirmed, scope in
-                try await gateway.pickModel(card, in: profileId, model: model, provider: provider,
-                                            confirmed: confirmed, scope: scope)
-            },
-            models: LKModelSource(
-                catalog: { provider, models in
-                    try await gateway.modelCatalog(provider: provider, models: models, in: profileId).models
-                },
-                hosts: { model in try await gateway.modelHosts(model, in: profileId) },
-                setRouting: { model, mode, hosts, noTraining in
-                    try await gateway.setRouting(model, mode: mode, hosts: hosts, noTraining: noTraining, in: profileId)
-                }))
+        gateway.promptActions(for: card, in: gateway.activeProfileId)
     }
 
     private func delivery(for entry: ChatEntry) -> LKMessageBubble.Delivery {

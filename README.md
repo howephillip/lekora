@@ -175,7 +175,7 @@ Tap a helper to see its whole task and result, **Stop** one, or **Stop All**. Th
 
 - **Voice notes.** With nothing typed, the message bar shows a waveform button. Hold it for half a second (a ring fills, so a stray tap does nothing), then talk. Let go to review: play it back, add more, send or discard. Your note shows as a voice bubble with what Hermes heard in small print underneath.
 - **Hear replies.** Tap the speaker under any reply to hear it. Or turn on **voice replies** (the waveform button at the top of a chat): replies then arrive as streamed voice notes in the agent's own Hermes voice, with the text underneath. Choose plain **Voice** or **Personality Voice**, where the agent writes the way it talks. Agents without a Hermes voice use your iPhone's voices, which you pick in Chat Settings.
-- **Calls.** Tap the **headphones** button for a hands-free conversation, full screen like a phone call. Just talk: when you stop, your words go to the agent (recognised on your iPhone, so there's no upload) and it answers out loud. Talk over it to interrupt. It keeps going with the screen locked, and the agent knows it's a live call, so it keeps replies short and hands longer work to a background task while you keep talking.
+- **Calls.** Tap the **phone** button for a hands-free conversation, full screen like a phone call. Just talk: when you stop, your words go to the agent (recognised on your iPhone, so there's no upload) and it answers out loud. Talk over it to interrupt. It keeps going with the screen locked, and the agent knows it's a live call, so it keeps replies short and hands longer work to a background task while you keep talking.
 
 <p align="center">
   <img src="docs/screenshots/voice-note.png" width="23%" alt="Recording a voice note">

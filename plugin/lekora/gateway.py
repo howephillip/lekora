@@ -632,6 +632,8 @@ class Gateway:
             await self._delegation_stop(conn, msg_id, env.get("profile_id"), data)
         elif type_ == "prompt.respond":
             await self._prompt_respond(conn, msg_id, env.get("profile_id"), data)
+        elif type_ == "model.picker":
+            await self._model_picker(conn, msg_id, env.get("profile_id"))
         elif type_ in ("profile.create", "profile.delete"):
             if self._profile_admin is None:
                 raise _Reject("PROFILE_ADMIN_UNAVAILABLE",
@@ -955,6 +957,27 @@ class Gateway:
         if status == "needs_confirmation" and self.prompts.last_warning:
             ack["message"] = self.prompts.last_warning  # e.g. why a model is flagged as expensive
         await self._send(conn, self._envelope("prompt.respond.ack", ack, msg_id=msg_id, profile_id=profile_id))
+
+    async def _model_picker(self, conn: _Conn, msg_id: Optional[str], profile_id: Any) -> None:
+        """The Model button (docs/model-picker.md): Hermes' own model list, for this phone only;
+        nothing is said or shown in the chat."""
+        profile_id = self._known_profile(profile_id, msg_id)
+        if self.prompts is None or (self.groups is not None and self.groups.group_for_key(profile_id) is not None):
+            raise _Reject("UNAVAILABLE", "Models are changed in each agent's own chat", True, False, msg_id)
+        # Waits for Hermes (up to half a minute): in the background, so this phone's other
+        # messages keep flowing meanwhile.
+        self._spawn(self._model_picker_reply(conn, msg_id, profile_id))
+
+    async def _model_picker_reply(self, conn: _Conn, msg_id: Optional[str], profile_id: str) -> None:
+        from .prompts import PromptError
+        try:
+            card = await self.prompts.open_model_picker(profile_id)  # type: ignore[union-attr]
+            reply = self._envelope("model.picker.result", {"card": card}, msg_id=msg_id, profile_id=profile_id)
+        except PromptError as exc:
+            reply = self._envelope("error", {"code": exc.code, "reason": exc.reason, "recoverable": True},
+                                   msg_id=msg_id)
+        with contextlib.suppress(ConnectionClosed):
+            await self._send(conn, reply)
 
     async def _chat_read(self, conn: _Conn, profile_id: Any, data: dict) -> None:
         """A phone read an agent's chat up to ``seq``: remember it, tell the other phones."""

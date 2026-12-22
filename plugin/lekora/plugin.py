@@ -392,6 +392,9 @@ class LekoraService:
         # "/model … --global" and friends, from the model picker: handed to Hermes like a typed command.
         self.prompts.send_command = lambda chat_id, text: self._bridge.deliver_to_agent(
             chat_id, text, "lekora-" + uuid.uuid4().hex[:12])
+        # The Model button's /model: under its own id, so Hermes' text replies to it can be told apart.
+        self.prompts.send_command_as = lambda chat_id, text, message_id: self._bridge.deliver_to_agent(
+            chat_id, text, message_id)
         self.gateway.commands_provider = self._commands_provider
         self.gateway.models = self._models_service()
         from .chat_settings import ChatSettings

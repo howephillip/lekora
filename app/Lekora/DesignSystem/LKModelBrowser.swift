@@ -205,6 +205,100 @@ struct LKModelPickerSheet: View {
     }
 }
 
+// MARK: - The Model button's sheet
+
+/// The Model button: asks Hermes for its model list (a moment), then shows the picker.
+/// Nothing appears in the chat. Put away without choosing, the host is told, so nothing is
+/// left waiting (docs/model-picker.md).
+struct LKModelButtonSheet: View {
+    var agentName = "this agent"
+    /// Asks Hermes for the list (its /model, without a chat line).
+    let open: () async throws -> PromptCard
+    let actions: (PromptCard) -> LKPromptActions
+    /// The list was put away without choosing.
+    let cancel: (PromptCard) async -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var card: PromptCard?
+    @State private var failure: String?
+    @State private var attempt = 0
+    /// A model was chosen: the host already closed the list.
+    @State private var chose = false
+
+    var body: some View {
+        Group {
+            if let card {
+                LKModelPickerSheet(card: card, actions: tracked(actions(card)), agentName: agentName)
+            } else {
+                loading
+            }
+        }
+        .task(id: attempt) { await load() }
+        .onDisappear {
+            if let card, !chose {
+                Task { await cancel(card) }
+            }
+        }
+    }
+
+    private var loading: some View {
+        NavigationStack {
+            Group {
+                if let failure {
+                    ContentUnavailableView {
+                        Label("Couldn't Open the Model List", systemImage: "cpu")
+                    } description: {
+                        Text(failure)
+                    } actions: {
+                        Button("Try Again") {
+                            self.failure = nil
+                            attempt += 1
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                } else {
+                    ProgressView("Getting \(agentName)'s models…")
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .navigationTitle("Choose a Model")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func load() async {
+        guard card == nil else { return }
+        do {
+            let opened = try await open()
+            if Task.isCancelled {
+                await cancel(opened)  // put away while it was loading
+                return
+            }
+            card = opened
+        } catch {
+            if !Task.isCancelled { failure = error.localizedDescription }
+        }
+    }
+
+    /// Notes when a model was chosen, so putting the sheet away then doesn't cancel anything.
+    private func tracked(_ base: LKPromptActions) -> LKPromptActions {
+        var tracked = base
+        let pick = base.pickModel
+        tracked.pickModel = { model, provider, confirmed, scope in
+            let result = try await pick(model, provider, confirmed, scope)
+            if result.0 != "needs_confirmation" { chose = true }
+            return result
+        }
+        return tracked
+    }
+}
+
 enum LKModelRoute: Hashable {
     case browse
     case detail(CatalogModel)

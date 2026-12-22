@@ -18,6 +18,7 @@ import asyncio
 import json
 import logging
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Optional
@@ -32,6 +33,9 @@ CONFIRM_CHOICES = ("once", "always", "cancel")
 CONFIRM_STATUS = {"once": "confirmed_once", "always": "confirmed_always", "cancel": "cancelled"}
 CONFIRM_TIMEOUT = 300  # Hermes drops a confirmation after this many seconds
 CARD_MESSAGE_PREFIX = "card-"  # the message id Hermes gets back (and edits on timeout)
+# The Model button (docs/model-picker.md): Hermes' /model sent under this id, no chat line.
+MODEL_PICKER_PREFIX = "lekora-model-"
+MODEL_PICKER_TIMEOUT = 30.0     # seconds to wait for Hermes to hand over its model list
 MAX_REASON = 280               # Hermes caps a denial reason at this length
 MAX_ANSWER = 2000
 
@@ -71,7 +75,7 @@ class Resolvers:
 @dataclass
 class _Live:
     """A card Hermes is waiting on in this run."""
-    seq: int
+    seq: Optional[int]
     chat_id: str
     kind: str                      # "approval" | "question" | "confirm" | "model" | "choice"
     session_key: str
@@ -80,6 +84,17 @@ class _Live:
     choices: list[str] = field(default_factory=list)  # a question's options, as Hermes has them
     # Pickers (/model, /reasoning, /fast): Hermes' own callback, run with the answer.
     callback: Optional[Callable[..., Awaitable[Any]]] = None
+    # Opened with the Model button: never saved in the chat (``seq`` is None), only the
+    # phone that asked has it (docs/model-picker.md).
+    silent: bool = False
+
+
+@dataclass
+class _Opening:
+    """The Model button was tapped: Hermes' /model is on its way, its picker comes back here."""
+    chat_id: str
+    message_id: str
+    future: "asyncio.Future[dict]"
 
 
 def _iso(dt: datetime) -> str:
@@ -126,6 +141,13 @@ class Prompts:
         self.knows_openrouter_model: Callable[[str], bool] = lambda model: False
         # Set by the service: hands a command to the agent's chat as if typed ("/model … --global").
         self.send_command: Callable[[str, str], Awaitable[Any]] = _no_command
+        # Set by the service: the same, under a given message id (Hermes' replies to it come back
+        # with that id, so the Model button's /model can be kept out of the chat).
+        self.send_command_as: Callable[[str, str, str], Awaitable[Any]] = (
+            lambda chat_id, text, message_id: self.send_command(chat_id, text))
+        self.picker_timeout = MODEL_PICKER_TIMEOUT
+        self._opening: list[_Opening] = []
+        self._silent_ids: "OrderedDict[str, None]" = OrderedDict()  # recent Model-button /model ids
         # After a typed message, Hermes needs a moment to act on it before cards are rechecked.
         self.recheck_delay = 1.5
         self._tasks: set[asyncio.Task] = set()
@@ -202,11 +224,65 @@ class Prompts:
             "current_model": str(current_model or ""), "current_provider": str(current_provider or ""),
             "providers": rows,
         }
+        opening = self._take_opening(chat_id)
+        if opening is not None:
+            # The Model button: straight to the phone that asked, nothing in the chat.
+            await self._supersede(chat_id, "model", silent=True)
+            self._live[card["id"]] = _Live(None, chat_id, "model", session_key, card,
+                                           callback=on_selected, silent=True)
+            opening.future.set_result(card)
+            return CARD_MESSAGE_PREFIX + card["id"]
         await self._supersede(chat_id, "model")
         text = "Choose a model" + (f" (now {current_model})" if current_model else "")
         seq = await self._gw().publish_card(chat_id, "model", text, card)
         self._live[card["id"]] = _Live(seq, chat_id, "model", session_key, card, callback=on_selected)
         return CARD_MESSAGE_PREFIX + card["id"]
+
+    # ---- the Model button (docs/model-picker.md) ----------------------------------------
+
+    async def open_model_picker(self, profile_id: str) -> dict:
+        """Hermes' own /model, sent without a line in the chat; the picker Hermes answers with
+        comes back here for the phone that asked (not saved, not sent to other phones).
+        Raises PromptError("UNAVAILABLE", why) when Hermes doesn't open it (e.g. the agent is
+        busy: Hermes' own words), or doesn't in time."""
+        opening = _Opening(profile_id, MODEL_PICKER_PREFIX + uuid.uuid4().hex[:12],
+                           asyncio.get_running_loop().create_future())
+        self._opening.append(opening)
+        self._silent_ids[opening.message_id] = None
+        while len(self._silent_ids) > 64:
+            self._silent_ids.popitem(last=False)
+        try:
+            try:
+                await self.send_command_as(profile_id, "/model", opening.message_id)
+            except Exception:
+                log.exception("Lekora: could not send /model to Hermes")
+                raise PromptError("UNAVAILABLE", "Couldn't reach Hermes. Try again in a moment.")
+            try:
+                return await asyncio.wait_for(asyncio.shield(opening.future), self.picker_timeout)
+            except asyncio.TimeoutError:
+                raise PromptError("UNAVAILABLE", "Hermes didn't open its model list. Try again in a moment.")
+        finally:
+            if opening in self._opening:
+                self._opening.remove(opening)
+
+    def _take_opening(self, chat_id: str) -> Optional[_Opening]:
+        key = self._phone_key(chat_id)
+        for opening in self._opening:
+            if opening.chat_id == key and not opening.future.done():
+                self._opening.remove(opening)
+                return opening
+        return None
+
+    def silent_reply(self, reply_to: Optional[str], text: str) -> bool:
+        """Hermes answered the Model button's /model with text instead of its picker (e.g. "the
+        agent is running"): told to the phone that asked, never shown in the chat. True if taken."""
+        if not reply_to or str(reply_to) not in self._silent_ids:
+            return False
+        for opening in self._opening:
+            if opening.message_id == str(reply_to) and not opening.future.done():
+                opening.future.set_exception(PromptError("UNAVAILABLE", str(text or "").strip()
+                                                         or "Hermes didn't open its model list."))
+        return True
 
     async def ask_choice(self, chat_id: str, session_key: str, title: str, choices: list,
                          on_selected: Callable[..., Awaitable[Any]]) -> str:
@@ -221,10 +297,11 @@ class Prompts:
         self._live[card["id"]] = _Live(seq, chat_id, "choice", session_key, card, callback=on_selected)
         return CARD_MESSAGE_PREFIX + card["id"]
 
-    async def _supersede(self, chat_id: str, kind: str) -> None:
-        """A new picker of the same kind replaces an older one still open in that chat."""
+    async def _supersede(self, chat_id: str, kind: str, silent: bool = False) -> None:
+        """A new picker of the same kind replaces an older one still open in that chat. A Model
+        button's picker only replaces an earlier one of its own (a card in the chat stays)."""
         for live in list(self._live.values()):
-            if live.chat_id == chat_id and live.kind == kind:
+            if live.chat_id == chat_id and live.kind == kind and live.silent == silent:
                 await self._close(live, "closed")
 
     # ---- the phone answers -----------------------------------------------------------
@@ -240,6 +317,13 @@ class Prompts:
             if stored is None:
                 raise PromptError("UNKNOWN_CARD", "No such card")
             return card_id, stored.get("status", "expired")  # answered, closed or from a past run
+        if data.get("cancel") is True:
+            # The picker was put away without choosing (the Model button's sheet): nothing in
+            # Hermes waits on a picker, so it's simply closed.
+            if live.kind not in ("model", "choice"):
+                raise PromptError("INVALID_ANSWER", "Only pickers can be cancelled")
+            await self._close(live, "closed")
+            return card_id, "closed"
         if live.kind == "approval":
             return card_id, await self._answer_approval(live, data)
         if live.kind == "confirm":
@@ -416,7 +500,8 @@ class Prompts:
     async def _close(self, live: _Live, status: str, **extra: Any) -> None:
         self._live.pop(live.card["id"], None)
         live.card = dict(live.card, status=status, **extra)
-        await self._gw().update_card(live.seq, live.card)
+        if live.seq is not None:  # a Model button's picker isn't in the chat
+            await self._gw().update_card(live.seq, live.card)
 
     def _phone_key(self, chat_id: str) -> str:
         gw = self._gw()
