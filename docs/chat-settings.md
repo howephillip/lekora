@@ -6,6 +6,7 @@ Tap the agent (avatar and name) at the top of a chat to open **Chat Settings**. 
 - **Summary:** the agent, the chat's name (tap to rename), and three tiles: model, how much of the model's memory (context) this chat uses, and its cost so far. Anything Hermes can't report shows "—".
 - **This Session Only:** Model (opens the model picker), Reasoning (Off … Extra High), Fast Mode, **Auto-Approve**.
 - **All of <agent>'s Chats:** Personality, Approvals (Ask Me / Smart / Never Ask), Show Reasoning. These are saved in that agent's Hermes settings; other agents keep their own.
+- **Status Updates:** Minimal (the default) or All: how many of Hermes' own notices the chat shows (`status-updates.md`). Saved on the Hermes instance (Lekora's own setting, not Hermes').
 - **Actions:** New Chat (asks first), Compress Conversation, Retry Last Message, Undo Last Turn (asks first). The sheet closes and Hermes answers in the chat.
 - A value Hermes can't report (e.g. after a Hermes update changed it) shows as "Unknown"; the rest keep working.
 

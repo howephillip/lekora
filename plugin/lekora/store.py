@@ -637,6 +637,36 @@ class Store:
                 (self.instance_id,)).fetchall()
         return [self._event(r) for r in rows]
 
+    def chat_messages(self) -> list[Event]:
+        """Every saved chat message, in order (for re-tagging Hermes' notices; status_updates.py)."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM events WHERE instance_id = ? AND event_type = 'chat.message' ORDER BY seq",
+                (self.instance_id,)).fetchall()
+        return [self._event(r) for r in rows]
+
+    def replace_payloads(self, payloads: dict[int, dict[str, Any]]) -> None:
+        """Replace several chat messages' payloads at once, each with a new change number, so
+        phones that already hold them receive them again."""
+        if not payloads:
+            return
+        with self._lock:
+            for seq, payload in sorted(payloads.items()):
+                self._db.execute(
+                    "UPDATE events SET payload_json = ?, rev = ? WHERE instance_id = ? AND seq = ? "
+                    "AND event_type = 'chat.message'",
+                    (json.dumps(payload), self._next_rev(), self.instance_id, int(seq)))
+            self._db.commit()
+
+    def get_meta(self, key: str) -> Optional[str]:
+        with self._lock:
+            return self._meta_get(key)
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._lock:
+            self._meta_set(key, value)
+            self._db.commit()
+
     def events_for_profile(self, profile_id: str) -> list[Event]:
         """One agent's events in order (for the backup taken before deleting it)."""
         with self._lock:
@@ -790,6 +820,8 @@ class Store:
             self._db.execute("DELETE FROM groups WHERE instance_id = ? AND group_id = ?", (self.instance_id, group_id))
             self._db.execute("DELETE FROM events WHERE instance_id = ? AND profile_id = ?", (self.instance_id, chat_key))
             self._db.execute("DELETE FROM read_markers WHERE instance_id = ? AND profile_id = ?",
+                             (self.instance_id, chat_key))
+            self._db.execute("DELETE FROM app_settings WHERE instance_id = ? AND profile_id = ?",
                              (self.instance_id, chat_key))
             self._db.commit()
 

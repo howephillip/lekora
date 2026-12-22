@@ -289,8 +289,43 @@ final class FakeHost: @unchecked Sendable {
         if let files = messageFiles[event.seq] { data["files"] = files }
         if let voice = messageVoice[event.seq] { data["voice"] = voice }
         if let transcript = transcripts[event.seq] { data["transcript"] = transcript }
+        if let notice = notices[event.seq] { data["notice"] = notice }
         if let messageTime { data["at"] = messageTime }
         return data
+    }
+
+    // MARK: Status Updates (docs/status-updates.md)
+
+    /// Hermes' notices among saved messages: their group, by seq.
+    var notices: [Int: String] = [:]
+    /// Each chat's setting as the plugin keeps it (sent with hello.ack when set); every change asked for.
+    var statusUpdates: [String: String]?
+    var statusUpdateChanges: [(chat: String, value: String)] = []
+
+    /// One of Hermes' notices arrives (role "system", tagged with its group).
+    func sendNotice(_ text: String, group: String, profile: String = "assistant") {
+        let seq = (history.last?.seq ?? 0) + 1
+        history.append((seq, "system", text, profile))
+        notices[seq] = group
+        broadcast(seq: seq)
+    }
+
+    /// The plugin recognised a saved message as one of Hermes' notices: resent as a system line.
+    func retagAsNotice(seq: Int, group: String) {
+        guard let index = history.firstIndex(where: { $0.seq == seq }) else { return }
+        history[index].role = "system"
+        notices[seq] = group
+        corrections[seq] = currentRev + 1
+        broadcast(seq: seq)
+    }
+
+    /// The setting changed on another phone.
+    func changeStatusUpdatesElsewhere(_ value: String, chat: String) {
+        statusUpdates = (statusUpdates ?? [:]).merging([chat: value]) { $1 }
+        lock.lock(); let open = connections.filter { $0.state == .ready }; lock.unlock()
+        for connection in open {
+            send(type: "status_updates.changed", data: ["value": value], profileId: chat, on: connection)
+        }
     }
 
     /// Voice notes (docs/voice.md): details by seq, every voice chat.send, transcripts by seq.
@@ -521,6 +556,7 @@ final class FakeHost: @unchecked Sendable {
                 ack["read"] = Dictionary(uniqueKeysWithValues: profiles.compactMap { $0["profile_id"] }.map { ($0, readMarkers[$0] ?? 0) })
             }
             if let helloEndpoints { ack["endpoints"] = helloEndpoints }
+            if let statusUpdates { ack["status_updates"] = statusUpdates }
             send(type: "hello.ack", id: id, data: ack, on: connection)
             for event in replay {
                 send(type: "chat.message", data: legacyHello ? ["seq": event.seq, "role": event.role, "text": event.text] : messageData(event),
@@ -908,6 +944,17 @@ final class FakeHost: @unchecked Sendable {
             send(type: "voice.settings.get.result", id: id,
                  data: ["settings": voiceSettings, "hermes_voice": ["available": hermesVoiceAvailable, "provider": "elevenlabs"]],
                  profileId: message["profile_id"] as? String, on: connection)
+
+        case "status_updates.set":
+            let chat = message["profile_id"] as? String ?? ""
+            let value = data["value"] as? String ?? ""
+            guard ["minimal", "all"].contains(value) else {
+                send(error: "INVALID_SETTING", reason: "Status updates are Minimal or All", id: id, on: connection, close: false)
+                return
+            }
+            statusUpdateChanges.append((chat, value))
+            statusUpdates = (statusUpdates ?? [:]).merging([chat: value]) { $1 }
+            send(type: "status_updates.set.result", id: id, data: ["value": value], profileId: chat, on: connection)
 
         case "voice.settings.set":
             voiceSettings = data["settings"] as? [String: Any] ?? voiceSettings

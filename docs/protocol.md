@@ -529,3 +529,9 @@ A group's chat key is `group:<group_id>`; it is used as `profile_id` on every me
 - `live.event` (plugin → phone) `{kind: transcript|working|done|error|closed, who?, text?}`.
 - `live.ask` `{text}` → `{text}`: Fish's ask_agent tool, answered by the agent within 110 s.
 - `live.mute` `{muted}` → `{muted}`. `live.stop` `{}` → `{stopped}`; a call also ends when its phone disconnects.
+
+## 29. Status Updates (spec: `status-updates.md`)
+- `chat.message` with `role: "system"` may carry `notice`: one of Hermes' own notices, by group: `board` (task board pings), `memory` (memory add-ons' recall line), `busy` (interrupted, redirected, steered, queued, compressing, iteration budget), `lifecycle` (Hermes restarting / back online, MCP or skills reloaded), `background` (background task started / finished / still running), `progress` (stray tool activity), `important` (failures, and what needs the user's decision). System lines without `notice` (answers to the user's own commands) always show.
+- Messages saved before they were recognised are re-tagged once by the plugin (role `system`, `notice` set, `was_role` kept in the store, new `rev`), so phones that hold them receive them again.
+- `hello.ack` adds `status_updates` `{<chat key>: "minimal"|"all"}` for every agent and group chat.
+- `status_updates.set` (`profile_id`: an agent or a group's chat key) `{value: "minimal"|"all"}` → `status_updates.set.result` `{value}`; the other phones get `status_updates.changed` `{value}` with the same `profile_id`. Errors `INVALID_SETTING`, `UNKNOWN_PROFILE`.

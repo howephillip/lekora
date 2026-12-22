@@ -145,6 +145,8 @@ public struct HelloAckData: Codable, Equatable {
     public let user_name: String?
     /// The instance's addresses right now (docs/tailscale.md); the phone saves them.
     public var endpoints: [String]? = nil
+    /// Each chat's Status Updates setting: "minimal" | "all" (docs/status-updates.md).
+    public var status_updates: [String: String]? = nil
 
     public init(
         status: String = "ok",
@@ -378,6 +380,8 @@ public struct AgentToolsData: Codable, Equatable, Sendable {
 
 struct AgentToolsChange: Codable { let changes: [String: Bool] }
 struct VoiceSettingsData: Codable { let settings: AgentVoiceSettings }
+/// A chat's Status Updates setting (docs/status-updates.md).
+struct StatusUpdatesData: Codable { let value: String }
 struct VoiceSpeakData: Codable { let seq: Int }
 struct VoiceSpeakResult: Codable { let seq: Int; let file: ChatFile; let files: [ChatFile]? }
 /// A spoken part of a reply in voice mode, to play at once.
@@ -441,6 +445,9 @@ public struct ChatMessageData: Codable, Equatable {
     public let delegation: HelpersTree?
     /// In a group chat: which agent said it (its profile id; docs/group-chats.md).
     public let speaker: String?
+    /// One of Hermes' own notices (role "system"), by group: board | memory | busy | lifecycle |
+    /// background | progress | important (docs/status-updates.md).
+    public let notice: String?
 
     public init(seq: Int, role: String, text: String, draft_id: String? = nil,
                 rev: Int? = nil, client_id: String? = nil, at: String? = nil, card: PromptCard? = nil,
@@ -448,7 +455,9 @@ public struct ChatMessageData: Codable, Equatable {
                 spoken: [ChatFile]? = nil, voicing: String? = nil, voice_problem: String? = nil,
                 voice_key: String? = nil, spoken_text: String? = nil,
                 artifact: ArtifactCard? = nil, about: ArtifactCard? = nil, review: [ReviewComment]? = nil,
-                session: String? = nil, delegation: HelpersTree? = nil, speaker: String? = nil) {
+                session: String? = nil, delegation: HelpersTree? = nil, speaker: String? = nil,
+                notice: String? = nil) {
+        self.notice = notice
         self.speaker = speaker
         self.delegation = delegation
         self.session = session

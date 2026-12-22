@@ -122,8 +122,10 @@ public struct WalkingSkeletonPingView: View {
     /// How many other agents have unread replies (the count by the back button).
     private var unreadOthers: Int { gateway.otherAgentsWithUnread + unreadElsewhere }
 
+    /// The chat's messages, without the notices its Status Updates setting hides
+    /// (docs/status-updates.md): hidden ones never move the list or count as the newest message.
     private var allMessages: [ChatEntry] {
-        gateway.timeline.entries(for: gateway.activeProfileId)
+        gateway.visibleEntries(for: gateway.activeProfileId)
     }
 
     // MARK: Past chats (docs/chats.md): only the current conversation is shown; earlier ones fold away.

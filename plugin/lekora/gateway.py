@@ -205,8 +205,11 @@ class Gateway:
                       voice_key: Optional[str] = None, spoken_text: Optional[str] = None,
                       artifact: Optional[dict] = None, about: Optional[dict] = None,
                       review: Optional[list] = None, session: Optional[str] = None,
-                      delegation: Optional[dict] = None, speaker: Optional[str] = None) -> dict:
+                      delegation: Optional[dict] = None, speaker: Optional[str] = None,
+                      notice: Optional[str] = None) -> dict:
         data: dict[str, Any] = {"seq": seq, "role": role, "text": text, "rev": rev}
+        if notice:
+            data["notice"] = notice  # one of Hermes' notices, by group (docs/status-updates.md)
         if speaker:
             data["speaker"] = speaker  # who spoke, in a group chat (docs/group-chats.md)
         if delegation:
@@ -255,7 +258,8 @@ class Gateway:
             voice_key=ev.payload.get("voice_key"), spoken_text=ev.payload.get("spoken_text"),
             artifact=ev.payload.get("artifact"), about=ev.payload.get("about"),
             review=ev.payload.get("review"), session=self._session_of(ev),
-            delegation=ev.payload.get("delegation"), speaker=ev.payload.get("speaker")),
+            delegation=ev.payload.get("delegation"), speaker=ev.payload.get("speaker"),
+            notice=ev.payload.get("notice")),
             profile_id=ev.profile_id)
 
     # ---- publishing (agent -> phones) --------------------------------------
@@ -276,12 +280,16 @@ class Gateway:
         return payload
 
     async def publish_message(self, profile_id: str, text: str,
-                              role: str = "assistant", draft_id: Optional[str] = None) -> int:
-        """Record a message as an event and push it to every connected phone."""
+                              role: str = "assistant", draft_id: Optional[str] = None,
+                              notice: Optional[str] = None) -> int:
+        """Record a message as an event and push it to every connected phone. ``notice``: one of
+        Hermes' notices (role "system"), by group (docs/status-updates.md)."""
         chat, speaker = self._phone(profile_id)
         if speaker is not None:
-            return await self._publish_group_message(profile_id, chat, speaker, text, role, draft_id)
+            return await self._publish_group_message(profile_id, chat, speaker, text, role, draft_id, notice)
         payload: dict[str, Any] = {"role": role, "text": text}
+        if notice:
+            payload["notice"] = notice
         key = draft_id
         if role == "assistant" and self.voice_replies is not None and text.strip():
             # Voice mode: decided before it's saved, so it never shows as text first.
@@ -311,7 +319,7 @@ class Gateway:
                 log.debug("Lekora: a reply listener failed", exc_info=True)
 
     async def _publish_group_message(self, member_chat: str, chat: str, speaker: str, text: str,
-                                     role: str, draft_id: Optional[str]) -> int:
+                                     role: str, draft_id: Optional[str], notice: Optional[str] = None) -> int:
         """A member's message in a group (docs/group-chats.md): ``(pass)`` is never shown; a reply
         that @mentions members brings them in."""
         from .groups import is_pass
@@ -321,7 +329,10 @@ class Gateway:
                     "chat.draft", {"draft_id": draft_id, "text": "", "discard": True, "speaker": speaker},
                     profile_id=chat))
             return 0
-        seq = self.store.append_event(chat, "chat.message", {"role": role, "text": text, "speaker": speaker})
+        payload: dict[str, Any] = {"role": role, "text": text, "speaker": speaker}
+        if notice:
+            payload["notice"] = notice
+        seq = self.store.append_event(chat, "chat.message", payload)
         await self._broadcast(self.store.get_event(seq), draft_id=draft_id)
         if role == "assistant" and self.groups is not None:
             self._spawn(self.groups.agent_said(member_chat, seq, text))
@@ -487,7 +498,8 @@ class Gateway:
             voice_key=ev.payload.get("voice_key"), spoken_text=ev.payload.get("spoken_text"),
             artifact=ev.payload.get("artifact"), about=ev.payload.get("about"),
             review=ev.payload.get("review"), session=self._session_of(ev),
-            delegation=ev.payload.get("delegation"), speaker=ev.payload.get("speaker")),
+            delegation=ev.payload.get("delegation"), speaker=ev.payload.get("speaker"),
+            notice=ev.payload.get("notice")),
             profile_id=ev.profile_id)
         for conn in list(self._conns):
             if not conn.authed:
@@ -578,6 +590,8 @@ class Gateway:
             await self._history_fetch(conn, msg_id, env.get("profile_id"), data)
         elif type_ == "chat.read":
             await self._chat_read(conn, env.get("profile_id"), data)
+        elif type_ == "status_updates.set":
+            await self._status_updates_set(conn, msg_id, env.get("profile_id"), data)
         elif type_ in ("settings.get", "settings.set", "settings.action"):
             await self._settings_request(conn, msg_id, type_, env.get("profile_id"), data)
         elif type_ in ("models.catalog", "models.hosts", "models.routing.set"):
@@ -757,6 +771,9 @@ class Gateway:
                 for group in self.groups.list():
                     key = self.groups.key(group["group_id"])
                     ack["read"][key] = self.store.read_marker(key)
+            # Each chat's Status Updates setting (docs/status-updates.md): the phone filters notices by it.
+            from . import status_updates
+            ack["status_updates"] = status_updates.for_chats(self.store, ack["read"].keys())
         # The instance's addresses as they are now (home network, Tailscale): the phone keeps them, so a new
         # address never needs pairing again (owner, 2026-11-22).
         current = await self._current_endpoints()
@@ -868,7 +885,7 @@ class Gateway:
                                        spoken_text=e.payload.get("spoken_text"), artifact=e.payload.get("artifact"),
                                        about=e.payload.get("about"), review=e.payload.get("review"),
                                        session=self._session_of(e), delegation=e.payload.get("delegation"),
-                                       speaker=e.payload.get("speaker"))
+                                       speaker=e.payload.get("speaker"), notice=e.payload.get("notice"))
                     for e in events]
         await self._send(conn, self._envelope(
             "history.page", {"messages": messages, "has_more": has_more},
@@ -991,6 +1008,23 @@ class Gateway:
             return
         payload = self._envelope("chat.read", {"seq": self.store.read_marker(profile_id)},
                                  profile_id=profile_id)
+        for other in list(self._conns):
+            if other is conn or not other.authed or not self.store.is_device_active(other.device_id):
+                continue
+            with contextlib.suppress(ConnectionClosed):
+                await self._send(other, payload)
+
+    async def _status_updates_set(self, conn: _Conn, msg_id: Optional[str], profile_id: Any, data: dict) -> None:
+        """A chat's Status Updates setting (docs/status-updates.md): saved here, told to every phone."""
+        from . import status_updates
+        chat = self._known_profile(profile_id, msg_id)
+        try:
+            value = status_updates.set_value(self.store, chat, data.get("value"))
+        except status_updates.StatusUpdatesError as exc:
+            raise _Reject(exc.code, exc.reason, True, False, msg_id)
+        await self._send(conn, self._envelope("status_updates.set.result", {"value": value},
+                                              msg_id=msg_id, profile_id=chat))
+        payload = self._envelope("status_updates.changed", {"value": value}, profile_id=chat)
         for other in list(self._conns):
             if other is conn or not other.authed or not self.store.is_device_active(other.device_id):
                 continue

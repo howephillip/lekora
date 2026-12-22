@@ -86,4 +86,38 @@ final class ChatTimelineTests: XCTestCase {
         gateway.handleIncoming(Data(#"{"v":1,"id":"x","type":"something.new","instance_id":"inst_1","ts":"t","data":{}}"#.utf8))
         XCTAssertEqual(gateway.timeline.entries.count, 1)
     }
+
+    // MARK: - Status Updates (docs/status-updates.md)
+
+    func testOnlyTaggedNoticesOtherThanImportantOnesHideWhenMinimal() {
+        var timeline = ChatTimeline()
+        timeline.applyIncoming(seq: 1, profileId: "assistant", role: "assistant", text: "Ramen at 7?")
+        timeline.applyIncoming(seq: 2, profileId: "assistant", role: "system", text: "✔ Kanban t_1 done — Audit",
+                               notice: "board")
+        timeline.applyIncoming(seq: 3, profileId: "assistant", role: "system", text: "⚠️ Cron 'x' failed: boom",
+                               notice: "important")
+        timeline.applyIncoming(seq: 4, profileId: "assistant", role: "system", text: "✨ Session reset!")  // your /new
+        let entries = timeline.entries(for: "assistant")
+        XCTAssertEqual(entries.filter { StatusUpdates.hides($0, setting: nil) }.map(\.seq), [2], "Minimal is the default")
+        XCTAssertEqual(entries.filter { StatusUpdates.hides($0, setting: "minimal") }.map(\.seq), [2])
+        XCTAssertTrue(entries.filter { StatusUpdates.hides($0, setting: "all") }.isEmpty)
+    }
+
+    func testASavedReplyRecognisedAsANoticeBecomesASystemLine() {
+        var timeline = ChatTimeline()
+        timeline.applyIncoming(seq: 5, profileId: "assistant", role: "assistant", text: "⏸ Kanban t_1 blocked: x")
+        XCTAssertEqual(timeline.entries.first?.role, .agent)
+        timeline.applyIncoming(seq: 5, profileId: "assistant", role: "system", text: "⏸ Kanban t_1 blocked: x",
+                               notice: "board")
+        XCTAssertEqual(timeline.entries.count, 1)
+        XCTAssertEqual(timeline.entries.first?.role, .system)
+        XCTAssertEqual(timeline.entries.first?.notice, "board")
+    }
+
+    func testCachedEntriesFromBeforeNoticesStillDecode() throws {
+        let old = #"{"id":"seq-1","profileId":"assistant","role":{"agent":{}},"text":"Hi","seq":1,"status":{"sent":{}}}"#
+        let entry = try JSONDecoder().decode(ChatEntry.self, from: Data(old.utf8))
+        XCTAssertNil(entry.notice)
+        XCTAssertEqual(entry.role, .agent)
+    }
 }

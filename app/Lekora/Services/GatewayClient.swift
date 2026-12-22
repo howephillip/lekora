@@ -35,6 +35,9 @@ public final class GatewayClient: ObservableObject {
     @Published public private(set) var readMarkers: [String: Int] = [:]
     /// False with hosts from before read markers: then no unread dots are shown.
     @Published public private(set) var hostTracksRead = false
+    /// Each chat's Status Updates setting, "minimal" (the default) or "all" (docs/status-updates.md).
+    /// Kept on the instance; the phone hides notices by it.
+    @Published public private(set) var statusUpdates: [String: String] = [:]
     /// Agents whose older messages are being fetched right now.
     @Published public private(set) var loadingOlder: Set<String> = []
     /// True while the chat is on screen with the app in front: new messages count as read.
@@ -138,6 +141,7 @@ public final class GatewayClient: ObservableObject {
         currentSeq = cache.lastSeq
         readMarkers = cache.read
         hostTracksRead = cache.hostTracksRead
+        statusUpdates = cache.statusUpdates ?? [:]
         profiles = cache.profiles
         groups = cache.groups ?? []
         activeProfileId = host.activeProfileId ?? cache.profiles.first?.profile_id ?? "default"
@@ -160,7 +164,8 @@ public final class GatewayClient: ObservableObject {
         cacheStore.save(ChatCache(
             instanceId: host.instanceId, rev: currentRev, lastSeq: currentSeq,
             entries: kept.entries, completeProfiles: Array(kept.completeProfiles).sorted(),
-            read: readMarkers, hostTracksRead: hostTracksRead, profiles: profiles, groups: groups))
+            read: readMarkers, hostTracksRead: hostTracksRead, profiles: profiles, groups: groups,
+            statusUpdates: statusUpdates))
     }
 
     /// True when a host is paired and some of its chats are known (shown while reconnecting).
@@ -232,8 +237,38 @@ public final class GatewayClient: ObservableObject {
         guard hostTracksRead else { return false }
         let marker = readMarkers[profileId] ?? 0
         return timeline.entries.contains {
-            $0.profileId == profileId && ($0.role == .agent || $0.role == .prompt) && ($0.seq ?? 0) > marker
+            $0.profileId == profileId && ($0.seq ?? 0) > marker
+                && ($0.role == .agent || $0.role == .prompt || $0.notice == StatusUpdates.important)
         }
+    }
+
+    // MARK: - Status Updates (docs/status-updates.md)
+
+    /// The chat's setting: "minimal" (the default) or "all".
+    public func statusUpdates(for chat: String) -> String {
+        statusUpdates[chat] == StatusUpdates.all ? StatusUpdates.all : StatusUpdates.minimal
+    }
+
+    /// What the chat shows: its messages without the notices its Status Updates setting hides.
+    public func visibleEntries(for chat: String) -> [ChatEntry] {
+        let setting = statusUpdates[chat]
+        return timeline.entries(for: chat).filter { !StatusUpdates.hides($0, setting: setting) }
+    }
+
+    /// Saved on the instance, so every phone (and a new one) shows the same.
+    public func setStatusUpdates(_ value: String, for chat: String) async throws {
+        let before = statusUpdates[chat]
+        statusUpdates[chat] = value
+        do {
+            let saved = try await request(type: "status_updates.set", profileId: chat,
+                                          data: StatusUpdatesData(value: value), reply: StatusUpdatesData.self,
+                                          timeout: 15)
+            statusUpdates[chat] = saved.value
+        } catch {
+            statusUpdates[chat] = before
+            throw error
+        }
+        cacheChanged()
     }
 
     /// Another agent this phone uses has unread replies.
@@ -262,7 +297,9 @@ public final class GatewayClient: ObservableObject {
     /// The agents this phone uses, most recent conversation first; agents with no messages
     /// keep the host's order at the end (docs/agents-home.md).
     public var agentsByRecency: [ProfileData] {
-        let newest = Dictionary(grouping: timeline.entries, by: \.profileId).mapValues { entries in
+        // Notices the chat hides don't move it up (docs/status-updates.md).
+        let shown = timeline.entries.filter { !StatusUpdates.hides($0, setting: statusUpdates[$0.profileId]) }
+        let newest = Dictionary(grouping: shown, by: \.profileId).mapValues { entries in
             // An unsent message counts as the newest of all.
             entries.map { $0.seq ?? Int.max }.max() ?? Int.min
         }
@@ -276,7 +313,7 @@ public final class GatewayClient: ObservableObject {
     /// When an agent's chat last changed, for ordering agents across computers (seq numbers
     /// are per computer). An unsent message counts as now; nil = no dated messages.
     public func newestActivity(for profileId: String) -> Date? {
-        timeline.entries(for: profileId).compactMap { $0.seq == nil ? Date() : $0.date }.max()
+        visibleEntries(for: profileId).compactMap { $0.seq == nil ? Date() : $0.date }.max()
     }
 
     /// The chat screen tells the client when it's on screen with the app in front.
@@ -986,6 +1023,10 @@ public final class GatewayClient: ObservableObject {
             }
             if let rev = ack.rev { currentRev = max(currentRev, rev) }
             mergeReadMarkers(ack.read)
+            if let settings = ack.status_updates, settings != statusUpdates {
+                statusUpdates = settings
+                cacheChanged()
+            }
             if ack.message_times == true { fillInMissingTimes() }
             agentActivity = [:]
             let activeName = activeProfile?.name ?? ack.profiles.first?.name ?? "Hermes Agent"
@@ -1126,6 +1167,7 @@ public final class GatewayClient: ObservableObject {
         currentRev = 0
         readMarkers = [:]
         hostTracksRead = false
+        statusUpdates = [:]
         activeProfileId = "default"
     }
 
@@ -1831,6 +1873,12 @@ public final class GatewayClient: ObservableObject {
             guard let envelope = try? decoder.decode(Envelope<VoiceSettingsData>.self, from: data),
                   let profileId = envelope.profile_id else { return }
             voiceSettings[profileId] = envelope.data.settings
+        case "status_updates.changed":
+            // A chat's Status Updates setting, changed on another phone (docs/status-updates.md).
+            guard let envelope = try? decoder.decode(Envelope<StatusUpdatesData>.self, from: data),
+                  let chat = envelope.profile_id else { return }
+            statusUpdates[chat] = envelope.data.value
+            cacheChanged()
         case "instance.changed":
             // Renamed from another phone.
             guard let envelope = try? decoder.decode(Envelope<InstanceNameData>.self, from: data) else { return }
@@ -1869,14 +1917,15 @@ public final class GatewayClient: ObservableObject {
                 review: envelope.data.review,
                 session: envelope.data.session,
                 delegation: envelope.data.delegation,
-                speaker: envelope.data.speaker
+                speaker: envelope.data.speaker,
+                notice: envelope.data.notice
             )
             if let session = envelope.data.session, envelope.data.seq >= (timeline.newestSeq(for: profileId) ?? 0) {
                 // The newest message is in the current conversation (after New Chat, a resume, or Hermes' own reset).
                 if currentChat[profileId] != session { currentChat[profileId] = session }
             }
             if profileId == activeProfileId { markActiveChatRead() }
-            if envelope.data.role == "system", chatSettings[profileId] != nil {
+            if envelope.data.role == "system", envelope.data.notice == nil, chatSettings[profileId] != nil {
                 refreshSettingsSoon(profileId)  // e.g. a typed /yolo or /reasoning, answered by Hermes
             }
         case "chat.read":

@@ -234,6 +234,13 @@ class LekoraService:
             self._instance_lock = lock
         if self.config.instance_name:
             self._store.set_instance_name(self.config.instance_name)
+        # Hermes' notices saved before they were tagged (e.g. board pings saved as agent messages)
+        # are tagged once, so the chat's Status Updates setting tidies older chats too.
+        try:
+            from .status_updates import tag_saved
+            tag_saved(self._store)
+        except Exception:
+            log.warning("Lekora: couldn't tag Hermes' notices in saved chats", exc_info=True)
         # Every connection is encrypted (wss://) with the plugin's own certificate, which
         # phones pin at pairing (tls.py). Created once, next to lekora.db.
         try:
