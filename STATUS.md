@@ -1,8 +1,10 @@
 # STATUS
 
-_Last updated: 2026-12-11_
+_Last updated: 2026-12-22_
 
 README rewritten around real situations (2026-12-11): eight scenarios (morning brief and cron jobs, safe automation, planning with groups and artifacts, delegation and the Board, voice, cost and OpenRouter, skills and MCP, offline/Tailscale) with 59 screenshots from `tools/demo_host.py` (a fake Hermes with made-up agents; it now also fakes cron jobs, helpers, groups, skills, MCP and analytics).
+
+Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance runs the latest plugin; real-Hermes tests pass there (20) on its updated Hermes (0.22.5 plus 13 local changes, mostly the Board, from 2026-12-21); scheduled jobs still reach your Lekora chats. App icon: two rounds of concepts (`docs/designs/icon/`, uncommitted) didn't land; parked at your call.
 
 ## Where this is
 **Phase 1 (Foundation) is complete** (confirmed on your iPhone and Hermes machine 2026-11-08). Pair by QR or link over encrypted, certificate-pinned connections; chat; auto-reconnect; device management; iOS 26 design system; choosing, switching, creating and deleting your real Hermes agents. 152 plugin tests and 69 app tests passed at the end of Phase 1.
