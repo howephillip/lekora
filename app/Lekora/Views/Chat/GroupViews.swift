@@ -58,7 +58,9 @@ struct GroupEditorView: View {
                         Text(failure).foregroundStyle(LK.Palette.danger)
                     }
                 }
-                if group != nil {
+                if let group {
+                    // How many of Hermes' own notices the group shows (docs/status-updates.md).
+                    StatusUpdatesSection(gateway: gateway, chat: group.key)
                     detailsSection
                 }
                 if let group {

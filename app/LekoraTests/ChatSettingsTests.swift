@@ -70,6 +70,85 @@ final class ChatSettingsTests: XCTestCase {
         XCTAssertEqual(sent["action"] as? String, "compress")
     }
 
+    // MARK: - Status Updates (docs/status-updates.md)
+
+    private func eventually(file: StaticString = #filePath, line: UInt = #line,
+                            _ condition: () -> Bool) async {
+        let ok = await waitUntil(condition)
+        XCTAssertTrue(ok, "never happened", file: file, line: line)
+    }
+
+    func testMinimalHidesBoardUpdatesButKeepsWhatNeedsYou() async throws {
+        let host = try FakeHost()
+        host.readMarkers["assistant"] = 2  // everything so far is read
+        try await host.start()
+        defer { host.stop() }
+        let gateway = try await connected(host)
+        XCTAssertEqual(gateway.statusUpdates(for: "assistant"), "minimal", "the default, also with older plugins")
+
+        host.sendNotice("✔ [default] @ashlyn Kanban t_bc26c19f done — Audit howeitsdone.com", group: "board")
+        host.sendNotice("👁️ Hindsight — recalled 166 memories", group: "memory")
+        let shown = { gateway.visibleEntries(for: "assistant").map(\.text) }
+        await eventually { gateway.timeline.entries(for: "assistant").count == 4 }
+        XCTAssertEqual(shown(), ["Hello from earlier", "Hi! Welcome back."], "hidden, but kept")
+        XCTAssertFalse(gateway.hasUnread("assistant"), "a hidden update never shows the unread dot")
+
+        host.sendNotice("🛑 [default] @ashlyn Kanban t_b9ae9bfe routed to TRIAGE — needs a human decision",
+                        group: "important")
+        await eventually { gateway.visibleEntries(for: "assistant").count == 3 }
+        XCTAssertEqual(gateway.visibleEntries(for: "assistant").last?.role, .system)
+        XCTAssertTrue(gateway.hasUnread("assistant"), "what needs you counts as new")
+    }
+
+    func testAllShowsEverythingAndIsSavedOnTheInstance() async throws {
+        let host = try FakeHost()
+        try await host.start()
+        defer { host.stop() }
+        let gateway = try await connected(host)
+        host.sendNotice("⚡ Interrupting current task (iteration 2/90)…", group: "busy")
+        await eventually { gateway.timeline.entries(for: "assistant").count == 3 }
+        XCTAssertEqual(gateway.visibleEntries(for: "assistant").count, 2)
+
+        try await gateway.setStatusUpdates("all", for: "assistant")
+        XCTAssertEqual(host.statusUpdateChanges.last?.chat, "assistant")
+        XCTAssertEqual(host.statusUpdateChanges.last?.value, "all")
+        XCTAssertEqual(gateway.visibleEntries(for: "assistant").count, 3, "earlier updates show again")
+
+        host.changeStatusUpdatesElsewhere("minimal", chat: "assistant")
+        await eventually { gateway.statusUpdates(for: "assistant") == "minimal" }
+        XCTAssertEqual(gateway.visibleEntries(for: "assistant").count, 2)
+
+        do {
+            try await gateway.setStatusUpdates("loud", for: "assistant")
+            XCTFail("should be refused")
+        } catch {}
+        XCTAssertEqual(gateway.statusUpdates(for: "assistant"), "minimal", "a refused change keeps the old value")
+    }
+
+    func testTheInstanceSaysEachChatsSetting() async throws {
+        let host = try FakeHost()
+        host.statusUpdates = ["assistant": "all"]
+        try await host.start()
+        defer { host.stop() }
+        let gateway = try await connected(host)
+        await eventually { gateway.statusUpdates(for: "assistant") == "all" }
+    }
+
+    func testAnOldBoardPingSavedAsAReplyTidiesUp() async throws {
+        let host = try FakeHost()
+        host.history.append((3, "assistant", "✔ [default] @carl Kanban t_2eff9010 done — Research", "assistant"))
+        try await host.start()
+        defer { host.stop() }
+        let gateway = try await connected(host)
+        await eventually { gateway.visibleEntries(for: "assistant").count == 3 }
+        XCTAssertEqual(gateway.visibleEntries(for: "assistant").last?.role, .agent)
+
+        host.retagAsNotice(seq: 3, group: "board")  // the plugin recognised it
+        await eventually { gateway.visibleEntries(for: "assistant").count == 2 }
+        XCTAssertEqual(gateway.timeline.entries(for: "assistant").last?.role, .system)
+        XCTAssertEqual(gateway.timeline.entries(for: "assistant").last?.notice, "board")
+    }
+
     func testUnknownPartsDecode() throws {
         let json = #"{"model": null, "reasoning": null, "show_reasoning": null, "fast": null, "yolo": null,"#
             + #" "personality": null, "approvals": null, "title": null, "usage": null}"#

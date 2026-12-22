@@ -58,6 +58,8 @@ struct ChatSettingsView: View {
                 thisChat
                 wholeAgent
                 voiceSection
+                // How many of Hermes' own notices this chat shows (docs/status-updates.md).
+                StatusUpdatesSection(gateway: gateway, chat: profileId)
                 toolsSection
                 actions
             }
@@ -408,6 +410,42 @@ struct ChatSettingsView: View {
             } catch {
                 failure = "Couldn't do that: \(error.localizedDescription)"
             }
+        }
+    }
+}
+
+/// Status Updates (docs/status-updates.md): Minimal shows only Hermes' notices that need you
+/// (failures and decisions); All shows every one. Per chat, saved on the Hermes instance.
+struct StatusUpdatesSection: View {
+    @ObservedObject var gateway: GatewayClient
+    /// An agent's id, or a group's chat key.
+    let chat: String
+    @State private var failure: String?
+
+    private var value: String { gateway.statusUpdates(for: chat) }
+
+    var body: some View {
+        Section {
+            Picker("Status Updates", selection: Binding(get: { value }, set: { change($0) })) {
+                Text("Minimal").tag(StatusUpdates.minimal)
+                Text("All").tag(StatusUpdates.all)
+            }
+            if let failure {
+                Text(failure).font(LK.Typography.footnote).foregroundStyle(LK.Palette.danger)
+            }
+        } footer: {
+            Text(value == StatusUpdates.all
+                 ? "Every update from Hermes shows in the chat: task board updates, memory, restarts, interruptions and more."
+                 : "Only what needs you shows: failures and decisions. Task board progress is in the Delegated card. Switch to All to see everything, including earlier updates.")
+        }
+    }
+
+    private func change(_ new: String) {
+        guard new != value else { return }
+        failure = nil
+        Task {
+            do { try await gateway.setStatusUpdates(new, for: chat) }
+            catch { failure = "Couldn't change that: \(error.localizedDescription)" }
         }
     }
 }

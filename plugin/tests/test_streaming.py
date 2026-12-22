@@ -14,12 +14,14 @@ class RecordingGateway:
     def __init__(self):
         self.calls = []
         self.roles = []
+        self.notices = []
         self._seq = 0
 
-    async def publish_message(self, profile_id, text, role="assistant", draft_id=None):
+    async def publish_message(self, profile_id, text, role="assistant", draft_id=None, notice=None):
         self._seq += 1
         self.calls.append(("message", profile_id, text, draft_id, self._seq))
         self.roles.append(role)
+        self.notices.append(notice)
         return self._seq
 
     async def publish_draft(self, profile_id, draft_id, text):
@@ -222,6 +224,7 @@ async def test_notices_are_saved_as_system_lines(live, gw):
     assert gw.roles == ["system"]
     await live.send("default", "Carl's on it.", expect_edits=False)
     assert gw.roles == ["system", "assistant"]
+    assert gw.notices == ["lifecycle", None]
 
 
 async def test_heartbeat_is_dropped_including_later_edits(live, gw):

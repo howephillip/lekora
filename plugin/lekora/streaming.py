@@ -14,9 +14,11 @@ turns those calls into Lekora's protocol:
   the phone showed is never lost.
 
 Ordinary sends (not ``expect_edits``) are saved straight away, as before, except
-Hermes' own notices (``notices.py``): lifecycle notices are saved with role
-"system" (shown as small system lines); the "Working — N min" heartbeat and
-tool-activity bubbles are dropped (the phone's thinking line already shows both).
+Hermes' own notices (``notices.py``): lifecycle, board and other notices are saved with
+role "system" and their group in ``notice`` (small system lines; the chat's Status
+Updates setting decides which show, docs/status-updates.md); the "Working — N min"
+heartbeat and tool-activity bubbles are dropped (the phone's thinking line already
+shows both).
 """
 
 from __future__ import annotations
@@ -60,15 +62,18 @@ class LiveReplies:
     async def send(self, chat_id: str, content: str, expect_edits: bool) -> str:
         """Returns the message id Hermes will use for later edits."""
         if not expect_edits:
-            kind = notices.classify(content)
+            kind, group = notices.describe(content) or (None, None)
             if kind in (notices.HEARTBEAT, notices.TOOL_PROGRESS):
                 dropped_id = f"{kind}-{uuid.uuid4().hex[:12]}"
                 if len(self._dropped) > 500:  # one per long turn; never needs to grow forever
                     self._dropped.clear()
                 self._dropped.add(dropped_id)
                 return dropped_id
-            role = "system" if kind == notices.NOTICE else "assistant"
-            return str(await self._gw().publish_message(chat_id, content, role=role))
+            if kind == notices.NOTICE:
+                # Kept, tagged with its group: the chat's Status Updates setting decides whether
+                # the phone shows it (docs/status-updates.md). Never spoken, never a reply.
+                return str(await self._gw().publish_message(chat_id, content, role="system", notice=group))
+            return str(await self._gw().publish_message(chat_id, content))
         draft_id = f"live-{uuid.uuid4().hex[:12]}"
         text = strip_cursor(content, self._cursor())
         self._live[draft_id] = _Live(chat_id, text)
