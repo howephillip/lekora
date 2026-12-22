@@ -534,3 +534,137 @@ async def test_model_for_this_chat_or_as_the_default_uses_hermes_own_flags(gw, s
     await drain(ws)
     assert sent[-1] == ("assistant", "/model x/fast-1 --provider openrouter --session")
     await ws.close()
+
+
+# ---- the Model button: straight to the picker, nothing in the chat (docs/model-picker.md) ----
+
+def model_button(prompts, picked, reply_text=None):
+    """Stands in for Hermes receiving the Model button's /model: it opens its picker (or, when the
+    agent is busy, answers with text, replying to that message's id)."""
+    sent = []
+
+    async def send_command_as(chat_id, text, message_id):
+        sent.append((chat_id, text, message_id))
+        if reply_text is not None:
+            assert prompts.silent_reply(message_id, reply_text)
+            return
+        await ask_model(prompts, picked)
+    prompts.send_command_as = send_command_as
+    return sent
+
+
+async def test_model_button_opens_the_picker_with_nothing_in_the_chat(gw, store, prompts):
+    picked = []
+    sent = model_button(prompts, picked)
+    a, b = await phone(gw, store, "a"), await phone(gw, store, "b")
+    rev = store.current_rev()
+    await a.send(env(store, "model.picker", {}, profile_id="assistant", msg_id="m1"))
+    result = await recv(a)
+    assert result["type"] == "model.picker.result" and result["id"] == "m1"
+    card = result["data"]["card"]
+    assert card["kind"] == "model" and card["status"] == "pending" and card["current_model"] == "claude-opus-5-5"
+    assert [(c, t) for c, t, _ in sent] == [("assistant", "/model")]
+    assert sent[0][2].startswith("lekora-model-")
+    assert store.current_rev() == rev, "no /model line and no card saved"
+    assert await drain(b, timeout=0.3) == [], "other phones see nothing"
+    # Choosing still goes through Hermes' own callback; only its confirmation reaches the chat.
+    await a.send(respond(store, card["id"], model="claude-sonnet-5-5", provider="anthropic"))
+    got = await drain(a)
+    assert next(m for m in got if m["type"] == "prompt.respond.ack")["data"]["status"] == "chosen"
+    assert picked == [("assistant", "claude-sonnet-5-5", "anthropic")]
+    lines = [m["data"] for m in got if m["type"] == "chat.message"]
+    assert len(lines) == 1 and lines[0]["role"] == "system" and "card" not in lines[0]
+    # After a reconnect (or on a new phone) the chat has only that line.
+    events = store.fetch_events_since(0)
+    assert [e.payload["role"] for e in events] == ["system"]
+    await a.close()
+    await b.close()
+
+
+async def test_model_button_picker_for_this_chat_or_as_default(gw, store, prompts):
+    sent_typed = []
+
+    async def send_command(chat_id, text):
+        sent_typed.append(text)
+    prompts.send_command = send_command
+    model_button(prompts, [])
+    ws = await phone(gw, store)
+    await ws.send(env(store, "model.picker", {}, profile_id="assistant", msg_id="m1"))
+    card = (await recv(ws))["data"]["card"]
+    await ws.send(respond(store, card["id"], model="x/fast-1", provider="openrouter", scope="global"))
+    got = await drain(ws)
+    assert next(m for m in got if m["type"] == "prompt.respond.ack")["data"]["status"] == "chosen"
+    assert not [m for m in got if m["type"] == "chat.message"]
+    assert sent_typed == ["/model x/fast-1 --provider openrouter --global"]
+    await ws.close()
+
+
+async def test_model_button_cancelled_leaves_nothing(gw, store, prompts):
+    model_button(prompts, [])
+    ws = await phone(gw, store)
+    rev = store.current_rev()
+    await ws.send(env(store, "model.picker", {}, profile_id="assistant", msg_id="m1"))
+    card = (await recv(ws))["data"]["card"]
+    assert prompts.pending_count() == 1
+    await ws.send(respond(store, card["id"], cancel=True))
+    ack = await recv(ws)
+    assert ack["data"] == {"card_id": card["id"], "status": "closed"}
+    assert prompts.pending_count() == 0 and store.current_rev() == rev
+    await ws.send(respond(store, card["id"], msg_id="r2", model="claude-sonnet-5-5", provider="anthropic"))
+    assert (await recv(ws))["data"]["code"] == "UNKNOWN_CARD"
+    await ws.close()
+
+
+async def test_model_button_when_hermes_answers_in_words(gw, store, prompts):
+    model_button(prompts, [], reply_text="Agent is running — wait or /stop first, then switch models.")
+    ws = await phone(gw, store)
+    rev = store.current_rev()
+    await ws.send(env(store, "model.picker", {}, profile_id="assistant", msg_id="m1"))
+    err = await recv(ws)
+    assert err["type"] == "error" and err["id"] == "m1" and err["data"]["code"] == "UNAVAILABLE"
+    assert err["data"]["reason"].startswith("Agent is running")
+    assert store.current_rev() == rev
+    assert not prompts.silent_reply("lekora-other", "hello"), "other replies go to the chat as usual"
+    await ws.close()
+
+
+async def test_model_button_when_hermes_never_answers(gw, store, prompts):
+    async def nothing(chat_id, text, message_id):
+        pass
+    prompts.send_command_as = nothing
+    prompts.picker_timeout = 0.1
+    ws = await phone(gw, store)
+    await ws.send(env(store, "model.picker", {}, profile_id="assistant", msg_id="m1"))
+    err = await recv(ws)
+    assert err["data"]["code"] == "UNAVAILABLE" and "didn't open" in err["data"]["reason"]
+    await ws.send(env(store, "model.picker", {}, profile_id="nobody", msg_id="m2"))
+    assert (await recv(ws))["data"]["code"] == "UNKNOWN_PROFILE"
+    await ws.close()
+
+
+async def test_model_button_and_typed_model_cards_dont_replace_each_other(gw, store, prompts):
+    model_button(prompts, [])
+    ws = await phone(gw, store)
+    typed = await ask_model(prompts, [])
+    await recv(ws)
+    await ws.send(env(store, "model.picker", {}, profile_id="assistant", msg_id="m1"))
+    first = (await recv(ws))["data"]["card"]["id"]
+    assert not [m for m in await drain(ws, timeout=0.3) if m["type"] == "chat.message"], "the typed card stays open"
+    await ws.send(env(store, "model.picker", {}, profile_id="assistant", msg_id="m2"))
+    second = (await recv(ws))["data"]["card"]["id"]
+    assert second != first and prompts.pending_count() == 2   # the typed one and the newest button one
+    await ws.send(respond(store, first, cancel=True))
+    assert (await recv(ws))["type"] == "error"                 # replaced: no longer known
+    await ws.send(respond(store, typed, msg_id="r2", cancel=True))
+    got = await drain(ws)
+    assert next(m for m in got if m["type"] == "prompt.respond.ack")["data"]["status"] == "closed"
+    await ws.close()
+
+
+async def test_only_pickers_can_be_cancelled(gw, store, prompts):
+    ws = await phone(gw, store)
+    card_id = await ask_approval(prompts)
+    await recv(ws)
+    await ws.send(respond(store, card_id, cancel=True))
+    assert (await recv(ws))["data"]["code"] == "INVALID_ANSWER"
+    await ws.close()

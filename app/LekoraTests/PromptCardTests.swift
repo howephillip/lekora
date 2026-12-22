@@ -234,13 +234,56 @@ final class PromptCardTests: XCTestCase {
         XCTAssertTrue(chose)
     }
 
-    func testModelButtonSendsSlashModel() async throws {
+    // MARK: - The Model button (docs/model-picker.md)
+
+    private func buttonPicker(id: String = "c_mb") -> [String: Any] {
+        ["kind": "model", "id": id, "status": "pending", "current_model": "claude-opus-5-5",
+         "current_provider": "anthropic",
+         "providers": [["slug": "anthropic", "name": "Anthropic", "models": ["claude-opus-5-5", "claude-sonnet-5-5"],
+                        "is_current": true, "total_models": 2]]]
+    }
+
+    func testModelButtonOpensTheListWithNothingInTheChat() async throws {
+        host.modelPickerCard = buttonPicker()
         let gateway = try await connected()
-        await gateway.openModelPicker()
-        let sent = await waitUntil {
-            (self.host.received(type: "chat.send").last?["data"] as? [String: Any])?["text"] as? String == "/model"
+        let before = gateway.timeline.entries.count
+        let card = try await gateway.openModelPicker(in: "bruce")
+        XCTAssertEqual(card.kind, .model)
+        XCTAssertEqual(card.currentModel, "claude-opus-5-5")
+        XCTAssertEqual(card.providers?.first?.models, ["claude-opus-5-5", "claude-sonnet-5-5"])
+        let asked = host.received(type: "model.picker").last
+        XCTAssertEqual(asked?["profile_id"] as? String, "bruce")
+        XCTAssertTrue(host.received(type: "chat.send").isEmpty, "no /model message")
+        XCTAssertEqual(gateway.timeline.entries.count, before, "no card in the chat")
+        // Choosing goes through the same answer as a card in the chat.
+        let (status, _) = try await gateway.pickModel(card, in: "bruce", model: "claude-sonnet-5-5",
+                                                      provider: "anthropic", scope: "session")
+        XCTAssertEqual(status, "chosen")
+        XCTAssertEqual(responses().last?["scope"] as? String, "session")
+        XCTAssertNil(responses().last?["cancel"])
+    }
+
+    func testModelButtonListPutAwayIsCancelled() async throws {
+        host.modelPickerCard = buttonPicker()
+        let gateway = try await connected()
+        let card = try await gateway.openModelPicker(in: "bruce")
+        await gateway.cancelModelPicker(card, in: "bruce")
+        XCTAssertEqual(responses().last?["card_id"] as? String, "c_mb")
+        XCTAssertEqual(responses().last?["cancel"] as? Bool, true)
+        XCTAssertTrue(host.buttonPickers.isEmpty)
+    }
+
+    func testModelButtonShowsWhyHermesDidntOpenTheList() async throws {
+        host.modelPickerCard = nil
+        let gateway = try await connected()
+        do {
+            _ = try await gateway.openModelPicker(in: "bruce")
+            XCTFail("expected Hermes' reason")
+        } catch {
+            XCTAssertEqual((error as? HostError)?.code, "UNAVAILABLE")
+            XCTAssertEqual(error.localizedDescription, host.modelPickerRefusal)
         }
-        XCTAssertTrue(sent)
+        XCTAssertTrue(host.received(type: "chat.send").isEmpty)
     }
 
     // MARK: - Cache and decoding

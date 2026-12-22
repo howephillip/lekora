@@ -328,6 +328,16 @@ Answers use `prompt.respond`:
 
 Statuses: `pending`, `chosen` (model cards add `chosen: {model, provider, provider_name}`, choice cards add `answer`), `failed`, `closed`, `expired`.
 
+### The Model button: `model.picker` (Client -> Host) / `model.picker.result` (Host -> Client)
+```json
+{ "type": "model.picker", "profile_id": "bruce", "data": {} }
+{ "type": "model.picker.result", "id": "<same id>", "profile_id": "bruce", "data": { "card": { "kind": "model", "id": "c_9", "status": "pending", … } } }
+```
+- The host sends Hermes `/model` without saving a chat line; Hermes' picker comes back as `card` (a `model` card as above) to this phone only. It is never saved as a chat message or sent to other phones.
+- Answer it with `prompt.respond` as usual. The ack's status applies; no `chat.message` updates follow for it (only Hermes' confirmation line after a switch).
+- `prompt.respond` `{card_id, cancel: true}`: the picker was put away; the ack is `closed`. Allowed for `model` and `choice` cards (others: `INVALID_ANSWER`).
+- Errors (`error`, same `id`, recoverable): `UNKNOWN_PROFILE`; `UNAVAILABLE` with `reason` when Hermes doesn't open its list (its own words, e.g. the agent is busy) or doesn't within 30 seconds, or for a group chat.
+
 ### Model details (owner's request, 2026-11-09)
 Plain requests, each answered with `<type>.result` (same `id`):
 - `models.catalog`

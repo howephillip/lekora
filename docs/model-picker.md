@@ -1,6 +1,6 @@
 # Model picker (Phase 2, feature 5)
 
-Change an agent's AI model from the phone. Tap the **Model** button (chip icon) in a chat, or type `/model`. A card shows the current model. **Choose a Model…** opens a searchable list of every model your Hermes computer can use, grouped by provider. Tap one and Hermes switches; its confirmation (context size, capabilities) appears as a small line. If Hermes flags a model (e.g. expensive), the app asks "Switch anyway?" first. `/reasoning` and `/fast` get a card with one button per option, with the current one ticked.
+Change an agent's AI model from the phone. Tap the **Model** button (chip icon) in a chat, or the Model row in Chat Settings, and the model list opens straight away; nothing appears in the chat (owner's request, 2026-12-22). Typing `/model` instead shows a card with the current model, and its **Choose a Model…** opens the same list. It is a searchable list of every model your Hermes instance can use, grouped by provider. Tap one and Hermes switches; its confirmation (context size, capabilities) appears as a small line. If Hermes flags a model (e.g. expensive), the app asks "Switch anyway?" first. `/reasoning` and `/fast` get a card with one button per option, with the current one ticked.
 
 ## How Hermes does it (verified in Hermes 0.22.5's code)
 - **`/model` with no arguments:**
@@ -21,11 +21,20 @@ Change an agent's AI model from the phone. Tap the **Model** button (chip icon) 
   - pickers don't close at turn end or on typed messages (nothing in Hermes is waiting);
   - after a restart they're expired, like other cards.
 
+## The Model button (owner's request, 2026-12-22)
+- The phone asks the host (`model.picker`). The host hands Hermes its own `/model` like a typed command, but under its own message id and without saving a "/model" line.
+- Hermes answers with its picker as usual. The host gives that list only to the phone that asked: it isn't saved in the chat, other phones never see it, so there's nothing to hide after a reload.
+- Choosing goes exactly the same way as from a card (Hermes' own callback or `/model … --session/--global`, its expensive-model check included). Hermes' short confirmation line still shows in the chat, as a record of the change.
+- **Cancel** (or swiping the sheet away) tells the host, which forgets the list. Nothing in Hermes waits on a picker, so nothing is left hanging.
+- If Hermes answers with words instead (e.g. "the agent is running, wait or /stop first"), those words show in the sheet with **Try Again**, not in the chat. No answer in 30 seconds: the sheet says so.
+- A Model button list never replaces a `/model` card in the chat (or the other way round); a newer Model button list replaces an older one.
+- After a host restart an open list can't be used any more; the sheet says the choice failed, and opening it again works.
+
 ## Protocol
-Cards as in `protocol.md` §6, with kinds `model` and `choice`; see §8.
+Cards as in `protocol.md` §6, with kinds `model` and `choice`; see §8. The Model button: `model.picker`, also §8.
 
 ## App
-- The Model button sends `/model` (it shows in the chat, like typing it), so Hermes decides everything as usual.
+- The Model button (and Chat Settings' Model row) opens the list straight away: "Getting <agent>'s models…" while Hermes answers, then the list. Hermes still decides everything.
 - **Model card:** "Now: model · provider", then **Choose a Model…** and a sheet with:
   - a search field;
   - sections by provider, the current provider first;
@@ -44,13 +53,14 @@ Cards as in `protocol.md` §6, with kinds `model` and `choice`; see §8.
   - replacement by a newer picker;
   - typing and turn end not closing it;
   - choices;
-  - a failing callback.
+  - a failing callback;
+  - the Model button: nothing saved or sent to other phones, switching both ways, cancelling, Hermes answering in words, no answer, not replacing `/model` cards.
 - **App:**
   - decoding;
   - switching;
   - confirming;
   - choices;
-  - the Model button sending `/model`.
+  - the Model button: the list with nothing in the chat, cancelling, Hermes' reason when it won't open.
 - **Simulator** against the real plugin. **Real Hermes** on your machine.
 
 ## Prices, the full OpenRouter catalog, and hosts (owner's request, 2026-11-09)

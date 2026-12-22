@@ -450,9 +450,17 @@ public final class GatewayClient: ObservableObject {
                           reply: RoutingChoice.self, timeout: 30)
     }
 
-    /// Opens Hermes' model picker in this chat (the same as typing /model).
-    public func openModelPicker() async {
-        await sendMessage("/model")
+    /// The Model button (docs/model-picker.md): Hermes' own model list for this agent, for this
+    /// phone only. Nothing is said or shown in the chat (typing /model still shows a card).
+    /// Throws with Hermes' reason when it doesn't open its list (e.g. the agent is busy).
+    public func openModelPicker(in profileId: String) async throws -> PromptCard {
+        try await request(type: "model.picker", profileId: profileId, data: EmptyData(),
+                          reply: ModelPickerResult.self, timeout: 45).card
+    }
+
+    /// The Model button's list was put away without choosing: the host forgets it.
+    public func cancelModelPicker(_ card: PromptCard, in profileId: String) async {
+        _ = try? await respondAck(profileId: profileId, PromptRespondData(card_id: card.id, cancel: true))
     }
 
     /// Answers an approval card: `once`, `session`, `always` or `deny` (with an optional reason).

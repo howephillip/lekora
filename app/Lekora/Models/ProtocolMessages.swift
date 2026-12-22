@@ -1266,11 +1266,14 @@ public struct PromptRespondData: Codable, Equatable {
     public let confirmed: Bool?
     /// Model picker: "session" (this chat only) or "global" (the agent's default).
     public let scope: String?
+    /// A picker put away without choosing (the Model button's list).
+    public let cancel: Bool?
 
     public init(card_id: String, choice: String? = nil, reason: String? = nil,
                 answers: [String]? = nil, text: String? = nil, model: String? = nil,
-                provider: String? = nil, confirmed: Bool? = nil, scope: String? = nil) {
+                provider: String? = nil, confirmed: Bool? = nil, scope: String? = nil, cancel: Bool? = nil) {
         self.scope = scope
+        self.cancel = cancel
         self.card_id = card_id
         self.choice = choice
         self.reason = reason
@@ -1280,6 +1283,11 @@ public struct PromptRespondData: Codable, Equatable {
         self.provider = provider
         self.confirmed = confirmed
     }
+}
+
+/// `model.picker.result`: the Model button's list, for this phone only (never in the chat).
+public struct ModelPickerResult: Codable, Equatable {
+    public let card: PromptCard
 }
 
 public struct PromptRespondAckData: Codable, Equatable {

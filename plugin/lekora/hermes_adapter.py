@@ -710,6 +710,10 @@ class LekoraAdapter(BasePlatformAdapter):
                    metadata: Optional[dict[str, Any]] = None):
         if self._service is None:
             return SendResult(success=False, error="Lekora is not running")
+        if self._service.prompts.silent_reply(reply_to, content):
+            # Hermes' answer to the Model button's /model (e.g. "the agent is running"): the
+            # phone that asked shows it in the picker; nothing lands in the chat.
+            return SendResult(success=True, message_id="model-picker")
         if await self._service.take_transcript(chat_id, content):
             return SendResult(success=True, message_id="transcript")  # shown under the voice note
         try:

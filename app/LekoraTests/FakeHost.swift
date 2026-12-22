@@ -202,6 +202,11 @@ final class FakeHost: @unchecked Sendable {
     var cards: [Int: [String: Any]] = [:]
     /// What the fake Hermes says about an answered card: nil = accept it.
     var respondStatusOverride: String?
+    /// The Model button's list (model.picker); nil: Hermes answers with `modelPickerRefusal`.
+    var modelPickerCard: [String: Any]?
+    var modelPickerRefusal = "Agent is running — wait or /stop first, then switch models."
+    /// Model button lists still open on the host, by card id.
+    var buttonPickers: [String: [String: Any]] = [:]
 
     func rev(of seq: Int) -> Int { corrections[seq] ?? seq * 10 }
     /// Live calls (docs/live-calls.md).
@@ -590,8 +595,24 @@ final class FakeHost: @unchecked Sendable {
                  data: ["commands": slashCommands, "fingerprint": "f\(slashCommands.count)"],
                  profileId: message["profile_id"] as? String, on: connection)
 
+        case "model.picker":
+            // The Model button (docs/model-picker.md): the list for this phone only, never in the chat.
+            if let card = modelPickerCard {
+                buttonPickers[card["id"] as? String ?? ""] = card
+                send(type: "model.picker.result", id: id, data: ["card": card],
+                     profileId: message["profile_id"] as? String, on: connection)
+            } else {
+                send(error: "UNAVAILABLE", reason: modelPickerRefusal, id: id, on: connection, close: false)
+            }
+
         case "prompt.respond":
             let cardId = data["card_id"] as? String ?? ""
+            if buttonPickers[cardId] != nil {
+                buttonPickers[cardId] = nil  // chosen or put away: the host forgets it
+                let status = data["cancel"] as? Bool == true ? "closed" : "chosen"
+                send(type: "prompt.respond.ack", id: id, data: ["card_id": cardId, "status": status], on: connection)
+                return
+            }
             guard let seq = cards.first(where: { $0.value["id"] as? String == cardId })?.key else {
                 send(error: "UNKNOWN_CARD", reason: "No such card", id: id, on: connection, close: false)
                 return
