@@ -19,6 +19,13 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 >
 > **Handoff checked (2026-12-24, new session):** plugin 596 pass, app 306 pass; your instance is up and its plugin files match `main` exactly. Real-Hermes tests: 45 pass. The five approved exceptions that were missing from AGENTS.md (short replies; call model; skills switch; MCP servers; continuing chats) are now in it, at your OK.
 
+## Built, waiting for your phone check: Continue Here keeps the conversation (your report, 2026-12-24)
+- **What was wrong:** after Continue Here, a desktop chat showed only "Resumed session". Hermes hands a continued chat over to Lekora, and Lekora then showed only what it had saved itself. Nothing was lost.
+- **Fixed:** the earlier messages show above it, marked "on Desktop". Chats you already continued get theirs back too.
+- **No question any more:** Continue Here goes straight in.
+- **Why the check missed it:** the stand-in Hermes didn't hand chats over as the real one does. It does now, and a test runs against real Hermes.
+- **Checked:** plugin 598 pass, app 307 pass, real Hermes on your instance 46 pass; the same steps on screen in the simulator.
+
 ## Built, waiting for your phone check: fixes from a full check in the simulator (2026-12-24)
 - **Checked against a stand-in Hermes, all working:** Home, agent pages, search, compose, rename, delete, sorting, reading other apps' chats, Continue Here, desktop turns arriving, the left-edge swipe, the model button, the call icon, Status Updates.
 - **Fixed:** Home froze with many saved instances (about 17; the work doubled with each one); the keyboard came back up after returning from a search; search results showed the same words twice; saving an empty chat name did nothing and didn't say why; some Desktop chats had a blank icon; "on Another app" now reads "in another app"; VoiceOver's unread count left out other instances; setup's wording pointed at the old Agents screen.

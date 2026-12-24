@@ -447,7 +447,7 @@ class Demo:
                 await gw.publish_message(pid, f"⚠️ /resume blocked: '{target}' belongs to a different user or chat.",
                                          role="system")
                 return
-            self.chats.current_ids[pid] = target
+            self.chats.resume(pid, target)
             await gw.publish_message(pid, f"↻ Resumed session {row['title'] or target} ({row['messages']} messages). "
                                      "Conversation restored.", role="system")
             return

@@ -1632,25 +1632,19 @@ public final class GatewayClient: ObservableObject {
         return got.changed ?? ""
     }
 
-    public enum ContinueOutcome: Equatable {
-        /// The Lekora chat is on it now; `changed`: what was written to allow it, if anything.
-        case continued(changed: String?)
-        /// From another app and not allowed yet: ask the user, then call again with `allow`.
-        case needsPermission(String)
-    }
-
-    /// Continue Here (docs/continuity.md): Hermes' /resume, allowing continuity first when `allow`.
-    /// Hermes' own refusal comes back as `RESUME_REFUSED` with its words.
-    public func continueChat(_ sessionId: String, in profileId: String, allow: Bool = false) async throws -> ContinueOutcome {
-        let changed = allow ? try await allowContinuity() : nil
+    /// Continue Here (docs/continuity.md): Hermes' /resume. The tap is the go-ahead (owner, 2026-12-24: no
+    /// question), so the first chat from another app also allows continuity. Returns what was written to
+    /// allow it, if anything. Hermes' own refusal comes back as `RESUME_REFUSED` with its words.
+    @discardableResult
+    public func continueChat(_ sessionId: String, in profileId: String) async throws -> String? {
         do {
             try await resumeChat(sessionId, in: profileId)
-        } catch let error as HostError where error.code == "NEEDS_PERMISSION" && !allow {
-            // Already allowed (another phone said yes): no need to ask again.
-            if continuityAllowed { return try await continueChat(sessionId, in: profileId, allow: true) }
-            return .needsPermission(error.reason)
+            return nil
+        } catch let error as HostError where error.code == "NEEDS_PERMISSION" {
+            let changed = try await allowContinuity()
+            try await resumeChat(sessionId, in: profileId)
+            return changed
         }
-        return .continued(changed: changed)
     }
 
     /// Chats deleted while this connection is up ("<agent>/<chat id>"), here or on another phone:

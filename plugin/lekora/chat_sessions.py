@@ -420,22 +420,62 @@ class ChatSessions:
 
     def history(self, profile_id: str, chat: dict, limit: int = 500) -> tuple[list, list]:
         """``(saved events, other messages)`` of a conversation: Lekora's own saved messages for a Lekora
-        chat; for another app's (or a Lekora chat Lekora has nothing saved of), its user and agent words
-        from Hermes' records as chat.message data with ``from_app`` (read-only, tool chatter left out)."""
+        chat, plus what was said in another app before it was continued here (Hermes makes a continued chat
+        Lekora's, so its source no longer tells); for another app's (or a Lekora chat Lekora has nothing
+        saved of), its user and agent words from Hermes' records. Those come as chat.message data with
+        ``from_app`` (read-only, tool chatter left out)."""
         session_id = chat["session_id"]
+        events: list = []
+        label = chat.get("source_label") or source_label(chat.get("source"))
         if chat.get("source") == "lekora":
             events = self.messages(profile_id, session_id, limit)
-            if events or self.records is None:
+            if self.records is None:
                 return events, []
+            if events:
+                words = self._said_before_lekora(profile_id, session_id)
+                if not words:
+                    return events, []
+                label = self._started_in(profile_id, session_id) or OTHER_APP
         if self.records is None:
             return [], []
-        label = chat.get("source_label") or source_label(chat.get("source"))
-        words = self.records.transcript(profile_id, session_id)[-limit:]
+        if not events:
+            words = self.records.transcript(profile_id, session_id)
+        words = words[-limit:]
         # Not saved in Lekora: a negative seq keeps each one distinct on the phone and below every
         # saved message, and still rises with Hermes' message id so they keep their order.
-        return [], [{"seq": int(m["id"]) - FOREIGN_SEQ_BASE, "rev": 0, "role": m["role"], "text": m["text"],
+        return events, [{"seq": int(m["id"]) - FOREIGN_SEQ_BASE, "rev": 0, "role": m["role"], "text": m["text"],
                      **({"at": _iso(m.get("at"))} if _iso(m.get("at")) else {}),
                      "session": session_id, "from_app": label} for m in words]
+
+    def _started_in(self, profile_id: str, session_id: str) -> Optional[str]:
+        """The app a conversation began in ("Desktop"), or None when that's Lekora or not known."""
+        try:
+            row = self.records.get(profile_id, session_id) or {}
+        except Exception:
+            return None
+        origin = row.get("origin") or row.get("source")
+        return source_label(origin) if origin and origin != "lekora" else None
+
+    def _said_before_lekora(self, profile_id: str, session_id: str) -> list[dict]:
+        """What was said in another app before this conversation came to Lekora: Hermes' words from before
+        the first message sent through Lekora and before anything Lekora saved of it, less any already
+        in the chat (an earlier sync). Nothing for a conversation that began in Lekora."""
+        try:
+            if (self.records.get(profile_id, session_id) or {}).get("origin") == "lekora":
+                return []
+        except Exception:
+            log.debug("Lekora: couldn't tell where %s began", session_id, exc_info=True)
+        saved = self.messages(profile_id, session_id, 1_000_000)
+        known = {int(e.payload["hermes_id"]) for e in saved if e.payload.get("hermes_id") is not None}
+        own = [t for t in (_event_time(e.created_at) for e in saved if e.payload.get("hermes_id") is None) if t]
+        first = min(own, default=None)
+        out = []
+        for m in self.records.transcript(profile_id, session_id):
+            if m.get("gateway") or (first is not None and (_ts(m.get("at")) or 0) >= first):
+                break
+            if int(m["id"]) not in known:
+                out.append(m)
+        return out
 
     def messages(self, profile_id: str, session_id: str, limit: int = 500) -> list:
         """A past conversation's messages in Lekora (newest `limit`)."""
@@ -620,12 +660,12 @@ class ChatSessions:
         if not state:
             # First look at this conversation: from its beginning. Lekora's own turns are left out by
             # _take, and anything already in the chat is skipped, so nothing is doubled. Right after the
-            # chat moved to it (Continue Here, /resume), its earlier messages came with chat.history, so
-            # only what was said since the last look is new.
+            # chat moved to it (Continue Here, /resume), what was said before Lekora had it comes with
+            # chat.history, so only what was said since the last look is new.
             after = 0
-            if switched and polled is not None:
-                older = [int(r["id"]) for r in self.records.after(profile_id, session, 0)
-                         if (_ts(r.get("at")) or 0) <= polled]
+            if switched:
+                older = [int(r["id"]) for r in self._said_before_lekora(profile_id, session)
+                         if polled is None or (_ts(r.get("at")) or 0) <= polled]
                 after = max(older, default=0)
             state = {"session": session, "after": after, "owner": "lekora", "v": SYNC_VERSION}
             out += self._take(profile_id, state)
@@ -673,14 +713,11 @@ class ChatSessions:
         if out:
             # Hermes doesn't say which app took a turn. A conversation that started in another app (a desktop
             # chat continued here) is most likely still going on there; else "Another app".
-            try:
-                origin = (self.records.get(profile_id, session) or {}).get("source")
-            except Exception:
-                origin = None
-            if origin and origin != "lekora":
+            origin = self._started_in(profile_id, session)
+            if origin:
                 for payload, _ in out:
                     if "from_app" in payload:
-                        payload["from_app"] = source_label(origin)
+                        payload["from_app"] = origin
         state.update(after=after, owner=owner)
         return out
 

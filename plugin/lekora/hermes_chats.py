@@ -51,6 +51,12 @@ _SAID = ("role IN ('user','assistant') AND display_kind IS NULL AND COALESCE(con
          " AND (active = 1 OR compacted = 1)")
 
 
+def _through_gateway(m: dict) -> bool:
+    """Came in through a messaging platform (Lekora's own message id, for Lekora)."""
+    meta = m.get("display_metadata") if isinstance(m.get("display_metadata"), dict) else {}
+    return bool(m.get("platform_message_id")) or "gateway_input_owner" in meta
+
+
 def text_of(content: Any) -> str:
     """The words in a Hermes message's content (plain text, or a list of parts)."""
     if content is None:
@@ -190,7 +196,11 @@ class HermesRecords:
         label = str(row.get("last_activity_description") or "").strip()
         beat = row.get("last_activity_at")
         active = bool(label) and isinstance(beat, (int, float)) and now - float(beat) < ACTIVE_SECONDS
-        return {"session_id": sid, "source": row.get("source") or "", "title": row.get("title"),
+        return {"session_id": sid, "source": row.get("source") or "",
+                # Where it began: Hermes changes `source` when a chat is continued in another app
+                # ("" for a Lekora chat when Hermes doesn't say).
+                "origin": row.get("created_source") or (row.get("source") if row.get("source") != "lekora" else "") or "",
+                "title": row.get("title"),
                 "preview": last_words, "started_at": row.get("started_at"), "last_at": last_at,
                 "messages": count, "active": active, "cost": cost_of(row)}
 
@@ -263,7 +273,8 @@ class HermesRecords:
                     continue
                 text = text_of(m.get("content")).strip()
                 if text:
-                    out.append({"id": m["id"], "role": m["role"], "text": text, "at": m.get("timestamp")})
+                    out.append({"id": m["id"], "role": m["role"], "text": text, "at": m.get("timestamp"),
+                                "gateway": _through_gateway(m)})
             return out
         return self._read(profile_id, work, [])
 
@@ -279,11 +290,9 @@ class HermesRecords:
             for m in db.get_messages(session_id, after_id=int(after_id)):
                 if m.get("role") not in ("user", "assistant"):
                     continue
-                meta = m.get("display_metadata") if isinstance(m.get("display_metadata"), dict) else {}
                 out.append({"id": m["id"], "role": m["role"], "text": text_of(m.get("content")).strip(),
                             "at": m.get("timestamp"),
-                            # Came in through a messaging platform (Lekora's own message id, for Lekora).
-                            "gateway": bool(m.get("platform_message_id")) or "gateway_input_owner" in meta,
+                            "gateway": _through_gateway(m),
                             "internal": bool(m.get("display_kind")) or bool(m.get("_compressed_summary"))})
             return out
         return self._read(profile_id, work, [])

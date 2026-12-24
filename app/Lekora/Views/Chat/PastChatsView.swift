@@ -202,7 +202,7 @@ struct ChatPager: Equatable {
 
 /// One chat to read: from Lekora or another app (Desktop, Terminal, …), read-only, kept up to
 /// date while open. Continue Here makes it this agent's Lekora chat (Hermes' own /resume); a chat
-/// from another app needs Lekora on Hermes' admin list first, asked once (docs/continuity.md).
+/// from another app needs Lekora on Hermes' admin list, added the first time (docs/continuity.md).
 struct ChatReaderView: View {
     @ObservedObject var gateway: GatewayClient
     let profileId: String
@@ -212,7 +212,6 @@ struct ChatReaderView: View {
     @State private var messages: [ChatMessageData]?
     @State private var failure: String?
     @State private var resuming = false
-    @State private var askingPermission = false
     @State private var pendingDelete: ChatSessionInfo?
     @State private var pendingRename: ChatSessionInfo?
     @Environment(\.dismiss) private var dismissReader
@@ -306,12 +305,6 @@ struct ChatReaderView: View {
                 .background(.bar)
             }
         }
-        .alert("Continue chats from your other apps?", isPresented: $askingPermission) {
-            Button("Allow") { continueHere(allowing: true) }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Your phone can pick up chats you started on the desktop or in the terminal. Lekora changes one Hermes setting to allow it, and backs it up first.")
-        }
         .task {
             await load()
             // New messages from the other app show up while it's open.
@@ -354,25 +347,20 @@ struct ChatReaderView: View {
         }
     }
 
-    private func continueHere(allowing: Bool = false) {
+    private func continueHere() {
         resuming = true
         failure = nil
         Task {
             defer { resuming = false }
             do {
-                switch try await gateway.continueChat(chat.session_id, in: profileId, allow: allowing) {
-                case .needsPermission:
-                    askingPermission = true
-                case .continued(let note):
-                    if let note, !note.isEmpty {
-                        // The plugin's note names settings and paths (kept in Hermes' log); the owner
-                        // gets plain words, plus the one thing they may need to do.
-                        changed = "Done: your phone can now continue chats from your other apps. Hermes' settings were backed up first."
-                            + (note.localizedCaseInsensitiveContains("restart") ? " Restart Hermes for it to take effect." : "")
-                        try? await Task.sleep(nanoseconds: 3_000_000_000)  // long enough to read
-                    }
-                    continued()
+                if let note = try await gateway.continueChat(chat.session_id, in: profileId), !note.isEmpty {
+                    // Only the first time on an instance. The plugin's note names settings and paths (kept in
+                    // Hermes' log); the owner gets plain words, plus the one thing they may need to do.
+                    changed = "Done: your phone can now continue chats from your other apps. Hermes' settings were backed up first."
+                        + (note.localizedCaseInsensitiveContains("restart") ? " Restart Hermes for it to take effect." : "")
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)  // long enough to read
                 }
+                continued()
             } catch let error as HostError where error.code == "RESUME_REFUSED" {
                 failure = error.reason  // Hermes' own words
             } catch {

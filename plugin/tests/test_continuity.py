@@ -50,7 +50,9 @@ class FakeHermes:
                 self.store.append_event(profile, "chat.message", {
                     "role": "assistant", "text": f"⚠️ /resume blocked: '{parts[1]}' belongs to a different user or chat."})
             else:
-                self.records.current_ids[profile] = parts[1]
+                self.records.resume(profile, parts[1])
+                self.store.append_event(profile, "chat.message", {
+                    "role": "assistant", "text": "\u21bb Resumed session. Conversation restored.", "session": parts[1]})
 
 
 def json_io():
@@ -278,6 +280,53 @@ def test_allow_tells_the_running_hermes(tmp_path):
     cont2, _ = setting(tmp_path / "b")
     cont2._refresh = lambda: False
     assert "Restart Hermes" in cont2.allow()["changed"], "said plainly when the running Hermes couldn't be told"
+
+
+async def test_a_continued_chat_keeps_what_was_said_before(fgw, store, tmp_path):  # noqa: F811
+    """Owner, 2026-12-24: after Continue Here the chat showed only "Resumed session". Hermes makes a continued
+    chat Lekora's, so only what Lekora had saved of it was sent."""
+    from lekora.chat_sessions import _event_time
+    records, _, _ = setup(fgw, store, tmp_path)
+    mark = store.append_event("assistant", "chat.message", {"role": "user", "text": "clock"})
+    now = _event_time(store.get_event(mark).created_at)      # the test store's own clock
+    for n, message in enumerate(records.sessions["coder"]["s_desk"]["messages"]):
+        message["at"] = now - 60 + n                         # said a minute ago
+    fgw.chats.continuity.allow()
+    fgw.chats.sync("coder")
+    ws = await phone(fgw, store)
+    await ask(ws, store, "chat.resume", {"session_id": "s_desk"})
+    assert records.get("coder", "s_desk")["source"] == "lekora", "as Hermes does"
+
+    async def shown(msg_id):
+        got = await ask(ws, store, "chat.history", {"session_id": "s_desk"}, msg_id=msg_id)
+        return sorted(got["data"]["messages"], key=lambda m: m["seq"])
+    msgs = await shown("h1")
+    before = ["tee times near the lake on Saturday", "Three tee times before 10am."]
+    assert [m["text"] for m in msgs][:2] == before and "Resumed session" in msgs[2]["text"] and len(msgs) == 3
+    assert [m.get("from_app") for m in msgs] == ["Desktop", "Desktop", None]
+    assert fgw.chats.sync("coder") == [], "they come with the history, not as new messages"
+
+    # Going on from the phone, then on the desktop: each once, in order.
+    store.append_event("coder", "chat.message", {"role": "user", "text": "book the first", "session": "s_desk"})
+    records.say("coder", "s_desk", "user", "book the first", now + 1, gateway=True)
+    records.say("coder", "s_desk", "assistant", "Booked.", now + 2)
+    store.append_event("coder", "chat.message", {"role": "assistant", "text": "Booked.", "session": "s_desk"})
+    records.say("coder", "s_desk", "user", "and lunch?", now + 3)
+    found = fgw.chats.sync("coder")
+    assert [(p["text"], p["from_app"]) for p, _ in found] == [("and lunch?", "Desktop")]
+    for payload, at in found:
+        store.append_event("coder", "chat.message", payload)
+    texts = [m["text"] for m in await shown("h2")]
+    assert texts[:2] == before and texts[3:] == ["book the first", "Booked.", "and lunch?"]
+    assert len(texts) == 6
+    await ws.close()
+
+
+async def test_a_chat_begun_in_lekora_gets_nothing_extra(fgw, store, tmp_path):  # noqa: F811
+    records, _, _ = setup(fgw, store, tmp_path)
+    store.append_event("coder", "chat.message", {"role": "user", "text": "find concert tickets", "session": "s_lekora"})
+    events, others = fgw.chats.history("coder", fgw.chats.find("coder", "s_lekora"))
+    assert [e.payload["text"] for e in events] == ["find concert tickets"] and others == []
 
 
 # ---- a Lekora chat stays complete -----------------------------------------------------------------

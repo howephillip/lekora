@@ -221,7 +221,7 @@ final class ContinuityTests: XCTestCase {
         XCTAssertEqual(ChatReaderView.refreshInterval, 4_000_000_000, "kept up to date every ~4 s while open")
     }
 
-    func testContinueAsksOnceThenAllowsAndResumes() async throws {
+    func testContinueGoesStraightInAndAllowsTheFirstTime() async throws {
         let host = try FakeHost()
         defer { host.stop() }
         host.otherAppSessions = ["s_desk"]
@@ -230,13 +230,7 @@ final class ContinuityTests: XCTestCase {
         let gateway = try await connect(host)
         XCTAssertFalse(gateway.continuityAllowed)
 
-        let first = try await gateway.continueChat("s_desk", in: "default")
-        guard case .needsPermission = first else { return XCTFail("asks first, got \(first)") }
-        XCTAssertNotEqual(gateway.currentChat["default"], "s_desk")
-        XCTAssertTrue(host.received(type: "continuity.allow").isEmpty, "nothing written before the user says yes")
-
-        let second = try await gateway.continueChat("s_desk", in: "default", allow: true)
-        guard case .continued(let changed) = second else { return XCTFail("continued, got \(second)") }
+        let changed = try await gateway.continueChat("s_desk", in: "default")
         XCTAssertTrue(changed?.contains("Backup") == true, "says what changed")
         XCTAssertTrue(gateway.continuityAllowed)
         XCTAssertEqual(host.received(type: "continuity.allow").count, 1)
@@ -253,7 +247,7 @@ final class ContinuityTests: XCTestCase {
         let gateway = try await connect(host)
         XCTAssertTrue(gateway.continuityAllowed, "hello.ack says so")
         let outcome = try await gateway.continueChat("s_desk", in: "default")
-        XCTAssertEqual(outcome, .continued(changed: nil))
+        XCTAssertNil(outcome)
         XCTAssertTrue(host.received(type: "continuity.allow").isEmpty)
     }
 

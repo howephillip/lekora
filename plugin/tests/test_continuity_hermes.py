@@ -235,6 +235,31 @@ def test_chat_sessions_over_hermes_records(tmp_path, monkeypatch):
     store.close()
 
 
+def test_a_continued_chat_keeps_its_history_over_hermes_records(tmp_path, monkeypatch):
+    """Continue Here (owner, 2026-12-24): Hermes' own switch makes the conversation Lekora's."""
+    from hermes_state import SessionDB
+    from lekora.store import Store
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    seed(tmp_path)
+    store = Store(tmp_path / "lekora.db")
+    chats = ChatSessions(store, lambda p, n: {}, lambda p: "s_desk", records=records(tmp_path),
+                         profiles=lambda: [{"profile_id": "default"}])
+    db = SessionDB(db_path=tmp_path / "state.db")
+    db.record_gateway_session_peer("s_desk", source="lekora", user_id="lekora-owner", session_key="k", chat_id="default",
+                                   chat_type="dm", include_compression_ancestors=True)
+    db.close()
+    store.append_event("default", "chat.message", {"role": "assistant", "text": "Resumed session", "session": "s_desk"})
+    chat = chats.find("default", "s_desk")
+    assert chat["source"] == "lekora", "Hermes relabelled it"
+    events, others = chats.history("default", chat)
+    assert [e.payload["text"] for e in events] == ["Resumed session"]
+    assert [(m["text"], m["from_app"]) for m in others] == [
+        ("find tee times near the lake on saturday", "Desktop"), ("Three tee times before 10am at Lakeside.", "Desktop")]
+    store.append_event("default", "chat.message", {"role": "user", "text": "hello from the phone", "session": "s_lk"})
+    assert chats.history("default", chats.find("default", "s_lk"))[1] == [], "a chat begun in Lekora: nothing extra"
+    store.close()
+
+
 # ---- deleting a chat and the other orders (owner, 2026-12-23) -------------------------------------
 
 def test_hermes_own_delete_removes_a_chat_and_refuses_one_with_a_turn_running(tmp_path, monkeypatch):

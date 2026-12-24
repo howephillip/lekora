@@ -144,7 +144,7 @@ class MemoryRecords:
             messages: Optional[list] = None, active: bool = False, started_at: Optional[float] = None,
             cost: Optional[float] = None) -> dict:
         row = {"id": session_id, "source": source, "title": title, "active": active, "messages": [],
-               "started_at": started_at, "cost": cost}
+               "started_at": started_at, "cost": cost, "origin": source}
         self.sessions.setdefault(profile_id, {})[session_id] = row
         for message in messages or []:
             self.say(profile_id, session_id, *message)
@@ -162,6 +162,11 @@ class MemoryRecords:
                                 "gateway": gateway, "internal": internal})
         return message_id
 
+    def resume(self, profile_id: str, session_id: str) -> None:
+        """Hermes' /resume: the Lekora chat is on it, and Hermes makes the conversation Lekora's."""
+        self.sessions[profile_id][session_id]["source"] = "lekora"
+        self.current_ids[profile_id] = session_id
+
     # Lekora's own chat (Past Chats' readers, docs/chats.md) -------------------
     def current(self, profile_id: str) -> Optional[str]:
         return self.current_ids.get(profile_id)
@@ -178,7 +183,7 @@ class MemoryRecords:
     def _summary(row: dict) -> dict:
         said = [m for m in row["messages"] if m["role"] in ("user", "assistant") and m["text"] and not m["internal"]]
         last = max([m["at"] for m in row["messages"]] + [row["started_at"] or 0])
-        return {"session_id": row["id"], "source": row["source"], "title": row["title"],
+        return {"session_id": row["id"], "source": row["source"], "origin": row["origin"], "title": row["title"],
                 "preview": one_line(said[-1]["text"]) if said else None,
                 "started_at": row["started_at"], "last_at": last, "messages": len(said),
                 "active": bool(row["active"]), "cost": row.get("cost")}
@@ -216,7 +221,8 @@ class MemoryRecords:
 
     def transcript(self, profile_id: str, session_id: str) -> list[dict]:
         row = self.sessions.get(profile_id, {}).get(session_id) or {"messages": []}
-        return [{"id": m["id"], "role": m["role"], "text": m["text"], "at": m["at"]} for m in row["messages"]
+        return [{"id": m["id"], "role": m["role"], "text": m["text"], "at": m["at"], "gateway": m["gateway"]}
+                for m in row["messages"]
                 if m["role"] in ("user", "assistant") and m["text"] and not m["internal"]]
 
     def tail(self, profile_id: str, session_id: str) -> int:
