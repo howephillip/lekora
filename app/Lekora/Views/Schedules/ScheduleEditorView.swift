@@ -1,235 +1,330 @@
 import SwiftUI
 
-/// A new schedule, or editing one (docs/scheduler.md): what to do; when, with simple pickers or in
-/// plain words (Hermes says what it understood and when it will run); and an Advanced section.
+/// A new cron job, or editing one (docs/scheduler.md): describe it and Hermes' model fills it in; or say what
+/// to do and when yourself, with chips and pickers or in your own words. Hermes says what it understood and
+/// the next times it runs. The rest is folded away in Advanced.
 struct ScheduleEditorView: View {
-    enum Mode: String { case pick, words }
-    enum Kind: String, CaseIterable, Identifiable {
-        case every = "At an Interval", daily = "Every Day", weekdays = "Weekdays", days = "Chosen Days", monthly = "Monthly", once = "Once"
-        var id: String { rawValue }
-    }
-
     @ObservedObject var gateway: GatewayClient
-    /// nil: a new schedule.
+    /// nil: a new one.
     let job: ScheduleJob?
     /// The agent it's for (nil: chosen here).
     let profileId: String?
     let saved: (ScheduleJob) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var agent = ""
-    @State private var name = ""
-    @State private var prompt = ""
-    @State private var mode = Mode.pick
-    @State private var kind = Kind.daily
-    @State private var everyCount = 1
-    @State private var everyHours = true
-    @State private var time = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: .now) ?? .now
-    @State private var days: Set<Int> = [1]
-    @State private var monthDay = 1
-    @State private var onceAt = Date.now.addingTimeInterval(3600)
-    @State private var words = ""
-    @State private var cron = ""
-    @State private var limited = false
-    @State private var times = 1
-    @State private var deliver = "lekora"
-    @State private var model = ""
-    @State private var skills = ""
-    @State private var preview: SchedulePreview?
-    @State private var previewProblem: String?
-    @State private var saving = false
-    @State private var problem: String?
-    @State private var loaded = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var form: ScheduleForm
+    @State private var agent: String
     @State private var describing = ""
     @State private var drafting = false
     @State private var drafted = false
-    @State private var draftProblem: String?
+    @State private var heard = Heard()
+    @State private var advanced: Bool
+    @State private var choosingSkills = false
+    @State private var saving = false
+    /// What didn't work, and with what ("Couldn't Draft It").
+    @State private var problem: (title: String, words: String)?
+    @FocusState private var writing: Bool
+
+    /// What Hermes made of a schedule: which one, and its answer.
+    private struct Heard {
+        var text = ""
+        var preview: SchedulePreview?
+        var problem: String?
+        /// Hermes can't read it, so it can't be saved.
+        var refused = false
+    }
+
+    /// `startsFor`: the agent a new one starts with; `startsAdvanced`: opens with Advanced unfolded.
+    init(gateway: GatewayClient, job: ScheduleJob?, profileId: String?, startsFor: String? = nil, startsAdvanced: Bool = false,
+         saved: @escaping (ScheduleJob) -> Void) {
+        self.gateway = gateway
+        self.job = job
+        self.profileId = profileId
+        self.saved = saved
+        let ids = gateway.profiles.map(\.profile_id)
+        _form = State(initialValue: job.map(ScheduleForm.init) ?? ScheduleForm())
+        _agent = State(initialValue: profileId ?? startsFor.flatMap { ids.contains($0) ? $0 : nil } ?? ids.first ?? "")
+        _advanced = State(initialValue: startsAdvanced)
+    }
 
     private var isNew: Bool { job == nil }
-    private var cantDraft: Bool {
-        drafting || describing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (agent.isEmpty && profileId == nil)
-    }
+    /// Fields don't wrap their grey hints, so with very large text they're short, and chips go without their symbols.
+    private var big: Bool { typeSize.isAccessibilitySize }
+    private var wish: String { describing.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var canDraft: Bool { !drafting && !wish.isEmpty && !agent.isEmpty }
+    /// Hermes' answer, when it's about the schedule as it is now.
+    private var answer: Heard? { heard.text == form.scheduleText ? heard : nil }
+    private var canSave: Bool { form.isComplete && answer?.refused != true && !saving && !drafting && !agent.isEmpty }
 
     var body: some View {
         NavigationStack {
-            Form {
-                if isNew && profileId == nil {
-                    Picker("Agent", selection: $agent) {
-                        ForEach(gateway.profiles) { Text($0.name).tag($0.profile_id) }
+            ScrollViewReader { scroll in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: LK.Spacing.lg) {
+                        if isNew { describe(scroll) }
+                        if isNew && profileId == nil && gateway.profiles.count > 1 { who }
+                        what.id("what")
+                        when
+                        moreOptions.id("advanced")
                     }
+                    .padding(LK.Spacing.lg)
                 }
-                if isNew {
-                    Section {
-                        TextField("e.g. Every weekday at 8, summarise my unread email and what needs a reply",
-                                  text: $describing, axis: .vertical)
-                            .lineLimit(2...6)
-                        Button {
-                            draft()
-                        } label: {
-                            HStack {
-                                Label(drafting ? "Drafting…" : "Draft It for Me", systemImage: "sparkles")
-                                if drafting { Spacer(); ProgressView() }
-                            }
-                        }
-                        .disabled(cantDraft)
-                        .opacity(cantDraft && !drafting ? 0.45 : 1)
-                    } header: {
-                        Text("Describe It")
-                    } footer: {
-                        if let draftProblem {
-                            Text(draftProblem).foregroundStyle(LK.Palette.danger)
-                        } else if drafted {
-                            Text("Drafted below. Check it, change anything, then tap Add.")
-                        } else {
-                            Text("Hermes' model drafts the cron job from your words; nothing is made until you tap Add.")
-                        }
-                    }
-                }
-                Section {
-                    TextField("What should the agent do?", text: $prompt, axis: .vertical)
-                        .lineLimit(3...10)
-                    TextField("Name (optional)", text: $name)
-                } footer: {
-                    Text("For example: “Summarise my unread email and tell me what needs a reply.”")
-                }
-                Section {
-                    Picker("When", selection: $mode) {
-                        Text("Pick").tag(Mode.pick)
-                        Text("In Words").tag(Mode.words)
-                    }
-                    .pickerStyle(.segmented)
-                    .disabled(!cron.isEmpty)
-                    if mode == .pick { pickers } else {
-                        TextField("e.g. every 2h, weekdays at 9am, in 30m", text: $words)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                    }
-                } header: {
-                    Text("When")
-                } footer: {
-                    previewLine
-                }
-                Section {
-                    DisclosureGroup("Advanced") {
-                        LabeledContent("Cron") {
-                            TextField("Cron", text: $cron, prompt: Text("0 9 * * 1-5"))
-                                .multilineTextAlignment(.trailing)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .font(LK.Typography.code)
-                        }
-                        Toggle("Run a set number of times", isOn: $limited)
-                        if limited {
-                            Stepper("\(times) time\(times == 1 ? "" : "s")", value: $times, in: 1...1000)
-                        }
-                        Picker("Results go to", selection: $deliver) {
-                            Text("Lekora chat").tag("lekora")
-                            Text("Kept on the instance").tag("local")
-                            if let current = job?.deliver, !current.hasPrefix("lekora"), current != "local" {
-                                Text(ScheduleWords.destination(current)).tag(current)
-                            }
-                        }
-                        LabeledContent("Model") {
-                            TextField("Model", text: $model, prompt: Text("The agent's own"))
-                                .multilineTextAlignment(.trailing)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                        }
-                        LabeledContent("Skills") {
-                            TextField("Skills", text: $skills, prompt: Text("e.g. news, email"))
-                                .multilineTextAlignment(.trailing)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                        }
-                    }
-                } footer: {
-                    if !cron.isEmpty { Text("The cron expression is used instead of the choice above.") }
-                }
-                if let problem {
-                    Section { LKNotice(.warning, problem) }
-                }
+                .scrollDismissesKeyboard(.interactively)
+                .onAppear { if advanced { scroll.scrollTo("advanced", anchor: .top) } }
+            }
+            .background(LK.Canvas.page.ignoresSafeArea())
+            .lkBottomBar {
+                LKPrimaryButton(saving ? (isNew ? "Adding…" : "Saving…") : isNew ? "Add Cron Job" : "Save") { save() }
+                    .disabled(!canSave)
+                    .background(LK.Canvas.page, in: Capsule())  // unavailable glass lets the page's words through
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)  // always in reach, without covering the page
             }
             .navigationTitle(isNew ? "New Cron Job" : "Edit Cron Job")
+            .navigationSubtitle(isNew && profileId == nil ? "" : gateway.agentName(agent))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(isNew ? "Add" : "Save") { save() }.disabled(!canSave)
+            }
+            .sheet(isPresented: $choosingSkills) {
+                ScheduleSkillsSheet(gateway: gateway, profileId: agent, chosen: form.skills) { form.skills = $0 }
+            }
+            .alert(problem?.title ?? "", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(problem?.words ?? "")
+            }
+            .onChange(of: agent) { _, _ in form.skills = [] }  // skills are each agent's own
+            .task(id: form.scheduleText) { await ask(form.scheduleText) }
+        }
+        .interactiveDismissDisabled(saving || drafting || (isNew && !(wish.isEmpty && form.cleanPrompt.isEmpty)))
+    }
+
+    private func heading(_ text: String) -> some View {
+        Text(text).font(LK.Typography.headline).padding(.leading, 4).accessibilityAddTraits(.isHeader)
+    }
+
+    // MARK: - Describe it
+
+    private static let ideas = [
+        ("Morning Summary", "sun.max", "Every weekday at 8, summarise my unread email and what needs a reply"),
+        ("Weekly Check-In", "calendar", "Every Friday at 4, ask me how the week went and list what's left"),
+        ("Reminder", "bell", "Tomorrow at 10, remind me to call the dentist"),
+    ]
+
+    private func describe(_ scroll: ScrollViewProxy) -> some View {
+        VStack(alignment: .leading, spacing: LK.Spacing.md) {
+            HStack(alignment: .firstTextBaseline, spacing: LK.Spacing.sm) {
+                Image(systemName: "sparkles").foregroundStyle(LK.Palette.accent).accessibilityHidden(true)
+                Text("Describe It")
+            }
+            .font(LK.Typography.title)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+            if big { Text("What should happen, and when? Just say it in your own words.") }
+            TextField(big ? "Your words" : "What should happen, and when? Just say it in your own words.", text: $describing, axis: .vertical)
+                .lineLimit(2...8)
+                .focused($writing)
+                .padding(12)
+                .background(LK.Canvas.card, in: RoundedRectangle(cornerRadius: LK.Radius.small, style: .continuous))
+            if wish.isEmpty {
+                LKFlow(spacing: 8, lineSpacing: 2) {
+                    ForEach(Self.ideas, id: \.0) { idea in
+                        LKChip(symbol: big ? nil : idea.1, title: idea.0, selected: false) { describing = idea.2 }
+                            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                            .accessibilityHint("Fills in an example")
+                    }
+                }
+            } else {
+                HStack(spacing: LK.Spacing.md) {
+                    LKPillButton(drafting ? "Drafting…" : "Draft It for Me", systemImage: "sparkles", filled: true) { draft(scroll) }
+                        .disabled(!canDraft)
+                    if drafting { ProgressView() }
                 }
             }
-            .onAppear(perform: fill)
-            .task(id: scheduleText) {
-                // What Hermes understands, a moment after the choice settles.
-                let text = scheduleText
-                guard !text.isEmpty else { preview = nil; previewProblem = nil; return }
-                try? await Task.sleep(nanoseconds: 400_000_000)
-                guard !Task.isCancelled else { return }
-                do {
-                    preview = try await gateway.previewSchedule(text)
-                    previewProblem = nil
-                } catch let error as HostError where error.code == "INVALID_SCHEDULE" {
-                    preview = nil
-                    previewProblem = "Hermes didn't understand that. Try: every 2h, weekdays at 9am, every monday 8am, in 30m, or a cron expression like 0 9 * * 1-5."
-                } catch {
-                    preview = nil
-                    previewProblem = error.localizedDescription
+            Text(drafted ? "Filled in below. Check it, change anything, then add it."
+                 : "Hermes' model fills in the rest from your words. Nothing is made until you add it.")
+                .font(LK.Typography.footnote).foregroundStyle(.secondary)
+        }
+        .lkSoftCard(padding: 16, tint: LK.Palette.accent)
+    }
+
+    // MARK: - Who and what
+
+    private var who: some View {
+        VStack(alignment: .leading, spacing: LK.Spacing.sm) {
+            heading("Who Does It?")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 14) {
+                    ForEach(gateway.profiles) { profile in
+                        let id = profile.profile_id
+                        let picked = agent == id
+                        Button { withAnimation(LK.Motion.snap) { agent = id } } label: {
+                            VStack(spacing: 5) {
+                                LKAgentAvatar(id: id, palette: gateway.avatarPalettes[id], size: 50)
+                                    .padding(5)
+                                    .overlay { Circle().strokeBorder(LK.Palette.accent, lineWidth: picked ? 2.5 : 0) }
+                                Text(profile.name).font(LK.Typography.caption.weight(picked ? .semibold : .regular))
+                                    .foregroundStyle(picked ? .primary : .secondary).lineLimit(1)
+                                    .frame(maxWidth: typeSize.isAccessibilitySize ? 180 : 76)
+                            }
+                        }
+                        .buttonStyle(.lkPressable)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(profile.name)
+                        .accessibilityAddTraits(picked ? [.isButton, .isSelected] : .isButton)
+                    }
                 }
+                .padding(.horizontal, LK.Spacing.lg)
             }
+            .padding(.horizontal, -LK.Spacing.lg)
+            .sensoryFeedback(.selection, trigger: agent)
         }
     }
 
-    // MARK: - Pickers
-
-    @ViewBuilder
-    private var pickers: some View {
-        Picker("Repeats", selection: $kind) {
-            ForEach(Kind.allCases) { Text($0.rawValue).tag($0) }
+    private var what: some View {
+        VStack(alignment: .leading, spacing: LK.Spacing.sm) {
+            heading("What to Do")
+            VStack(alignment: .leading, spacing: LK.Spacing.md) {
+                TextField(big ? "The task" : "What should the agent do each time?", text: $form.prompt, axis: .vertical)
+                    .lineLimit(3...12)
+                    .focused($writing)
+                Divider()
+                TextField(big ? "Name" : "Name (optional)", text: $form.name, axis: .vertical)
+                    .font(LK.Typography.body.weight(.semibold))
+                    .focused($writing)
+            }
+            .lkSoftCard(padding: 16)
         }
-        switch kind {
-        case .every:
-            Stepper(value: $everyCount, in: 1...(everyHours ? 168 : 59)) {
-                Text("Every \(everyCount) \(everyHours ? (everyCount == 1 ? "hour" : "hours") : "minutes")")
+    }
+
+    // MARK: - When
+
+    private var when: some View {
+        VStack(alignment: .leading, spacing: LK.Spacing.sm) {
+            heading("When")
+            if form.usesCron {
+                VStack(alignment: .leading, spacing: LK.Spacing.xs) {
+                    Text("The cron expression in Advanced says when.").font(LK.Typography.subheadline).foregroundStyle(.secondary)
+                    LKPillButton("Choose Here Instead", systemImage: "arrow.uturn.backward") { form.cron = "" }
+                }
+                .lkSoftCard(padding: 16)
+            } else {
+                LKFlow(spacing: 8, lineSpacing: 2) {
+                    ForEach(ScheduleForm.Kind.allCases) { kind in
+                        LKChip(symbol: big ? nil : kind.symbol, title: kind.rawValue, selected: form.kind == kind) {
+                            writing = false
+                            withAnimation(LK.Motion.respecting(reduceMotion, LK.Motion.snap)) { form.kind = kind }
+                        }
+                    }
+                }
+                .sensoryFeedback(.selection, trigger: form.kind)
+                pickers
             }
-            Picker("Unit", selection: $everyHours) {
-                Text("Minutes").tag(false)
-                Text("Hours").tag(true)
+            TimelineView(.everyMinute) { context in previewCard(now: context.date) }
+        }
+    }
+
+    private var pickers: some View {
+        VStack(alignment: .leading, spacing: LK.Spacing.md) {
+            switch form.kind {
+            case .every:
+                LKFlow(spacing: 8, lineSpacing: 2) {
+                    LKChip(title: "Hours", fill: LK.Canvas.page, selected: form.everyHours) { form.everyHours = true }
+                    LKChip(title: "Minutes", fill: LK.Canvas.page, selected: !form.everyHours) { form.everyHours = false; form.everyCount = min(form.everyCount, 59) }
+                }
+                Stepper(value: $form.everyCount, in: 1...form.everyLimit) {
+                    Text("Every \(form.everyCount) \(form.everyHours ? "hour" : "minute")\(form.everyCount == 1 ? "" : "s")")
+                        .font(LK.Typography.headline)
+                }
+                LKFlow(spacing: 8, lineSpacing: 2) {
+                    ForEach(form.everyHours ? [1, 2, 4, 6, 12, 24] : [5, 10, 15, 30, 45], id: \.self) { count in
+                        LKChip(title: "\(count)", fill: LK.Canvas.page, selected: form.everyCount == count) { form.everyCount = count }
+                            .accessibilityLabel("Every \(count) \(form.everyHours ? "hours" : "minutes")")
+                    }
+                }
+            case .daily, .weekdays:
+                timePicker
+            case .days:
+                weekdays
+                timePicker
+            case .monthly:
+                LKMenuRow("On the", "calendar", value: ScheduleWords.ordinal(form.monthDay, locale: .current)) {
+                    Picker("Day", selection: $form.monthDay) {
+                        ForEach(1...28, id: \.self) { Text(ScheduleWords.ordinal($0, locale: .current)).tag($0) }
+                    }
+                }
+                Divider()
+                timePicker
+            case .once:
+                pickerRow("Day") { DatePicker("Day", selection: $form.onceAt, in: Date.now..., displayedComponents: .date) }
+                pickerRow("Time") { DatePicker("Time", selection: $form.onceAt, in: Date.now..., displayedComponents: .hourAndMinute) }
+            case .words:
+                TextField(big ? "When" : "every monday 8am", text: $form.words, axis: .vertical)
+                    .font(LK.Typography.headline)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .focused($writing)
+                Text("For example: every 2h, weekdays at 9am, in 30m")
+                    .font(LK.Typography.footnote).foregroundStyle(.secondary)
             }
-            .pickerStyle(.segmented)
-            .onChange(of: everyHours) { _, hours in
-                everyCount = min(everyCount, hours ? 168 : 59)
-            }
-        case .daily, .weekdays:
-            DatePicker("At", selection: $time, displayedComponents: .hourAndMinute)
-        case .days:
-            HStack(spacing: LK.Spacing.xs) {
+        }
+        .tint(LK.Palette.accent)
+        .lkSoftCard(padding: 16)
+    }
+
+    private var timePicker: some View {
+        pickerRow("At") { DatePicker("At", selection: $form.time, displayedComponents: .hourAndMinute) }
+    }
+
+    /// The system's date pill never wraps, so with very large text it goes under its name and stops growing before it's wider than the card.
+    private func pickerRow<Picker: View>(_ title: String, @ViewBuilder _ picker: () -> Picker) -> some View {
+        LKHeadRow {
+            Text(title).accessibilityHidden(true)
+        } button: {
+            picker().labelsHidden().dynamicTypeSize(...DynamicTypeSize.accessibility2)
+        }
+    }
+
+    /// Circles with a letter; with very large text, the days' names on chips that wrap.
+    @ViewBuilder
+    private var weekdays: some View {
+        let symbols = Calendar.current.shortWeekdaySymbols
+        if big {
+            LKFlow(spacing: 8, lineSpacing: 2) {
                 ForEach(dayOrder, id: \.self) { day in
-                    let on = days.contains(day)
-                    Button {
-                        if on { days.remove(day) } else { days.insert(day) }
-                    } label: {
+                    LKChip(title: symbols[day], fill: LK.Canvas.page, selected: form.days.contains(day)) { toggle(day) }
+                        .accessibilityLabel(Calendar.current.weekdaySymbols[day])
+                }
+            }
+        } else {
+            HStack(spacing: 0) {
+                ForEach(dayOrder, id: \.self) { day in
+                    let on = form.days.contains(day)
+                    Button { toggle(day) } label: {
                         Text(Calendar.current.veryShortWeekdaySymbols[day])
                             .font(LK.Typography.callout.weight(.semibold))
-                            .frame(width: 36, height: 36)
-                            .background(on ? AnyShapeStyle(LK.Palette.accent) : LK.Surface.inset, in: Circle())
+                            .dynamicTypeSize(...DynamicTypeSize.xxLarge)  // stays inside its circle
                             .foregroundStyle(on ? LK.Palette.onAccent : .primary)
+                            .frame(width: 38, height: 38)
+                            .background(on ? AnyShapeStyle(LK.Palette.accent) : LK.Surface.inset, in: Circle())
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.lkPressable)
                     .accessibilityLabel(Calendar.current.weekdaySymbols[day])
                     .accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
-            .frame(maxWidth: .infinity)
-            DatePicker("At", selection: $time, displayedComponents: .hourAndMinute)
-        case .monthly:
-            Picker("On the", selection: $monthDay) {
-                ForEach(1...28, id: \.self) { Text(ScheduleWords.ordinal($0, locale: .current)).tag($0) }
-            }
-            DatePicker("At", selection: $time, displayedComponents: .hourAndMinute)
-        case .once:
-            DatePicker("At", selection: $onceAt, in: Date.now..., displayedComponents: [.date, .hourAndMinute])
+            .padding(.horizontal, -4)
         }
+    }
+
+    private func toggle(_ day: Int) {
+        if form.days.remove(day) == nil { form.days.insert(day) }
     }
 
     /// The week as this phone starts it.
@@ -238,156 +333,178 @@ struct ScheduleEditorView: View {
         return (0..<7).map { (first + $0) % 7 }
     }
 
-    private var choice: ScheduleWords.Choice {
-        let c = Calendar.current.dateComponents([.hour, .minute], from: time)
-        let h = c.hour ?? 9, m = c.minute ?? 0
-        switch kind {
-        case .every: return .every(minutes: everyCount * (everyHours ? 60 : 1))
-        case .daily: return .daily(hour: h, minute: m)
-        case .weekdays: return .weekdays(hour: h, minute: m)
-        case .days: return .days(days, hour: h, minute: m)
-        case .monthly: return .monthly(day: monthDay, hour: h, minute: m)
-        case .once: return .once(onceAt)
-        }
-    }
-
-    /// What Hermes is given.
-    private var scheduleText: String {
-        let expr = cron.trimmingCharacters(in: .whitespaces)
-        if !expr.isEmpty { return expr }
-        if mode == .words { return words.trimmingCharacters(in: .whitespaces) }
-        if kind == .days && days.isEmpty { return "" }
-        return choice.hermesSchedule()
-    }
+    // MARK: - What Hermes understood
 
     @ViewBuilder
-    private var previewLine: some View {
-        if let previewProblem {
-            Text(previewProblem).foregroundStyle(LK.Palette.danger)
-        } else if let preview {
-            let when = cron.isEmpty && mode == .pick ? ScheduleWords.describe(choice) : ScheduleWords.describe(preview.when)
-            let upcoming = preview.next.compactMap(ScheduleWords.date(from:)).map { ScheduleWords.moment($0) }
-            if preview.kind == "once" {
-                Text(when.hasPrefix("Once") ? "\(when)." : "Once, \(upcoming.first ?? when).")
-            } else {
-                Text("\(when). Next: \(upcoming.isEmpty ? "not again" : upcoming.joined(separator: "; ")).")
+    private func previewCard(now: Date) -> some View {
+        if form.scheduleText.isEmpty {
+            if form.kind == .days { LKSectionNote("Choose at least one day.") }
+        } else if let trouble = answer?.problem {
+            HStack(alignment: .firstTextBaseline, spacing: LK.Spacing.sm) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(LK.Palette.warning).accessibilityHidden(true)
+                Text(trouble).font(LK.Typography.subheadline)
             }
-        } else if kind == .days && mode == .pick && cron.isEmpty && days.isEmpty {
-            Text("Choose at least one day.")
+            .lkSoftCard(tint: LK.Palette.warning)
+        } else {
+            let choice = form.usesCron ? nil : form.choice
+            let says = choice.map { ScheduleWords.describe($0) } ?? answer?.preview.map { ScheduleWords.describe($0.when) }
+            let times = (answer?.preview?.next ?? []).compactMap(ScheduleWords.date(from:))
+            VStack(alignment: .leading, spacing: LK.Spacing.sm) {
+                Text(says ?? "Asking Hermes…").font(LK.Typography.headline)
+                    .foregroundStyle(says == nil ? .secondary : .primary)
+                ForEach(times, id: \.self) { date in
+                    ViewThatFits(in: .horizontal) {
+                        HStack { nextWhen(date, now); Spacer(); nextIn(date, now) }
+                        VStack(alignment: .leading, spacing: 0) { nextWhen(date, now); nextIn(date, now) }
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+                if answer?.preview != nil && times.isEmpty {
+                    Text("That time has passed, so it wouldn't run.").font(LK.Typography.subheadline).foregroundStyle(.secondary)
+                } else if answer == nil && says != nil {
+                    Text("Working out the next times…").font(LK.Typography.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            .lkSoftCard(padding: 16, tint: LK.Palette.accent)
         }
     }
 
-    private var canSave: Bool {
-        !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !scheduleText.isEmpty
-            && previewProblem == nil && !saving && (!agent.isEmpty || profileId != nil || job != nil)
+    private func nextWhen(_ date: Date, _ now: Date) -> some View {
+        Text(ScheduleWords.dayAndTime(date, now: now)).font(LK.Typography.subheadline)
     }
 
-    // MARK: - Saving
+    private func nextIn(_ date: Date, _ now: Date) -> some View {
+        Text(ScheduleWords.distance(date, now: now)).font(LK.Typography.subheadline).foregroundStyle(.secondary)
+    }
 
-    private func fill() {
-        guard !loaded else { return }
-        loaded = true
-        agent = profileId ?? gateway.profiles.first?.profile_id ?? ""
-        guard let job else { return }
-        name = job.name ?? ""
-        prompt = job.prompt
-        deliver = job.deliver.hasPrefix("lekora") ? "lekora" : job.deliver
-        model = job.model ?? ""
-        skills = job.skills.joined(separator: ", ")
-        if let t = job.repeat.times, job.schedule.kind != "once" { limited = true; times = t }
-        switch ScheduleWords.choice(for: job.schedule) {
-        case .every(let minutes)?:
-            kind = .every
-            everyHours = minutes % 60 == 0
-            everyCount = everyHours ? minutes / 60 : minutes
-        case .daily(let h, let m)?: kind = .daily; setTime(h, m)
-        case .weekdays(let h, let m)?: kind = .weekdays; setTime(h, m)
-        case .days(let d, let h, let m)?: kind = .days; days = d; setTime(h, m)
-        case .monthly(let day, let h, let m)?: kind = .monthly; monthDay = min(day, 28); setTime(h, m)
-        case .once(let date)?: kind = .once; onceAt = date
-        case nil:
-            mode = .words
-            words = ScheduleWords.text(for: job.schedule)
+    /// What Hermes understands, a moment after the choice settles.
+    private func ask(_ text: String) async {
+        guard !text.isEmpty else { return }
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        guard !Task.isCancelled else { return }
+        do {
+            let preview = try await gateway.previewSchedule(text)
+            guard !Task.isCancelled else { return }
+            heard = Heard(text: text, preview: preview)
+        } catch let error as HostError where error.code == "INVALID_SCHEDULE" {
+            heard = Heard(text: text, problem: "Hermes didn't understand that. Try: every 2h, weekdays at 9am, every monday 8am, in 30m, or a cron expression like 0 9 * * 1-5.",
+                          refused: true)
+        } catch {
+            guard !Task.isCancelled else { return }
+            heard = Heard(text: text, problem: "Couldn't check the next times: \(error.localizedDescription)")
         }
     }
 
-    private func draft() {
-        let text = describing.trimmingCharacters(in: .whitespacesAndNewlines)
+    // MARK: - Advanced
+
+    private var moreOptions: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button { withAnimation(LK.Motion.respecting(reduceMotion, LK.Motion.snap)) { advanced.toggle() } } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Advanced").font(LK.Typography.headline).foregroundStyle(.primary)
+                        if !advanced {
+                            Text(form.advancedWords ?? "Where results go, how many runs, model, skills")
+                                .font(LK.Typography.caption).foregroundStyle(.secondary).multilineTextAlignment(.leading)
+                        }
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.down").rotationEffect(.degrees(advanced ? 180 : 0)).foregroundStyle(.secondary)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(advanced ? "Open" : "Folded")
+            if advanced {
+                Divider()
+                LKMenuRow("Results", "tray.and.arrow.down", value: ScheduleWords.destination(form.deliver)) {
+                    Button("Lekora chat") { form.deliver = "lekora" }
+                    Button("Kept on the instance") { form.deliver = "local" }
+                    if let job, ScheduleForm.destination(of: job) != "lekora", job.deliver != "local" {
+                        Button(ScheduleWords.destination(job.deliver)) { form.deliver = job.deliver }
+                    }
+                }
+                Divider()
+                if !form.isOnce {
+                    LKToggleRow("Stop after some runs", "number", words: form.limited ? nil : "It goes on until you stop it.", isOn: $form.limited)
+                    if form.limited {
+                        Stepper(form.times == 1 ? "1 run" : "\(form.times) runs", value: $form.times, in: 1...max(1000, form.times))
+                            .padding(.bottom, 10)
+                    }
+                    Divider()
+                }
+                LKFactRow("Skills", "sparkles", value: form.skills.isEmpty ? "None extra" : form.skills.count <= 2
+                          ? form.skills.joined(separator: ", ") : "\(form.skills.count)") { writing = false; choosingSkills = true }
+                    .disabled(agent.isEmpty)
+                Divider()
+                typed("Model", "cpu", big ? "Its own" : "The agent's own", $form.model)
+                Divider()
+                typed("Cron expression", "terminal", big ? "None" : "0 9 * * 1-5", $form.cron)
+            }
+        }
+        .tint(LK.Palette.accent)
+        .lkSoftCard(padding: 14)
+    }
+
+    private func typed(_ title: String, _ symbol: String, _ prompt: String, _ text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: LK.Spacing.md) {
+                Image(systemName: symbol).foregroundStyle(LK.Palette.accent).frame(minWidth: 24)
+                Text(title)
+            }
+            .accessibilityHidden(true)
+            TextField(title, text: text, prompt: Text(prompt), axis: .vertical)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .focused($writing)
+                .font(LK.Typography.code)
+                .frame(minHeight: 32)
+                .accessibilityLabel(title)
+        }
+        .padding(.vertical, 10)
+    }
+
+    // MARK: - Drafting and saving
+
+    private func draft(_ scroll: ScrollViewProxy) {
+        guard canDraft else { return }
+        writing = false
         drafting = true
-        draftProblem = nil
         Task {
             defer { drafting = false }
             do {
-                let got = try await gateway.draftSchedule(text, for: profileId ?? agent)
-                prompt = got.prompt
-                name = got.name ?? ""
-                cron = ""
-                apply(when: got.preview.when, text: got.schedule)
+                let got = try await gateway.draftSchedule(wish, for: agent)
+                form.prompt = got.prompt
+                form.name = got.name ?? ""
+                form.cron = ""
+                form.show(got.preview.when, text: got.schedule)
                 drafted = true
+                withAnimation(LK.Motion.respecting(reduceMotion, LK.Motion.panel)) { scroll.scrollTo("what", anchor: .top) }
             } catch {
-                draftProblem = error.localizedDescription
+                problem = ("Couldn't Draft It", error.localizedDescription)
             }
         }
     }
 
-    /// Shows a schedule in the pickers when it fits one, else as words.
-    private func apply(when: ScheduleWhen, text: String) {
-        switch ScheduleWords.choice(for: when) {
-        case .every(let minutes)?:
-            mode = .pick; kind = .every
-            everyHours = minutes % 60 == 0
-            everyCount = everyHours ? minutes / 60 : minutes
-        case .daily(let h, let m)?: mode = .pick; kind = .daily; setTime(h, m)
-        case .weekdays(let h, let m)?: mode = .pick; kind = .weekdays; setTime(h, m)
-        case .days(let d, let h, let m)?: mode = .pick; kind = .days; days = d; setTime(h, m)
-        case .monthly(let day, let h, let m)? where day <= 28: mode = .pick; kind = .monthly; monthDay = day; setTime(h, m)
-        case .once(let date)?: mode = .pick; kind = .once; onceAt = date
-        default: mode = .words; words = text
-        }
-    }
-
-    private func setTime(_ h: Int, _ m: Int) {
-        time = Calendar.current.date(bySettingHour: h, minute: m, second: 0, of: .now) ?? time
-    }
-
-    private var skillList: [String] {
-        skills.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-    }
-
     private func save() {
-        let cleanPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanModel = model.trimmingCharacters(in: .whitespaces)
-        let schedule = scheduleText
+        guard canSave else { return }
+        writing = false
         saving = true
-        problem = nil
         Task {
             defer { saving = false }
             do {
                 let result: ScheduleJob
                 if let job {
-                    var changes = ScheduleChanges()
-                    if cleanName != (job.name ?? "") { changes.name = cleanName }
-                    if cleanPrompt != job.prompt { changes.prompt = cleanPrompt }
-                    if schedule != ScheduleWords.text(for: job.schedule) { changes.schedule = schedule }
-                    let oldDeliver = job.deliver.hasPrefix("lekora") ? "lekora" : job.deliver
-                    if deliver != oldDeliver { changes.deliver = deliver }
-                    let newTimes: Int? = limited ? times : nil
-                    if job.schedule.kind != "once" && newTimes != job.repeat.times { changes.repeatTimes = .some(newTimes) }
-                    if cleanModel != (job.model ?? "") { changes.model = .some(cleanModel.isEmpty ? nil : cleanModel) }
-                    if skillList != job.skills { changes.skills = skillList }
+                    let changes = form.changes(from: job)
                     result = changes.isEmpty ? job : try await gateway.updateSchedule(job.id, changes, for: job.profile_id)
                 } else {
-                    let data = ScheduleCreateData(name: cleanName.isEmpty ? nil : cleanName, prompt: cleanPrompt, schedule: schedule,
-                                                  deliver: deliver, repeat: limited ? times : nil,
-                                                  model: cleanModel.isEmpty ? nil : cleanModel,
-                                                  skills: skillList.isEmpty ? nil : skillList)
-                    result = try await gateway.createSchedule(data, for: profileId ?? agent)
+                    result = try await gateway.createSchedule(form.made(), for: agent)
                 }
                 saved(result)
                 dismiss()
             } catch {
-                problem = error.localizedDescription
+                problem = (isNew ? "Couldn't Add It" : "Couldn't Save It", error.localizedDescription)
             }
         }
     }
