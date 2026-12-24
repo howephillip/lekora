@@ -61,6 +61,8 @@ public struct ChatEntry: Identifiable, Equatable, Codable {
     public var speaker: String?
     /// One of Hermes' own notices (`.system`), by group (docs/status-updates.md).
     public var notice: String?
+    /// A turn taken in another app on this chat's conversation ("Desktop", …; docs/continuity.md).
+    public var fromApp: String?
 
     public init(id: String, profileId: String, role: Role, text: String, seq: Int? = nil,
                 status: Status = .sent, date: Date? = nil, card: PromptCard? = nil, files: [ChatFile]? = nil,
@@ -68,7 +70,8 @@ public struct ChatEntry: Identifiable, Equatable, Codable {
                 voicing: String? = nil, voiceProblem: String? = nil, voiceKey: String? = nil,
                 spokenText: String? = nil, artifact: ArtifactCard? = nil, about: ArtifactCard? = nil,
                 review: [ReviewComment]? = nil, session: String? = nil, delegation: HelpersTree? = nil,
-                speaker: String? = nil, notice: String? = nil) {
+                speaker: String? = nil, notice: String? = nil, fromApp: String? = nil) {
+        self.fromApp = fromApp
         self.notice = notice
         self.speaker = speaker
         self.delegation = delegation
@@ -140,7 +143,7 @@ public struct ChatTimeline: Equatable {
                           voiceKey: message.voice_key, spokenText: message.spoken_text,
                           artifact: message.artifact, about: message.about, review: message.review,
                           session: message.session, delegation: message.delegation, speaker: message.speaker,
-                          notice: message.notice, isPage: true)
+                          notice: message.notice, fromApp: message.from_app, isPage: true)
         }
         if !hasMore { completeProfiles.insert(profileId) }
     }
@@ -224,7 +227,7 @@ public struct ChatTimeline: Equatable {
                                        artifact: ArtifactCard? = nil, about: ArtifactCard? = nil,
                                        review: [ReviewComment]? = nil, session: String? = nil,
                                        delegation: HelpersTree? = nil, speaker: String? = nil,
-                                       notice: String? = nil, isPage: Bool = false) {
+                                       notice: String? = nil, fromApp: String? = nil, isPage: Bool = false) {
         if let index = entries.firstIndex(where: { $0.seq == seq }) {
             // Seen before (replay) — or a correction the agent made after saving it.
             if entries[index].text != text { entries[index].text = text }
@@ -243,6 +246,7 @@ public struct ChatTimeline: Equatable {
             if let session, entries[index].session != session { entries[index].session = session }
             if let delegation, entries[index].delegation != delegation { entries[index].delegation = delegation }
             if let speaker, entries[index].speaker != speaker { entries[index].speaker = speaker }
+            if let fromApp, entries[index].fromApp != fromApp { entries[index].fromApp = fromApp }
             if let notice, entries[index].notice != notice {
                 // Recognised as one of Hermes' notices after it was saved (e.g. a board ping saved
                 // as an agent reply before Lekora knew it; docs/status-updates.md).
@@ -319,7 +323,8 @@ public struct ChatTimeline: Equatable {
             session: session,
             delegation: delegation,
             speaker: speaker,
-            notice: notice
+            notice: notice,
+            fromApp: fromApp
         )
         entries.insert(entry, at: insertionIndex(for: seq))
     }

@@ -97,3 +97,79 @@ private final class PreviewCredentialStore: CredentialStore {
     }
     .padding()
 }
+
+/// Home with chats from every app (docs/continuity.md), from made-up data: each agent's row,
+/// its latest chats as lines, All Chats; then search results.
+struct LKHomeSample: View {
+    var searching = false
+    private static let now = Date().timeIntervalSince1970
+    private static let palettes = LKAgentLook.assignPalettes(["default", "bruce", "carl"])
+
+    private static func chat(_ id: String, _ title: String?, preview: String? = nil, label: String, ago minutes: Double,
+                             current: Bool = false, active: Bool = false, match: String? = nil) -> ChatSessionInfo {
+        ChatSessionInfo(session_id: id, title: title, preview: preview, source: label.lowercased(), source_label: label,
+                        last_at: now - minutes * 60, messages: 12, current: current, active: active, match: match)
+    }
+
+    /// Off for a still picture (a scroll view doesn't render outside a window).
+    var scrolls = true
+
+    var body: some View {
+        if scrolls {
+            ScrollView { rows }.lkScreenBackground()
+        } else {
+            rows.frame(maxHeight: .infinity, alignment: .top).lkScreenBackground()
+        }
+    }
+
+    private var rows: some View {
+            VStack(alignment: .leading, spacing: LK.Spacing.sm) {
+                if searching {
+                    LKChatSearchRow(agentId: "bruce", palette: Self.palettes["bruce"], agentName: "Bruce",
+                                    line: LKChatLine.Content(Self.chat("a", "Ramen in Cedar Park", label: "Desktop", ago: 50,
+                                                                       match: "…the best ramen place is Ramen512…"),
+                                                             highlighting: "ramen"))
+                    LKChatSearchRow(agentId: "default", palette: Self.palettes["default"], agentName: "Default",
+                                    line: LKChatLine.Content(Self.chat("b", "Budget", label: "Lekora", ago: 3_000,
+                                                                       match: "ramen night is $40 a month"),
+                                                             highlighting: "ramen"))
+                } else {
+                    LKAgentRow(.init(id: "default", palette: Self.palettes["default"], name: "Default",
+                                     preview: "You: What's on my calendar tomorrow?", date: Date(), unread: true, working: nil))
+                    LKAgentChatList(LKHomeChats.lines(
+                        latest: Self.chat("d1", "Tickets refactor", preview: "Shall I open the pull request now, or wait for the tests?",
+                                          label: "Desktop", ago: 2, active: true),
+                        recent: [Self.chat("d0", "Calendar", label: "Lekora", ago: 5, current: true),
+                                 Self.chat("d2", "Disk space on the Pi", label: "Terminal", ago: 200),
+                                 Self.chat("d3", nil, preview: "Remind me about golf", label: "Telegram", ago: 2_000)]),
+                        open: { _ in }, openAll: {})
+                        .padding(.leading, LKAgentChatList.indent)
+                    LKAgentRow(.init(id: "bruce", palette: Self.palettes["bruce"], name: "Bruce",
+                                     preview: "", date: Date().addingTimeInterval(-3_600), unread: false,
+                                     working: "Searching the web…"))
+                    LKAgentChatList(LKHomeChats.lines(latest: Self.chat("b0", "Ramen", label: "Lekora", ago: 60, current: true),
+                                                      recent: [Self.chat("b1", "Flights to Denver", label: "Desktop", ago: 1_500)]),
+                                    open: { _ in }, openAll: {})
+                        .padding(.leading, LKAgentChatList.indent)
+                    LKAgentRow(.init(id: "carl", palette: Self.palettes["carl"], name: "Carl",
+                                     preview: "No messages yet · Coding helper", date: nil, unread: false, working: nil))
+                }
+            }
+            .padding(.horizontal, LK.Spacing.sm)
+            .padding(.trailing, LK.Spacing.sm)
+    }
+}
+
+#Preview("Home: chats everywhere") {
+    LKHomeSample()
+}
+
+#Preview("Home: chats everywhere, dark, large text") {
+    LKHomeSample()
+        .preferredColorScheme(.dark)
+        .dynamicTypeSize(.accessibility2)
+}
+
+#Preview("Home: search") {
+    LKHomeSample(searching: true)
+}

@@ -62,6 +62,38 @@ final class FakeHost: @unchecked Sendable {
     var currentChat = "s_now"
     var chats: [[String: Any]] = []
     var chatHistory: [String: [[String: Any]]] = [:]
+    /// Chats everywhere (docs/continuity.md, protocol.md §30): each agent's latest and recent
+    /// chats for `chats.overview`, every agent's chats for `chats.search`, and continuity.
+    var overview: [[String: Any]] = []
+    var everyChat: [[String: Any]] = []
+    /// nil: `hello.ack` leaves `continuity_allowed` out (an older plugin).
+    var continuityAllowed: Bool?
+    /// Conversations from another app: continuing one needs continuity allowed.
+    var otherAppSessions: Set<String> = []
+    /// Conversations Hermes refuses to resume, with its words.
+    var refusedSessions: [String: String] = [:]
+
+    /// `chats.list` as §30 describes it: filtered, searched and paged.
+    private func chatsPage(_ data: [String: Any]) -> [String: Any] {
+        let includeAutomated = data["include_automated"] as? Bool ?? false
+        let query = (data["query"] as? String)?.lowercased()
+        let before = data["before"] as? Double
+        let limit = data["limit"] as? Int ?? 50
+        func when(_ chat: [String: Any]) -> Double { chat["last_at"] as? Double ?? chat["started_at"] as? Double ?? 0 }
+        var found = chats.filter { includeAutomated || !($0["automated"] as? Bool ?? false) }
+        if let query {
+            found = found.compactMap { chat in
+                let words = [chat["title"], chat["preview"]].compactMap { $0 as? String }
+                guard let hit = words.first(where: { $0.lowercased().contains(query) }) else { return nil }
+                var chat = chat
+                chat["match"] = hit
+                return chat
+            }
+        }
+        if let before { found = found.filter { when($0) < before } }
+        found.sort { when($0) > when($1) }
+        return ["current": currentChat, "chats": Array(found.prefix(limit)), "more": found.count > limit]
+    }
 
     /// Schedules (docs/scheduler.md): jobs as the plugin sends them (each with `profile_id`).
     var scheduleJobs: [[String: Any]] = []
@@ -557,6 +589,7 @@ final class FakeHost: @unchecked Sendable {
             }
             if let helloEndpoints { ack["endpoints"] = helloEndpoints }
             if let statusUpdates { ack["status_updates"] = statusUpdates }
+            if let continuityAllowed { ack["continuity_allowed"] = continuityAllowed }
             send(type: "hello.ack", id: id, data: ack, on: connection)
             for event in replay {
                 send(type: "chat.message", data: legacyHello ? ["seq": event.seq, "role": event.role, "text": event.text] : messageData(event),
@@ -962,8 +995,28 @@ final class FakeHost: @unchecked Sendable {
                  profileId: message["profile_id"] as? String, on: connection)
 
         case "chats.list":
-            send(type: "chats.list.result", id: id, data: ["current": currentChat, "chats": chats],
+            send(type: "chats.list.result", id: id, data: chatsPage(data),
                  profileId: message["profile_id"] as? String, on: connection)
+
+        case "chats.overview":
+            send(type: "chats.overview.result", id: id, data: ["agents": overview], on: connection)
+
+        case "chats.search":
+            let query = (data["query"] as? String ?? "").lowercased()
+            let results: [[String: Any]] = everyChat.compactMap { chat in
+                let words = [chat["title"], chat["preview"]].compactMap { $0 as? String }
+                guard let hit = words.first(where: { $0.lowercased().contains(query) }) else { return nil }
+                var chat = chat
+                chat["match"] = hit
+                return chat
+            }
+            send(type: "chats.search.result", id: id, data: ["results": results], on: connection)
+
+        case "continuity.allow":
+            continuityAllowed = true
+            send(type: "continuity.allow.result", id: id,
+                 data: ["allowed": true, "changed": "Added lekora-owner to Hermes' admin list in Default's settings. Backup: lekora-backups/config/default/config-1.yaml"],
+                 on: connection)
 
         case "chat.history":
             let sid = data["session_id"] as? String ?? ""
@@ -971,6 +1024,15 @@ final class FakeHost: @unchecked Sendable {
                  profileId: message["profile_id"] as? String, on: connection)
 
         case "chat.resume":
+            let sid = data["session_id"] as? String ?? ""
+            if let words = refusedSessions[sid] {
+                send(error: "RESUME_REFUSED", reason: words, id: id, on: connection, close: false)
+                return
+            }
+            if otherAppSessions.contains(sid), continuityAllowed != true {
+                send(error: "NEEDS_PERMISSION", reason: "This chat started in another app.", id: id, on: connection, close: false)
+                return
+            }
             currentChat = data["session_id"] as? String ?? currentChat
             send(type: "chat.resume.result", id: id, data: ["session_id": currentChat],
                  profileId: message["profile_id"] as? String, on: connection)

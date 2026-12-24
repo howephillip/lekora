@@ -66,6 +66,40 @@ public final class HostsModel: ObservableObject {
         }.map { (key: $0.key, client: $0.client, profile: $0.profile) }
     }
 
+    // MARK: - Chats everywhere (docs/continuity.md)
+
+    /// Every connected instance's chats with these words, merged newest first. An instance
+    /// that doesn't answer is left out; the others still show.
+    public func searchChats(_ query: String) async -> [ChatSessionInfo] {
+        let connected = clients.filter { if case .connected = $0.state { return true } else { return false } }
+        var all: [ChatSessionInfo] = []
+        await withTaskGroup(of: [ChatSessionInfo].self) { group in
+            for client in connected {
+                group.addTask { (try? await client.searchEveryAgent(query)) ?? [] }
+            }
+            for await results in group { all += results }
+        }
+        return Self.newestFirst(all)
+    }
+
+    /// Newest `last_at` first (ties: the newer start, then the id, so the order is stable).
+    nonisolated static func newestFirst(_ chats: [ChatSessionInfo]) -> [ChatSessionInfo] {
+        chats.sorted { a, b in
+            let x = a.last_at ?? a.started_at ?? 0, y = b.last_at ?? b.started_at ?? 0
+            if x != y { return x > y }
+            return a.id < b.id
+        }
+    }
+
+    /// Refreshes Home's chats on every connected instance.
+    public func loadOverviews() async {
+        await withTaskGroup(of: Void.self) { group in
+            for client in clients {
+                if case .connected = client.state { group.addTask { await client.loadOverview() } }
+            }
+        }
+    }
+
     // MARK: - Connections
 
     /// Connects every computer that isn't connected (launch, coming back to the app).

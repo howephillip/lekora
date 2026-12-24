@@ -496,6 +496,10 @@ public struct WalkingSkeletonPingView: View {
                 .padding(.top, LK.Spacing.xs)
                 .accessibilityElement(children: .combine)
             }
+            if let app = entry.fromApp, entry.role == .user || entry.role == .agent {
+                // A turn taken in another app on this chat's conversation (docs/continuity.md).
+                LKFromAppCaption(app, fromUser: entry.role == .user)
+            }
             if entry.role == .system {
                 LKSystemNotice(entry.text)
             } else if let tree = entry.delegation {

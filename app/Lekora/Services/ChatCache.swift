@@ -19,6 +19,10 @@ public struct ChatCache: Codable, Equatable {
     public var groups: [GroupData]? = nil
     /// Each chat's Status Updates setting when last connected (docs/status-updates.md).
     public var statusUpdates: [String: String]? = nil
+    /// Each agent's latest and recent chats from any app, for Home (docs/continuity.md).
+    public var overview: [AgentChatsOverview]? = nil
+    /// Lekora may continue chats from other apps (`hello.ack.continuity_allowed`).
+    public var continuityAllowed: Bool? = nil
 
     /// Messages kept per agent; older ones load from the host when scrolling up.
     public static let messagesPerAgent = 300

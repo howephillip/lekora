@@ -147,6 +147,8 @@ public struct HelloAckData: Codable, Equatable {
     public var endpoints: [String]? = nil
     /// Each chat's Status Updates setting: "minimal" | "all" (docs/status-updates.md).
     public var status_updates: [String: String]? = nil
+    /// Lekora may continue chats from other apps (docs/continuity.md; absent from older plugins).
+    public var continuity_allowed: Bool? = nil
 
     public init(
         status: String = "ok",
@@ -448,6 +450,8 @@ public struct ChatMessageData: Codable, Equatable {
     /// One of Hermes' own notices (role "system"), by group: board | memory | busy | lifecycle |
     /// background | progress | important (docs/status-updates.md).
     public let notice: String?
+    /// A turn taken in another app ("Desktop", "Terminal", …; docs/continuity.md).
+    public var from_app: String? = nil
 
     public init(seq: Int, role: String, text: String, draft_id: String? = nil,
                 rev: Int? = nil, client_id: String? = nil, at: String? = nil, card: PromptCard? = nil,
@@ -1601,31 +1605,115 @@ struct ReviewDraft: Codable {
 
 // MARK: - Past chats (docs/chats.md)
 
-/// One of an agent's conversations, as Hermes keeps them.
-public struct ChatSessionInfo: Codable, Equatable, Identifiable, Sendable {
+/// One of an agent's conversations, as Hermes keeps them: a chat summary (protocol.md §19, §30).
+/// Since §30 it can be a conversation from any app (Lekora, Desktop, Terminal, Telegram, …).
+public struct ChatSessionInfo: Codable, Equatable, Hashable, Identifiable, Sendable {
+    /// Which Hermes instance and agent it belongs to (§30; absent from older plugins).
+    public var instance_id: String?
+    public var profile_id: String?
     public let session_id: String
     public let title: String?
+    /// The last user or agent words (up to 160 characters).
     public let preview: String?
+    /// Where Hermes says it happened (`sessions.source`: lekora, desktop, tui, cron, …).
+    public let source: String?
+    /// The same, for people: "Lekora", "Desktop", "Terminal", "Telegram", …
+    public let source_label: String?
+    /// A run without a person (cron, Board work, helpers, one-off runs).
+    public let automated: Bool?
     public let started_at: Double?
     public let last_at: Double?
     public let messages: Int
+    /// This agent's Lekora chat is on it.
     public let current: Bool
+    /// A turn is running, or it's open in another app right now (when Hermes knows).
+    public let active: Bool?
     /// Searching: the words that matched.
     public let match: String?
-    public var id: String { session_id }
+    public var id: String { (instance_id ?? "") + "/" + (profile_id ?? "") + "/" + session_id }
+
+    public init(instance_id: String? = nil, profile_id: String? = nil, session_id: String, title: String? = nil,
+                preview: String? = nil, source: String? = nil, source_label: String? = nil, automated: Bool? = nil,
+                started_at: Double? = nil, last_at: Double? = nil, messages: Int = 0, current: Bool = false,
+                active: Bool? = nil, match: String? = nil) {
+        self.instance_id = instance_id
+        self.profile_id = profile_id
+        self.session_id = session_id
+        self.title = title
+        self.preview = preview
+        self.source = source
+        self.source_label = source_label
+        self.automated = automated
+        self.started_at = started_at
+        self.last_at = last_at
+        self.messages = messages
+        self.current = current
+        self.active = active
+        self.match = match
+    }
 
     public var name: String { title ?? preview ?? "Untitled chat" }
     public var lastDate: Date? { (last_at ?? started_at).map { Date(timeIntervalSince1970: $0) } }
+    /// Started in another app (Desktop, Terminal, Telegram, …), not in Lekora.
+    public var isFromOtherApp: Bool { source.map { $0 != "lekora" } ?? false }
+    /// The tag shown with it: "Desktop", "Lekora", … (nil from older plugins).
+    public var sourceTag: String? {
+        if let source_label, !source_label.isEmpty { return source_label }
+        return source.map { $0.prefix(1).uppercased() + $0.dropFirst() }
+    }
 }
 
 public struct ChatSessionsData: Codable, Equatable, Sendable {
     public let current: String?
     public let chats: [ChatSessionInfo]
+    /// Older ones are left: page back with `before` (§30; absent from older plugins).
+    public let more: Bool?
+
+    public init(current: String?, chats: [ChatSessionInfo], more: Bool? = nil) {
+        self.current = current
+        self.chats = chats
+        self.more = more
+    }
 }
 
 struct ChatSessionRef: Codable { let session_id: String }
-struct ChatsQuery: Codable { let query: String? }
+/// `chats.list` (§19, §30): nil fields are left out, so older plugins see what they know.
+struct ChatsQuery: Codable {
+    var query: String?
+    var include_automated: Bool? = nil
+    var before: Double? = nil
+    var limit: Int? = nil
+}
 struct ChatHistoryResult: Codable { let session_id: String; let messages: [ChatMessageData] }
+
+// MARK: - Chats everywhere (docs/continuity.md, protocol.md §30)
+
+/// One agent on Home: its latest chat from any app, and the next few.
+public struct AgentChatsOverview: Codable, Equatable, Sendable {
+    public let profile_id: String
+    public let latest: ChatSessionInfo?
+    public let recent: [ChatSessionInfo]
+
+    public init(profile_id: String, latest: ChatSessionInfo?, recent: [ChatSessionInfo]) {
+        self.profile_id = profile_id
+        self.latest = latest
+        self.recent = recent
+    }
+}
+
+struct ChatsOverviewQuery: Codable { var include_automated: Bool? = nil }
+struct ChatsOverviewData: Codable { let agents: [AgentChatsOverview] }
+struct ChatsSearchQuery: Codable {
+    let query: String
+    var include_automated: Bool? = nil
+    var limit: Int? = nil
+}
+struct ChatsSearchData: Codable { let results: [ChatSessionInfo] }
+public struct ContinuityAllowResult: Codable, Equatable, Sendable {
+    public let allowed: Bool
+    /// What was written, and the backup's path, in plain words.
+    public let changed: String?
+}
 
 // MARK: - Board (docs/kanban.md, protocol.md §20)
 

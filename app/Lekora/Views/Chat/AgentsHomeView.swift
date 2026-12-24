@@ -10,8 +10,29 @@ public struct AgentsHomeView: View {
         case byComputer
     }
 
+    /// Where Home can go: an agent's Lekora chat, its All Chats, or a chat from any app to read.
+    enum Route: Hashable {
+        case chat(AgentKey)
+        case allChats(AgentKey)
+        case read(ChatSessionInfo)
+
+        var key: AgentKey? {
+            switch self {
+            case .chat(let key), .allChats(let key): return key
+            case .read(let chat):
+                guard let instance = chat.instance_id, let profile = chat.profile_id else { return nil }
+                return AgentKey(instanceId: instance, profileId: profile)
+            }
+        }
+    }
+
     @ObservedObject public var hosts: HostsModel
-    @State private var path: [AgentKey] = []
+    @State private var path: [Route] = []
+    /// Search across every agent's chats (docs/continuity.md).
+    @State private var searchText = ""
+    @State private var searchResults: [ChatSessionInfo]?
+    @State private var searching = false
+    @Environment(\.scenePhase) private var scenePhase
     /// The computer an agent is being added to / whose agents are being managed.
     @State private var addingAgentOn: GatewayClient?
     @State private var newGroupOn: GatewayClient?
@@ -75,8 +96,8 @@ public struct AgentsHomeView: View {
     public var body: some View {
         let home = NavigationStack(path: $path) {
             withSheets(page
-                .navigationDestination(for: AgentKey.self) { key in
-                    chat(for: key)
+                .navigationDestination(for: Route.self) { route in
+                    destination(route)
                 })
         }
         // On a top-level page (Home, Board, Cron Jobs, Analytics, Skills, MCP), a swipe in from the
@@ -183,7 +204,7 @@ public struct AgentsHomeView: View {
                 AddAgentView(gateway: client, instanceName: name(of: client)) { created in
                     // The new agent is switched on and becomes the current chat.
                     if let id = client.savedHost?.instanceId {
-                        path = [AgentKey(instanceId: id, profileId: created.profile_id)]
+                        path = [.chat(AgentKey(instanceId: id, profileId: created.profile_id))]
                     }
                 }
             }
@@ -191,7 +212,7 @@ public struct AgentsHomeView: View {
                 GroupEditorView(gateway: client, group: nil) { made in
                     if let id = client.savedHost?.instanceId {
                         client.switchToProfile(made.key)
-                        path = [AgentKey(instanceId: id, profileId: made.key)]
+                        path = [.chat(AgentKey(instanceId: id, profileId: made.key))]
                     }
                 }
             }
@@ -215,6 +236,92 @@ public struct AgentsHomeView: View {
 
     private var agentList: some View {
             List {
+                if !searchQuery.isEmpty {
+                    searchList
+                } else {
+                    agentRows
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .lkScreenBackground()
+            .navigationTitle("Agents")
+            .navigationSubtitle(subtitle)
+            // One search for every agent's chats, on every instance (docs/continuity.md).
+            .searchable(text: $searchText, prompt: "Search all chats")
+            .task(id: searchQuery) {
+                let text = searchQuery
+                guard !text.isEmpty else { searchResults = nil; searching = false; return }
+                searching = true
+                try? await Task.sleep(nanoseconds: 300_000_000)  // a moment after typing stops
+                guard !Task.isCancelled else { return }
+                let found = await hosts.searchChats(text)
+                guard !Task.isCancelled else { return }
+                searchResults = found
+                searching = false
+            }
+            // Each agent's latest chats from every app: when shown, when an instance connects,
+            // when coming back to Home or to the app, and on pull to refresh.
+            .task(id: connectedIds) { await hosts.loadOverviews() }
+            .refreshable { await hosts.loadOverviews() }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { Task { await hosts.loadOverviews() } }
+            }
+            .onChange(of: path.isEmpty) { _, isHome in
+                if isHome { Task { await hosts.loadOverviews() } }
+            }
+    }
+
+    private var searchQuery: String { searchText.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var connectedIds: [String] {
+        connectedClients.compactMap { $0.savedHost?.instanceId }
+    }
+
+    /// Search results: each chat with its agent, newest first.
+    @ViewBuilder
+    private var searchList: some View {
+        if connectedClients.isEmpty {
+            searchNote("Search needs a connection to your Hermes instance.")
+        } else if let results = searchResults, !results.isEmpty {
+            ForEach(results) { chat in
+                Button { open(chat) } label: { searchRow(chat) }
+                    .buttonStyle(.plain)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: LK.Spacing.xs, leading: LK.Spacing.lg,
+                                              bottom: LK.Spacing.xs, trailing: LK.Spacing.lg))
+            }
+        } else if searching || searchResults == nil {
+            HStack { Spacer(); ProgressView(); Spacer() }
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+        } else {
+            searchNote("No chats with “\(searchQuery)”.")
+        }
+    }
+
+    private func searchNote(_ text: String) -> some View {
+        Text(text)
+            .font(LK.Typography.callout)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+            .multilineTextAlignment(.center)
+            .padding(.vertical, LK.Spacing.xl)
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+    }
+
+    private func searchRow(_ chat: ChatSessionInfo) -> some View {
+        let client = chat.instance_id.flatMap { hosts.client(for: $0) }
+        let profileId = chat.profile_id ?? ""
+        var agent = client.map { $0.profiles.first { $0.profile_id == profileId }?.name ?? profileId } ?? profileId
+        if hosts.hasSeveral, let client { agent += " · " + name(of: client) }
+        return LKChatSearchRow(agentId: profileId, palette: client?.avatarPalettes[profileId], agentName: agent,
+                               line: LKChatLine.Content(chat, highlighting: searchQuery))
+    }
+
+    @ViewBuilder
+    private var agentRows: some View {
                 switch layout {
                 case .recent:
                     // Group chats first (docs/group-chats.md), then every agent by recency.
@@ -237,12 +344,6 @@ public struct AgentsHomeView: View {
                         }
                     }
                 }
-            }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .lkScreenBackground()
-            .navigationTitle("Agents")
-            .navigationSubtitle(subtitle)
     }
 
     @ToolbarContentBuilder
@@ -257,14 +358,47 @@ public struct AgentsHomeView: View {
     }
 
     @ViewBuilder
+    private func destination(_ route: Route) -> some View {
+        switch route {
+        case .chat(let key):
+            chat(for: key)
+        case .allChats(let key):
+            if let client = hosts.client(for: key.instanceId) {
+                PastChatsView(gateway: client, profileId: key.profileId, agentName: agentName(key.profileId, on: client),
+                              openCurrent: { path = [.chat(key)] },
+                              continued: { path = [.chat(key)] })
+            }
+        case .read(let chat):
+            if let key = route.key, let client = hosts.client(for: key.instanceId) {
+                ChatReaderView(gateway: client, profileId: key.profileId, agentName: agentName(key.profileId, on: client),
+                               chat: chat, continued: { path = [.chat(key)] })
+            }
+        }
+    }
+
+    private func agentName(_ profileId: String, on client: GatewayClient) -> String {
+        client.group(for: profileId)?.name ?? client.profiles.first { $0.profile_id == profileId }?.name ?? profileId
+    }
+
+    /// A chat from Home's lists or search: the Lekora chat it's on, or the chat itself to read.
+    private func open(_ chat: ChatSessionInfo) {
+        guard let instance = chat.instance_id, let profile = chat.profile_id,
+              let client = hosts.client(for: instance) else { return }
+        if chat.current {
+            open(AgentKey(instanceId: instance, profileId: profile), on: client)
+        } else {
+            path = [.read(chat)]
+        }
+    }
+
+    @ViewBuilder
     private func chat(for key: AgentKey) -> some View {
         if let client = hosts.client(for: key.instanceId) {
             WalkingSkeletonPingView(gateway: client, instanceName: name(of: client),
-                                    profileName: client.group(for: key.profileId)?.name
-                                        ?? client.profiles.first { $0.profile_id == key.profileId }?.name ?? "",
+                                    profileName: agentName(key.profileId, on: client),
                                     unreadElsewhere: unreadElsewhere(than: client),
                                     computerName: hosts.hasSeveral ? name(of: client) : nil,
-                                    openChat: { chat in path = [AgentKey(instanceId: key.instanceId, profileId: chat)] })
+                                    openChat: { chat in path = [.chat(AgentKey(instanceId: key.instanceId, profileId: chat))] })
                 .onAppear { client.switchToProfile(key.profileId) }
         }
     }
@@ -274,7 +408,7 @@ public struct AgentsHomeView: View {
         // An open chat whose agent was switched off or deleted, or whose computer was
         // forgotten, closes.
         .onChange(of: openableKeys) { _, keys in
-            if let open = path.last, !keys.contains(open) { path = [] }
+            if let open = path.last?.key, !keys.contains(open) { path = [] }
         }
         // A computer that couldn't be reached: try again now and then (the others keep working).
         .task {
@@ -349,13 +483,27 @@ public struct AgentsHomeView: View {
 
     // MARK: - Rows
 
+    /// An agent: its row (opens its Lekora chat), then its latest chats from every app and
+    /// All Chats (docs/continuity.md).
     private func agentButton(_ key: AgentKey, client: GatewayClient, profile: ProfileData) -> some View {
-        Button {
-            open(key, on: client)
-        } label: {
-            LKAgentRow(row(for: profile, on: client))
+        let overview = client.chatsOverview[profile.profile_id]
+        let lines = LKHomeChats.lines(latest: overview?.latest, recent: overview?.recent ?? [])
+        let chats = ([overview?.latest].compactMap { $0 } + (overview?.recent ?? []))
+        return VStack(alignment: .leading, spacing: LK.Spacing.xs) {
+            Button {
+                open(key, on: client)
+            } label: {
+                LKAgentRow(row(for: profile, on: client))
+            }
+            .buttonStyle(.plain)
+            if !lines.isEmpty {
+                LKAgentChatList(lines, open: { id in
+                    if let chat = chats.first(where: { $0.id == id }) { open(chat) }
+                }, openAll: { path = [.allChats(key)] })
+                .padding(.leading, LKAgentChatList.indent)
+                .padding(.bottom, LK.Spacing.sm)
+            }
         }
-        .buttonStyle(.plain)
         .listRowSeparator(.hidden)
         .listRowBackground(Color.clear)
         .listRowInsets(EdgeInsets(top: LK.Spacing.xs, leading: LK.Spacing.sm,
@@ -434,7 +582,7 @@ public struct AgentsHomeView: View {
 
     private func open(_ key: AgentKey, on client: GatewayClient) {
         client.switchToProfile(key.profileId)
-        path = [key]
+        path = [.chat(key)]
     }
 
     /// Every agent that can be open: the ones each computer uses.
@@ -460,6 +608,7 @@ public struct AgentsHomeView: View {
         let id = profile.profile_id
         let last = gateway.timeline.entries(for: id).last { $0.role != .system }
         var preview: String
+        var date = last?.date
         if let last {
             preview = LKChatText.preview(last.text)
             if last.voice != nil {
@@ -468,6 +617,11 @@ public struct AgentsHomeView: View {
                 preview = LKFileText.preview(files)
             }
             if last.role == .user { preview = "You: " + preview }
+        } else if let current = gateway.chatsOverview[id].flatMap({ [$0.latest].compactMap { $0 } + $0.recent })?
+                    .first(where: \.current), let words = current.preview, !words.isEmpty {
+            // Nothing of the Lekora chat on this phone yet: its last words as Hermes keeps them.
+            preview = LKChatText.preview(words)
+            date = current.lastDate
         } else {
             preview = profile.description.map { "No messages yet · \($0)" } ?? "No messages yet"
         }
@@ -478,7 +632,7 @@ public struct AgentsHomeView: View {
         let attention = gateway.openPrompt(for: id).map(LKPromptText.attention(for:))
         // The computer's name only where it tells agents apart: several computers, one list.
         let computer = hosts.hasSeveral && layout == .recent ? name(of: gateway) : nil
-        return LKAgentRow.Content(id: id, palette: gateway.avatarPalettes[id], name: profile.name, preview: preview, date: last?.date,
+        return LKAgentRow.Content(id: id, palette: gateway.avatarPalettes[id], name: profile.name, preview: preview, date: date,
                                   unread: gateway.hasUnread(id), working: working, attention: attention, computer: computer)
     }
 

@@ -144,6 +144,8 @@ public final class GatewayClient: ObservableObject {
         statusUpdates = cache.statusUpdates ?? [:]
         profiles = cache.profiles
         groups = cache.groups ?? []
+        chatsOverview = Dictionary((cache.overview ?? []).map { ($0.profile_id, $0) }, uniquingKeysWith: { a, _ in a })
+        continuityAllowed = cache.continuityAllowed ?? false
         activeProfileId = host.activeProfileId ?? cache.profiles.first?.profile_id ?? "default"
     }
 
@@ -165,7 +167,9 @@ public final class GatewayClient: ObservableObject {
             instanceId: host.instanceId, rev: currentRev, lastSeq: currentSeq,
             entries: kept.entries, completeProfiles: Array(kept.completeProfiles).sorted(),
             read: readMarkers, hostTracksRead: hostTracksRead, profiles: profiles, groups: groups,
-            statusUpdates: statusUpdates))
+            statusUpdates: statusUpdates,
+            overview: chatsOverview.values.sorted { $0.profile_id < $1.profile_id },
+            continuityAllowed: continuityAllowed))
     }
 
     /// True when a host is paired and some of its chats are known (shown while reconnecting).
@@ -1027,6 +1031,7 @@ public final class GatewayClient: ObservableObject {
                 statusUpdates = settings
                 cacheChanged()
             }
+            if let allowed = ack.continuity_allowed { continuityAllowed = allowed }
             if ack.message_times == true { fillInMissingTimes() }
             agentActivity = [:]
             let activeName = activeProfile?.name ?? ack.profiles.first?.name ?? "Hermes Agent"
@@ -1569,6 +1574,87 @@ public final class GatewayClient: ObservableObject {
         try? await Task.sleep(nanoseconds: 1_500_000_000)
         await loadChats(for: profileId)
         await loadSettings(for: profileId)  // the chat's title is the resumed one's
+        await loadOverview()
+    }
+
+    // MARK: - Chats everywhere (docs/continuity.md, protocol.md §30)
+
+    /// Each agent's latest chat from any app and the next few (Home). Kept in the cache, so
+    /// Home draws them straight away, offline too.
+    @Published public private(set) var chatsOverview: [String: AgentChatsOverview] = [:]
+    /// Lekora may continue chats started in other apps (Hermes' admin list has Lekora on it).
+    @Published public private(set) var continuityAllowed = false
+
+    public func loadOverview() async {
+        guard let got = try? await request(type: "chats.overview", data: ChatsOverviewQuery(),
+                                           reply: ChatsOverviewData.self, timeout: 20) else { return }
+        var fresh: [String: AgentChatsOverview] = [:]
+        for agent in got.agents where fresh[agent.profile_id] == nil {
+            fresh[agent.profile_id] = AgentChatsOverview(profile_id: agent.profile_id,
+                                                         latest: agent.latest.map { stamped($0, profileId: agent.profile_id) },
+                                                         recent: agent.recent.map { stamped($0, profileId: agent.profile_id) })
+        }
+        if fresh != chatsOverview {
+            chatsOverview = fresh
+            cacheChanged()
+        }
+    }
+
+    /// One agent's conversations from every app, newest first (All Chats). `before` pages back.
+    public func listChats(in profileId: String, query: String? = nil, includeAutomated: Bool = false,
+                          before: Double? = nil, limit: Int = 50) async throws -> ChatSessionsData {
+        let got = try await request(type: "chats.list", profileId: profileId,
+                                    data: ChatsQuery(query: query, include_automated: includeAutomated,
+                                                     before: before, limit: limit),
+                                    reply: ChatSessionsData.self, timeout: 30)
+        return ChatSessionsData(current: got.current, chats: got.chats.map { stamped($0, profileId: profileId) },
+                                more: got.more)
+    }
+
+    /// Every agent's chats with these words (titles and messages), through Hermes' message search.
+    public func searchEveryAgent(_ query: String, includeAutomated: Bool = false) async throws -> [ChatSessionInfo] {
+        try await request(type: "chats.search", data: ChatsSearchQuery(query: query, include_automated: includeAutomated),
+                          reply: ChatsSearchData.self, timeout: 30).results.map { stamped($0, profileId: nil) }
+    }
+
+    /// Lets Lekora continue chats from other apps (Hermes' admin list in Default's settings,
+    /// backed up first). Returns what was written, in plain words.
+    @discardableResult
+    public func allowContinuity() async throws -> String {
+        let got = try await request(type: "continuity.allow", data: EmptyData(),
+                                    reply: ContinuityAllowResult.self, timeout: 30)
+        continuityAllowed = got.allowed
+        cacheChanged()
+        return got.changed ?? ""
+    }
+
+    public enum ContinueOutcome: Equatable {
+        /// The Lekora chat is on it now; `changed`: what was written to allow it, if anything.
+        case continued(changed: String?)
+        /// From another app and not allowed yet: ask the user, then call again with `allow`.
+        case needsPermission(String)
+    }
+
+    /// Continue Here (docs/continuity.md): Hermes' /resume, allowing continuity first when `allow`.
+    /// Hermes' own refusal comes back as `RESUME_REFUSED` with its words.
+    public func continueChat(_ sessionId: String, in profileId: String, allow: Bool = false) async throws -> ContinueOutcome {
+        let changed = allow ? try await allowContinuity() : nil
+        do {
+            try await resumeChat(sessionId, in: profileId)
+        } catch let error as HostError where error.code == "NEEDS_PERMISSION" && !allow {
+            // Already allowed (another phone said yes): no need to ask again.
+            if continuityAllowed { return try await continueChat(sessionId, in: profileId, allow: true) }
+            return .needsPermission(error.reason)
+        }
+        return .continued(changed: changed)
+    }
+
+    /// A summary always says which instance and agent it's from (older plugins leave them out).
+    private func stamped(_ chat: ChatSessionInfo, profileId: String?) -> ChatSessionInfo {
+        var chat = chat
+        if chat.instance_id == nil { chat.instance_id = savedHost?.instanceId }
+        if chat.profile_id == nil { chat.profile_id = profileId }
+        return chat
     }
 
     // MARK: - Artifacts (docs/artifacts.md)
@@ -1918,7 +2004,8 @@ public final class GatewayClient: ObservableObject {
                 session: envelope.data.session,
                 delegation: envelope.data.delegation,
                 speaker: envelope.data.speaker,
-                notice: envelope.data.notice
+                notice: envelope.data.notice,
+                fromApp: envelope.data.from_app
             )
             if let session = envelope.data.session, envelope.data.seq >= (timeline.newestSeq(for: profileId) ?? 0) {
                 // The newest message is in the current conversation (after New Chat, a resume, or Hermes' own reset).
