@@ -1,164 +1,243 @@
-import Charts
 import SwiftUI
 
-/// Usage and spend across every agent, from Hermes, with what each provider itself reports
+/// Gets the numbers for the period chosen, keeping the ones on screen until the new ones are here.
+@MainActor
+final class AnalyticsLoader: ObservableObject {
+    /// The period asked for; the one on screen is `report.days`.
+    @Published var days: Int
+    @Published private(set) var report: AnalyticsReport?
+    /// Nothing to show, and why.
+    @Published private(set) var failure: String?
+    /// A refresh that didn't work, with the old numbers still there.
+    @Published var problem: String?
+    /// The period already loaded on this connection: going back to it doesn't ask again.
+    private var fresh: Int?
+    private let fetch: (Int) async throws -> AnalyticsReport
+
+    init(days: Int, fetch: @escaping (Int) async throws -> AnalyticsReport) {
+        self.days = days
+        self.fetch = fetch
+    }
+
+    /// The numbers on screen are another period's.
+    var updating: Bool { report.map { $0.days != days } ?? false }
+
+    /// The page opened, another period was chosen, or the connection came or went.
+    func appear(connected: Bool) async {
+        guard connected else {
+            fresh = nil
+            if let report { days = report.days }  // the new one can't come now
+            return
+        }
+        if fresh != days { await load() }
+    }
+
+    func retry() async {
+        failure = nil
+        await load()
+    }
+
+    func load() async {
+        let asked = days
+        do {
+            let got = try await fetch(asked)
+            // Another period was chosen meanwhile: its own answer is on the way.
+            guard !Task.isCancelled, asked == days else { return }
+            report = got
+            fresh = asked
+            failure = nil
+        } catch {
+            guard !Task.isCancelled, asked == days else { return }
+            if let report {
+                problem = "Couldn't update: \(error.localizedDescription)"
+                days = report.days
+            } else {
+                failure = error.localizedDescription
+            }
+        }
+    }
+}
+
+/// What the agents cost and who or what is spending it, from Hermes, with what each provider itself reports
 /// (docs/analytics.md).
 struct AnalyticsView: View {
     @ObservedObject var gateway: GatewayClient
-    /// One agent's numbers (opened from the by-agent list); nil = every agent.
-    var profileId: String?
+    /// One agent's numbers (opened from the by-agent rows); nil = every agent.
+    let profileId: String?
 
-    @State private var days = 7
-    @State private var report: AnalyticsReport?
-    @State private var loading = false
-    @State private var failure: String?
+    @StateObject private var loader: AnalyticsLoader
     @State private var pickedDay: String?
+    /// Breakdowns opened with Show All.
+    @State private var expanded: Set<String> = []
+    @State private var toast: LKToast?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
 
-    var body: some View {
-        List {
-            Section {
-                Picker("Period", selection: $days) {
-                    Text("Today").tag(1)
-                    Text("7 Days").tag(7)
-                    Text("30 Days").tag(30)
-                }
-                .pickerStyle(.segmented)
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets())
-            }
-            if let report {
-                headline(report)
-                if report.days > 1 { chart(report) }
-                if profileId == nil, !report.by_agent.isEmpty {
-                    breakdown("By Agent", rows: report.by_agent.map { ($0.profile_id, gateway.agentName($0.profile_id), $0.cost_usd, $0.tokens) },
-                              link: true)
-                }
-                if !report.by_source.isEmpty {
-                    breakdown("By Where", rows: report.by_source.map { ($0.source, LKAnalyticsText.source($0.source), $0.cost_usd, $0.tokens) })
-                }
-                if !report.by_model.isEmpty {
-                    breakdown("By Model", rows: report.by_model.map { ($0.model, $0.model.components(separatedBy: "/").last ?? $0.model, $0.cost_usd, $0.tokens) })
-                }
-                accounts(report)
-            } else if let failure {
-                Section { Text(failure).foregroundStyle(LK.Palette.danger) }
-            } else {
-                Section { HStack { ProgressView(); Text("Asking Hermes…").foregroundStyle(.secondary) } }
-            }
-        }
-        .navigationTitle(profileId.map(gateway.agentName) ?? "Analytics")
-        .navigationBarTitleDisplayMode(.large)
-        .refreshable { await load() }
-        // Again once connected, when the screen opened while the instance was still connecting.
-        .task(id: "\(days)|\(isConnected)") { if isConnected || report == nil { await load() } }
-        .onChange(of: days) { _, _ in pickedDay = nil }
-        .overlay(alignment: .top) {
-            if loading && report != nil { ProgressView().padding(.top, LK.Spacing.sm) }
-        }
+    init(gateway: GatewayClient, profileId: String? = nil, days: Int = 7) {
+        self.gateway = gateway
+        self.profileId = profileId
+        _loader = StateObject(wrappedValue: AnalyticsLoader(days: days) { try await gateway.analytics(days: $0, profileId: profileId) })
     }
 
-    private var isConnected: Bool {
+    private var connected: Bool {
         if case .connected = gateway.state { return true }
         return false
     }
+    private var days: Int { loader.days }
+    private var updating: Bool { loader.updating }
 
-    private func load() async {
-        loading = true
-        defer { loading = false }
-        do {
-            report = try await gateway.analytics(days: days, profileId: profileId)
-            failure = nil
-        } catch {
-            failure = error.localizedDescription
-        }
-    }
-
-    // MARK: - Headline
-
-    private func headline(_ report: AnalyticsReport) -> some View {
-        Section {
-            VStack(alignment: .leading, spacing: LK.Spacing.xs) {
-                Text(LKAnalyticsText.money(report.totals.cost_usd))
-                    .font(.system(size: 40, weight: .bold, design: .rounded).monospacedDigit())
-                    .accessibilityLabel("Estimated spend \(LKAnalyticsText.money(report.totals.cost_usd))")
-                Text("\(LKUsageText.short(report.totals.tokens)) tokens · \(report.totals.sessions) \(report.totals.sessions == 1 ? "conversation" : "conversations")")
-                    .font(LK.Typography.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.vertical, LK.Spacing.xs)
-        } header: {
-            Text(LKAnalyticsText.period(report.days))
-        } footer: {
-            Text("Hermes' estimate, from token counts and price lists. Your providers' own figures are under Accounts.")
-        }
-    }
-
-    // MARK: - Daily chart (one series: spend per day; tap a day to read it)
-
-    private func chart(_ report: AnalyticsReport) -> some View {
-        let picked = report.daily.first { $0.day == pickedDay }
-        return Section {
-            Chart(report.daily) { day in
-                BarMark(x: .value("Day", day.date ?? .now, unit: .day),
-                        y: .value("Spend", day.cost_usd), width: .ratio(0.6))
-                    .foregroundStyle(LK.Palette.accent.opacity(pickedDay == nil || pickedDay == day.day ? 1 : 0.35))
-                    .clipShape(UnevenRoundedRectangle(topLeadingRadius: 4, topTrailingRadius: 4))
-            }
-            // A tap or a drag picks the day under the finger; it stays picked after release.
-            .chartOverlay { proxy in
-                GeometryReader { geo in
-                    Rectangle().fill(.clear).contentShape(Rectangle())
-                        .gesture(DragGesture(minimumDistance: 0).onChanged { touch in
-                            guard let frame = proxy.plotFrame else { return }
-                            let x = touch.location.x - geo[frame].origin.x
-                            guard let date: Date = proxy.value(atX: x),
-                                  let day = report.daily.first(where: { Calendar.current.isDate($0.date ?? .distantPast, inSameDayAs: date) })
-                            else { return }
-                            pickedDay = day.day
-                        })
-                }
-            }
-            .chartYScale(domain: 0...max((report.daily.map(\.cost_usd).max() ?? 0) * 1.15, 0.01))
-            .chartYAxis {
-                AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { value in
-                    AxisGridLine().foregroundStyle(.quaternary)
-                    AxisValueLabel { if let v = value.as(Double.self) { Text(LKAnalyticsText.money(v, short: true)) } }
-                }
-            }
-            .chartXAxis {
-                AxisMarks(values: .stride(by: .day, count: report.days > 7 ? 7 : 1)) { _ in
-                    AxisValueLabel(format: report.days > 7 ? .dateTime.month(.abbreviated).day() : .dateTime.weekday(.abbreviated))
-                }
-            }
-            .frame(height: 170)
-            .accessibilityLabel("Spend per day")
-            .accessibilityValue(report.daily.map { "\($0.day): \(LKAnalyticsText.money($0.cost_usd))" }.joined(separator: ", "))
-        } header: {
-            Text("Spend per Day")
-        } footer: {
-            if let picked {
-                Text("\(picked.date.map { $0.formatted(.dateTime.weekday(.wide).month().day()) } ?? picked.day): \(LKAnalyticsText.money(picked.cost_usd)) · \(LKUsageText.short(picked.tokens)) tokens")
-                    .monospacedDigit()
+    var body: some View {
+        LKPage {
+            if let profileId { agentHeader(profileId) }
+            periods
+            if let report = loader.report {
+                numbers(report)
+                accounts(report)
+            } else if !connected {
+                LKEmpty.notConnected("Analytics is", gateway.savedHost?.instanceName)
+            } else if let failure = loader.failure {
+                LKEmpty.failed("Couldn't Load Analytics", failure) { Task { await loader.retry() } }
             } else {
-                Text("Touch the chart to read a day.")
+                LKLoading()
+            }
+        }
+        .navigationTitle("Analytics")
+        .navigationSubtitle(gateway.savedHost?.instanceName ?? "")
+        .navigationBarTitleDisplayMode(.inline)
+        .refreshable { await loader.load() }
+        // Again once connected, when the screen opened while the instance was still connecting.
+        .task(id: "\(days)|\(connected)") { await loader.appear(connected: connected) }
+        .onChange(of: loader.problem) { _, problem in
+            guard let problem else { return }
+            toast = LKToast(text: problem)
+            loader.problem = nil
+        }
+        .onChange(of: days) { _, _ in pickedDay = nil }
+        .sensoryFeedback(.selection, trigger: days)
+        .animation(LK.Motion.respecting(reduceMotion, LK.Motion.appear), value: loader.report)
+        .animation(LK.Motion.respecting(reduceMotion, LK.Motion.snap), value: updating)
+        .animation(LK.Motion.respecting(reduceMotion, LK.Motion.appear), value: expanded)
+        .lkToast($toast)
+    }
+
+    // MARK: - Whose, and for how long
+
+    private func agentHeader(_ id: String) -> some View {
+        HStack(spacing: LK.Spacing.md) {
+            LKAgentAvatar(id: id, palette: gateway.avatarPalettes[id], size: 56)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(gateway.agentName(id)).font(LK.Typography.title)
+                Text("Only this agent's usage").font(LK.Typography.subheadline).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private var periods: some View {
+        LKFlow(spacing: LK.Spacing.sm, lineSpacing: 6) {
+            ForEach(LKAnalytics.periods, id: \.self) { period in
+                LKChip(title: LKAnalyticsText.chip(period), selected: days == period) {
+                    if connected || loader.report == nil {
+                        loader.days = period
+                    } else {
+                        toast = LKToast(text: "Not connected. These are the last numbers Lekora got.")
+                    }
+                }
             }
         }
     }
 
-    // MARK: - Breakdowns: a ranked list, each with its value and a thin bar
+    // MARK: - The numbers
 
-    private func breakdown(_ title: String, rows: [(id: String, name: String, cost: Double, tokens: Int)], link: Bool = false) -> some View {
-        let top = max(rows.map(\.cost).max() ?? 0, 0.000_001)
-        return Section(title) {
-            ForEach(rows.prefix(12), id: \.id) { row in
-                let content = LKAnalyticsRow(name: row.name, value: LKAnalyticsText.money(row.cost),
-                                             detail: "\(LKUsageText.short(row.tokens)) tokens", fraction: row.cost / top,
-                                             avatar: link ? row.id : nil, palette: gateway.avatarPalettes[row.id])
-                if link {
-                    NavigationLink { AnalyticsView(gateway: gateway, profileId: row.id) } label: { content }
-                } else {
-                    content
+    @ViewBuilder
+    private func numbers(_ report: AnalyticsReport) -> some View {
+        let measure = LKAnalytics.measure(report)
+        let agents = profileId == nil && report.by_agent.count > 1 ? LKAnalytics.agents(report, name: gateway.agentName) : []
+        let sources = LKAnalytics.sources(report)
+        Group {
+            AnalyticsHero(gateway: gateway, report: report, leaders: agents.isEmpty ? sources : agents, leadersAreAgents: !agents.isEmpty,
+                          updating: updating, pickedDay: $pickedDay)
+            if !LKAnalytics.isEmpty(report) {
+                tiles(report, measure)
+                if !agents.isEmpty {
+                    breakdown("By Agent", agents, measure, tint: LK.Palette.accent) { row in
+                        LKAgentAvatar(id: row.id, palette: gateway.avatarPalettes[row.id], size: 36)
+                    } destination: { row in
+                        AnalyticsView(gateway: gateway, profileId: row.id, days: days)
+                    }
                 }
+                if !sources.isEmpty {
+                    breakdown("By Where", sources, measure, tint: KanbanBoard.ocean) { row in
+                        AnalyticsGlyph(symbol: LKAnalyticsText.symbol(row.id), tint: KanbanBoard.ocean)
+                    }
+                }
+                if !report.by_model.isEmpty {
+                    breakdown("By Model", LKAnalytics.models(report), measure, tint: KanbanBoard.plum) { _ in
+                        AnalyticsGlyph(symbol: "cpu", tint: KanbanBoard.plum)
+                    }
+                }
+                if measure == .tokens {
+                    LKSectionNote("Nothing here cost anything, so the bars compare tokens.")
+                }
+            }
+        }
+        .opacity(updating ? 0.5 : 1)
+    }
+
+    private func tiles(_ report: AnalyticsReport, _ measure: LKAnalytics.Measure) -> some View {
+        let count = report.totals.sessions
+        let each = count == 0 ? "–" : measure == .cost ? LKAnalyticsText.money(report.totals.cost_usd / Double(count))
+            : LKAnalyticsText.tokens(report.totals.tokens / count)
+        return LKStatGrid(columns: typeSize.isAccessibilitySize ? 1 : 3) {  // side by side their names would be cut off
+            LKStatTile("number", tint: KanbanBoard.ocean, value: LKAnalyticsText.tokens(report.totals.tokens), title: "Tokens",
+                       quiet: report.totals.tokens == 0)
+            LKStatTile("bubble.left.and.bubble.right.fill", tint: KanbanBoard.plum, value: count.formatted(),
+                       title: count == 1 ? "Conversation" : "Conversations", quiet: count == 0)
+            LKStatTile("divide", tint: KanbanBoard.sand, value: each, title: measure == .cost ? "Average Each" : "Tokens Each", quiet: count == 0)
+        }
+    }
+
+    // MARK: - Where it goes
+
+    private func breakdown<Icon: View>(_ title: String, _ rows: [LKAnalyticsShare], _ measure: LKAnalytics.Measure, tint: Color,
+                                       @ViewBuilder icon: @escaping (LKAnalyticsShare) -> Icon) -> some View {
+        breakdown(title, rows, measure, tint: tint, icon: icon, destination: { _ -> AnalyticsView? in nil })
+    }
+
+    @ViewBuilder
+    private func breakdown<Icon: View>(_ title: String, _ rows: [LKAnalyticsShare], _ measure: LKAnalytics.Measure, tint: Color,
+                                       @ViewBuilder icon: @escaping (LKAnalyticsShare) -> Icon,
+                                       destination: @escaping (LKAnalyticsShare) -> AnalyticsView?) -> some View {
+        let open = expanded.contains(title)
+        let shown = LKAnalytics.shown(rows.count, all: open)
+        LKSectionTitle(title)
+        LKRowsCard {
+            ForEach(rows.prefix(shown)) { row in
+                if let page = destination(row) {
+                    NavigationLink { page } label: {
+                        AnalyticsShareRow(row: row, measure: measure, tint: tint, opens: true) { icon(row) }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Shows only this agent's numbers")
+                } else {
+                    AnalyticsShareRow(row: row, measure: measure, tint: tint) { icon(row) }
+                }
+            }
+            if LKAnalytics.shown(rows.count, all: false) < rows.count {
+                Button {
+                    if open { expanded.remove(title) } else { expanded.insert(title) }
+                } label: {
+                    Text(open ? "Show Fewer" : "Show All \(rows.count)")
+                        .font(LK.Typography.subheadline.weight(.semibold))
+                        .foregroundStyle(LK.Palette.accent)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -167,126 +246,19 @@ struct AnalyticsView: View {
 
     @ViewBuilder
     private func accounts(_ report: AnalyticsReport) -> some View {
-        Section {
-            if report.accounts.isEmpty {
-                Text("No provider reported account figures to Hermes.").foregroundStyle(.secondary)
-            }
-            ForEach(report.accounts) { account in
-                VStack(alignment: .leading, spacing: LK.Spacing.xs) {
-                    HStack {
-                        Text(LKAnalyticsText.provider(account.provider)).font(LK.Typography.headline)
-                        if let plan = account.plan { Text(plan).font(LK.Typography.caption).foregroundStyle(.secondary) }
-                    }
-                    if let reason = account.unavailable_reason {
-                        Text(reason).font(LK.Typography.footnote).foregroundStyle(.secondary)
-                    }
-                    ForEach(account.windows ?? [], id: \.self) { window in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(window.label).font(LK.Typography.subheadline)
-                            if let used = window.used_percent {
-                                HStack(spacing: LK.Spacing.sm) {
-                                    ProgressView(value: min(max(used, 0), 100), total: 100)
-                                        .tint(used >= 90 ? LK.Palette.warning : LK.Palette.accent)
-                                    Text("\(Int(used.rounded()))% used")
-                                        .font(LK.Typography.caption.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                }
-                                .accessibilityElement(children: .combine)
-                            }
-                            if let detail = window.detail {
-                                Text(detail).font(LK.Typography.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    ForEach(account.details ?? [], id: \.self) { line in
-                        Text(line).font(LK.Typography.footnote).monospacedDigit()
-                    }
-                    if let agents = account.agents, !agents.isEmpty, gateway.profiles.count > 1 {
-                        Text("Used by " + agents.map(gateway.agentName).joined(separator: ", "))
-                            .font(LK.Typography.caption).foregroundStyle(.secondary)
-                    }
-                }
-                .padding(.vertical, LK.Spacing.xs)
-            }
-        } header: {
-            Text("Accounts")
-        } footer: {
-            Text("As your providers report them to Hermes, right now (not just this period).")
+        let (reporting, silent) = LKAnalytics.accounts(report.accounts)
+        LKSectionTitle("Accounts")
+        if !report.accounts.isEmpty {
+            LKSectionNote("What your providers themselves report, as of now, whatever period you choose.")
         }
-    }
-}
-
-/// One line of a breakdown: name, value, a detail line and a thin bar for its share.
-struct LKAnalyticsRow: View {
-    let name: String
-    let value: String
-    let detail: String
-    let fraction: Double
-    var avatar: String?
-    var palette: Int?
-
-    var body: some View {
-        HStack(spacing: LK.Spacing.md) {
-            if let avatar { LKAgentAvatar(id: avatar, palette: palette, size: 28) }
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(name).lineLimit(1)
-                    Spacer()
-                    Text(value).monospacedDigit().foregroundStyle(.primary)
-                        .contentTransition(.numericText())
-                        .animation(LK.Motion.snap, value: value)
-                }
-                GeometryReader { geo in
-                    Capsule().fill(LK.Palette.accent)
-                        .frame(width: max(2, geo.size.width * min(max(fraction, 0), 1)), height: 4)
-                }
-                .frame(height: 4)
-                .accessibilityHidden(true)
-                Text(detail).font(LK.Typography.caption).foregroundStyle(.secondary)
-            }
+        ForEach(reporting) { account in
+            AnalyticsAccountCard(gateway: gateway, account: account, showsAgents: profileId == nil && gateway.profiles.count > 1)
         }
-        .accessibilityElement(children: .combine)
-    }
-}
-
-/// Analytics in words.
-enum LKAnalyticsText {
-    static func money(_ usd: Double, short: Bool = false) -> String {
-        if usd == 0 { return "$0" }
-        if usd < 0.01 { return "<$0.01" }
-        if short && usd >= 100 { return String(format: "$%.0f", usd) }
-        return String(format: "$%.2f", usd)
-    }
-
-    static func period(_ days: Int) -> String {
-        days == 1 ? "Today" : "Last \(days) Days"
-    }
-
-    /// Hermes' platform names as the user reads them.
-    static func source(_ source: String) -> String {
-        switch source {
-        case "lekora": return "Lekora chats"
-        case "background": return "Background tasks"
-        case "cron": return "Scheduled jobs"
-        case "subagent": return "Helpers (sub-agents)"
-        case "kanban": return "Board workers"
-        case "cli": return "Terminal"
-        case "local", "tui": return "Hermes app"
-        case "oneshot": return "One-off runs"
-        case "api_server": return "API"
-        default: return source.prefix(1).uppercased() + source.dropFirst()
-        }
-    }
-
-    static func provider(_ slug: String) -> String {
-        switch slug {
-        case "openrouter": return "OpenRouter"
-        case "nous": return "Nous Portal"
-        case "anthropic": return "Claude"
-        case "openai-codex": return "OpenAI Codex"
-        case "openai": return "OpenAI"
-        case "gemini", "google": return "Google"
-        default: return slug.prefix(1).uppercased() + slug.dropFirst()
+        if !silent.isEmpty {
+            LKSectionNote(LKAnalyticsText.silent(silent))
+            ForEach(silent.compactMap(LKAnalyticsText.reason), id: \.self) { LKSectionNote($0) }
+        } else if reporting.isEmpty {
+            LKSectionNote("No provider has reported account figures to Hermes.")
         }
     }
 }
