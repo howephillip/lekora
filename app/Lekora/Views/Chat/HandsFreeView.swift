@@ -50,66 +50,27 @@ struct HandsFreeView: View {
         ZStack {
             LinearGradient(colors: [tint.opacity(0.35), Color.black], startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
-            VStack(spacing: LK.Spacing.xl) {
-                Text(agentName)
-                    .font(.title2.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.top, LK.Spacing.xl)
-
-                engineMenu
-
-                if engine == "agent", gateway.hermesVoice[profileId]?.available == true {
-                    Picker("Voice", selection: Binding(get: { voice.style }, set: { style in
-                        var updated = voice
-                        updated.style = style
-                        Task { try? await gateway.setVoiceSettings(updated, for: profileId) }
-                    })) {
-                        Text("Voice").tag("tts")
-                        Text("Personality").tag("personality")
+            // What it's doing, Mute and End stay on screen; the rest scrolls above them when it doesn't fit.
+            VStack(spacing: 0) {
+                GeometryReader { space in
+                    ScrollView {
+                        call(small: space.size.height < 500)
+                            .frame(maxWidth: .infinity, minHeight: space.size.height)
                     }
-                    .pickerStyle(.segmented)
-                    .frame(maxWidth: 260)
-                    .accessibilityLabel("Voice style")
+                    .scrollBounceBehavior(.basedOnSize)
+                    .scrollIndicators(.hidden)
                 }
-
-                if engine == "agent" {
-                Button {
-                    choosingModel = true
-                } label: {
-                    Label(callModel?.model.map { "Call model: \(LKCallModelSheet.short($0))" } ?? "Call model: main model",
-                          systemImage: "bolt.fill")
-                        .font(LK.Typography.caption)
-                        .foregroundStyle(.white.opacity(0.75))
-                }
-                .accessibilityHint("The faster model this agent answers calls with")
-                }
-
-                Spacer()
-
-                ZStack {
-                    ForEach(0..<3, id: \.self) { ring in
-                        Circle()
-                            .stroke(tint.opacity(0.35 - Double(ring) * 0.1), lineWidth: 2)
-                            .frame(width: 180 + CGFloat(ring) * 36, height: 180 + CGFloat(ring) * 36)
-                            .scaleEffect(ringScale(ring))
-                            .animation(.easeOut(duration: 0.12), value: level)
-                    }
-                    LKAgentAvatar(id: profileId, palette: gateway.avatarPalettes[profileId], size: 150,
-                                  working: phase == .thinking || phase == .speaking)
-                }
-                .frame(height: 300)
-                .accessibilityHidden(true)
-
                 Text(status)
                     .font(.headline)
                     .foregroundStyle(.white.opacity(0.9))
                     .contentTransition(.opacity)
                     .animation(.easeInOut(duration: 0.2), value: status)
                     .multilineTextAlignment(.center)
+                    .lineLimit(4)
+                    .minimumScaleFactor(0.6)
                     .padding(.horizontal, LK.Spacing.xl)
-
-                Spacer()
-
+                    .padding(.vertical, LK.Spacing.md)
+                    .layoutPriority(1)
                 HStack(spacing: 56) {
                     callButton(isMuted ? "mic.slash.fill" : "mic.fill",
                                label: isMuted ? "Unmute" : "Mute",
@@ -121,6 +82,8 @@ struct HandsFreeView: View {
                         dismiss()
                     }
                 }
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                .padding(.top, LK.Spacing.md)
                 .padding(.bottom, LK.Spacing.xl)
             }
         }
@@ -136,6 +99,64 @@ struct HandsFreeView: View {
             await begin(usable ? chosen : "agent")
         }
         .onDisappear { stopCurrent() }
+    }
+
+    /// Who it is, how it answers, and the agent (smaller where there's less room).
+    private func call(small: Bool) -> some View {
+        VStack(spacing: small ? LK.Spacing.md : LK.Spacing.xl) {
+            Text(agentName)
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                .padding(.top, small ? LK.Spacing.sm : LK.Spacing.xl)
+
+            engineMenu
+
+            if engine == "agent", gateway.hermesVoice[profileId]?.available == true {
+                Picker("Voice", selection: Binding(get: { voice.style }, set: { style in
+                    var updated = voice
+                    updated.style = style
+                    Task { try? await gateway.setVoiceSettings(updated, for: profileId) }
+                })) {
+                    Text("Voice").tag("tts")
+                    Text("Personality").tag("personality")
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 260)
+                .accessibilityLabel("Voice style")
+            }
+
+            if engine == "agent" {
+                Button {
+                    choosingModel = true
+                } label: {
+                    Label(callModel?.model.map { "Call model: \(LKCallModelSheet.short($0))" } ?? "Call model: main model",
+                          systemImage: "bolt.fill")
+                        .font(LK.Typography.caption)
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+                .accessibilityHint("The faster model this agent answers calls with")
+            }
+
+            Spacer(minLength: 0)
+
+            ZStack {
+                ForEach(0..<3, id: \.self) { ring in
+                    Circle()
+                        .stroke(tint.opacity(0.35 - Double(ring) * 0.1), lineWidth: 2)
+                        .frame(width: 180 + CGFloat(ring) * 36, height: 180 + CGFloat(ring) * 36)
+                        .scaleEffect(ringScale(ring))
+                        .animation(.easeOut(duration: 0.12), value: level)
+                }
+                LKAgentAvatar(id: profileId, palette: gateway.avatarPalettes[profileId], size: 150,
+                              working: phase == .thinking || phase == .speaking)
+            }
+            .scaleEffect(small ? 0.7 : 1)
+            .frame(height: small ? 210 : 300)
+            .accessibilityHidden(true)
+
+            Spacer(minLength: 0)
+        }
     }
 
     /// Engine: your agent's own voice, GPT-Live or Fish Live 3; kept for this agent until changed, and

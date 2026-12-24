@@ -652,7 +652,7 @@ public struct LKChatLine: View {
             if typeSize.isAccessibilitySize {
                 // Big text: the title gets the whole width, the details go underneath.
                 title.lineLimit(3)
-                HStack(spacing: LK.Spacing.sm) { details }
+                LKFlow(spacing: LK.Spacing.sm, lineSpacing: LK.Spacing.xxs) { details }
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: LK.Spacing.sm) {
                     title.lineLimit(1).layoutPriority(1)

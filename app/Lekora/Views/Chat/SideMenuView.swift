@@ -170,7 +170,7 @@ struct SideMenuView: View {
                 Image(systemName: symbol)
                     .accessibilityHidden(true)
                     .font(.body.weight(.medium))
-                    .frame(width: 28)
+                    .frame(minWidth: 28)
                     .foregroundStyle(LK.Palette.accent)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(title).foregroundStyle(.primary)

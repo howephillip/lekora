@@ -606,6 +606,7 @@ public struct WalkingSkeletonPingView: View {
                                     .font(LK.Typography.caption)
                                     .foregroundStyle(.secondary)
                                     .fixedSize()
+                                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)  // fits the strip it slides into
                                     .offset(x: Self.timeRevealWidth - timeReveal)
                                     .opacity(timeReveal / Self.timeRevealWidth)
                                     .accessibilityHidden(true)
@@ -1422,6 +1423,7 @@ struct TimeReveal: ViewModifier {
                     .font(LK.Typography.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize()
+                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)  // fits the strip it slides into
                     .offset(x: width - reveal)
                     .opacity(reveal / width)
                     .accessibilityHidden(true)

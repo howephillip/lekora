@@ -308,8 +308,10 @@ public struct LKVoiceDraftBar: View {
                         Image(systemName: "plus").font(.system(size: 12, weight: .bold))
                         Text(LKVoiceText.duration(duration)).font(LK.Typography.subheadline.monospacedDigit())
                     }
+                    .lineLimit(1)
+                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)  // leaves room for the wave
                     .padding(.horizontal, LK.Spacing.sm + 2)
-                    .frame(height: 30)
+                    .frame(minHeight: 30)
                     .background(.quaternary, in: Capsule())
                 }
                 .buttonStyle(.plain)

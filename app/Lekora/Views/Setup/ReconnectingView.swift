@@ -33,10 +33,9 @@ public struct ReconnectingView: View {
         }
     }
 
-    public var body: some View {
+    /// What's wrong and what to do.
+    private var message: some View {
         VStack(spacing: LK.Spacing.xl) {
-            Spacer()
-
             VStack(spacing: LK.Spacing.md) {
                 Image(systemName: isWorking ? "antenna.radiowaves.left.and.right" : "wifi.exclamationmark")
                     .font(.system(size: LK.Size.heroIcon))
@@ -45,6 +44,7 @@ public struct ReconnectingView: View {
 
                 Text(host.instanceName)
                     .font(LK.Typography.title)
+                    .multilineTextAlignment(.center)
 
                 LKStatusBadge(isWorking ? .connecting : .offline,
                               label: isWorking ? "Reconnecting" : "Not connected")
@@ -58,15 +58,26 @@ public struct ReconnectingView: View {
                     Task { await gateway.resumeSavedSession() }
                 }
             }
+        }
+        .padding(LK.Spacing.lg)
+    }
 
-            Spacer()
-
+    public var body: some View {
+        VStack(spacing: 0) {
+            GeometryReader { space in
+                ScrollView {
+                    // In the middle; scrolls when it's taller.
+                    message.frame(maxWidth: .infinity, minHeight: space.size.height)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            }
             LKSecondaryButton("Forget This Instance", systemImage: "xmark.circle", role: .destructive) {
                 confirmingForget = true
             }
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)  // leaves the page room
+            .padding(.horizontal, LK.Spacing.lg)
+            .padding(.vertical, LK.Spacing.md)
         }
-        .padding(.horizontal, LK.Spacing.lg)
-        .padding(.bottom, LK.Spacing.lg)
         .lkScreenBackground()
         .confirmationDialog(
             "Forget \(host.instanceName)?",

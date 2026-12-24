@@ -652,6 +652,7 @@ struct LKModelDetail: View {
                         Text("\(position + 1)")
                             .font(LK.Typography.captionStrong)
                             .foregroundStyle(LK.Palette.onAccent)
+                            .dynamicTypeSize(...DynamicTypeSize.xxLarge)  // stays inside its circle
                             .frame(width: 22, height: 22)
                             .background(LK.Palette.accent, in: Circle())
                     } else {

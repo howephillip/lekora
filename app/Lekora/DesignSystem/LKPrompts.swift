@@ -139,47 +139,54 @@ private struct LKApprovalCard: View {
     }
 
     private var buttons: some View {
-        HStack(spacing: LK.Spacing.sm) {
-            Button(role: .destructive) {
-                reason = ""
-                askingReason = true
-            } label: {
-                label("Deny", choice: "deny")
-            }
-            .buttonStyle(.bordered)
-
-            Button {
-                send("once")
-            } label: {
-                label("Allow", choice: "once")
-            }
-            .buttonStyle(.lkProminent)
-            .tint(LK.Palette.accent)
-
-            if card.choices.contains("session") || card.choices.contains("always") {
-                Menu {
-                    if card.choices.contains("session") {
-                        Button("Allow for This Chat", systemImage: "bubble.left.and.bubble.right") { send("session") }
-                    }
-                    if card.choices.contains("always") {
-                        Button("Always Allow…", systemImage: "checkmark.shield") { confirmingAlways = true }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .frame(height: 20)
-                        .accessibilityLabel("More choices")
-                }
-                .buttonStyle(.bordered)
-            }
+        // Side by side, or one under the other when they don't fit (large text).
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: LK.Spacing.sm) { choices }
+            VStack(alignment: .leading, spacing: LK.Spacing.sm) { choices }
         }
         .disabled(sending != nil)
         .controlSize(.regular)
     }
 
+    @ViewBuilder
+    private var choices: some View {
+        Button(role: .destructive) {
+            reason = ""
+            askingReason = true
+        } label: {
+            label("Deny", choice: "deny")
+        }
+        .buttonStyle(.bordered)
+
+        Button {
+            send("once")
+        } label: {
+            label("Allow", choice: "once")
+        }
+        .buttonStyle(.lkProminent)
+        .tint(LK.Palette.accent)
+
+        if card.choices.contains("session") || card.choices.contains("always") {
+            Menu {
+                if card.choices.contains("session") {
+                    Button("Allow for This Chat", systemImage: "bubble.left.and.bubble.right") { send("session") }
+                }
+                if card.choices.contains("always") {
+                    Button("Always Allow…", systemImage: "checkmark.shield") { confirmingAlways = true }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .frame(height: 20)
+                    .accessibilityLabel("More choices")
+            }
+            .buttonStyle(.bordered)
+        }
+    }
+
     private func label(_ title: String, choice: String) -> some View {
         HStack(spacing: LK.Spacing.xs) {
             if sending == choice { ProgressView().controlSize(.small) }
-            Text(title).frame(minWidth: 56)
+            Text(title).lineLimit(1).frame(minWidth: 56)
         }
     }
 
@@ -323,6 +330,23 @@ private struct LKConfirmCard: View {
     @State private var failure: String?
     @State private var confirmingAlways = false
 
+    @ViewBuilder
+    private var choices: some View {
+        Button { send("cancel") } label: { label("Cancel", choice: "cancel") }
+            .buttonStyle(.bordered)
+        Button { send("once") } label: { label("Approve", choice: "once") }
+            .buttonStyle(.lkProminent)
+            .tint(LK.Palette.accent)
+        Menu {
+            Button("Always Approve…", systemImage: "checkmark.shield") { confirmingAlways = true }
+        } label: {
+            Image(systemName: "ellipsis")
+                .frame(height: 20)
+                .accessibilityLabel("More choices")
+        }
+        .buttonStyle(.bordered)
+    }
+
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let open = card.isOpen(now: context.date)
@@ -335,20 +359,9 @@ private struct LKConfirmCard: View {
                         .font(LK.Typography.body)
                 }
                 if open {
-                    HStack(spacing: LK.Spacing.sm) {
-                        Button { send("cancel") } label: { label("Cancel", choice: "cancel") }
-                            .buttonStyle(.bordered)
-                        Button { send("once") } label: { label("Approve", choice: "once") }
-                            .buttonStyle(.lkProminent)
-                            .tint(LK.Palette.accent)
-                        Menu {
-                            Button("Always Approve…", systemImage: "checkmark.shield") { confirmingAlways = true }
-                        } label: {
-                            Image(systemName: "ellipsis")
-                                .frame(height: 20)
-                                .accessibilityLabel("More choices")
-                        }
-                        .buttonStyle(.bordered)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: LK.Spacing.sm) { choices }
+                        VStack(alignment: .leading, spacing: LK.Spacing.sm) { choices }
                     }
                     .disabled(sending != nil)
                 } else {
@@ -372,7 +385,7 @@ private struct LKConfirmCard: View {
     private func label(_ title: String, choice: String) -> some View {
         HStack(spacing: LK.Spacing.xs) {
             if sending == choice { ProgressView().controlSize(.small) }
-            Text(title).frame(minWidth: 56)
+            Text(title).lineLimit(1).frame(minWidth: 56)
         }
     }
 

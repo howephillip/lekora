@@ -8,6 +8,7 @@ struct ChatSettingsView: View {
     let profileId: String
     let agentName: String
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var failure: String?
     @State private var confirmingYolo = false
     @State private var confirmingApprovalsOff = false
@@ -136,10 +137,14 @@ struct ChatSettingsView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Rename chat")
                 }
-                Spacer()
-                if settings?.runsWithoutAsking == true { LKAutoApproveBadge() }
+                Spacer(minLength: 0)
+                if settings?.runsWithoutAsking == true, !typeSize.isAccessibilitySize { LKAutoApproveBadge() }
             }
-            HStack(alignment: .top, spacing: LK.Spacing.sm) {
+            // Large text: under the name, which needs the width.
+            if settings?.runsWithoutAsking == true, typeSize.isAccessibilitySize { LKAutoApproveBadge() }
+            let tiles = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: LK.Spacing.sm))
+                : AnyLayout(HStackLayout(alignment: .top, spacing: LK.Spacing.sm))
+            tiles {
                 tile("Model", shortModel ?? "—",
                      settings?.model.map { $0.this_chat == true ? "this session" : "default" } ?? "")
                 tile("Context", contextUsed ?? "—", contextOf ?? "")

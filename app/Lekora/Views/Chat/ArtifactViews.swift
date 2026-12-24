@@ -749,7 +749,9 @@ struct ArtifactViewer: View {
             Text("Tap a line to comment on it")
                 .font(LK.Typography.caption)
                 .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
+                .background(.bar)  // the code runs under it
         }
     }
 
@@ -1188,7 +1190,7 @@ struct ArtifactsListView: View {
                     Button { opened = artifact } label: {
                         HStack(spacing: LK.Spacing.md) {
                             Image(systemName: ArtifactRendering.symbol(artifact.kind))
-                                .frame(width: 28)
+                                .frame(minWidth: 28)
                                 .foregroundStyle(LK.Palette.accent)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(artifact.title).foregroundStyle(.primary)

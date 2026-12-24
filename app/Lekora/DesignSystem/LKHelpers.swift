@@ -174,7 +174,7 @@ struct LKDelegationStatusIcon: View {
     private func icon(_ name: String, _ color: some ShapeStyle, _ label: String) -> some View {
         Image(systemName: name)
             .foregroundStyle(color)
-            .frame(width: 16, height: 16)
+            .frame(minWidth: 16, minHeight: 16)
             .accessibilityLabel(label)
     }
 }
