@@ -22,7 +22,7 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 ## Built, waiting for your phone check: fixes from a full check in the simulator (2026-12-24)
 - **Checked against a stand-in Hermes, all working:** Home, agent pages, search, compose, rename, delete, sorting, reading other apps' chats, Continue Here, desktop turns arriving, the left-edge swipe, the model button, the call icon, Status Updates.
 - **Fixed:** Home froze with many saved instances (about 17; the work doubled with each one); the keyboard came back up after returning from a search; search results showed the same words twice; saving an empty chat name did nothing and didn't say why; some Desktop chats had a blank icon; "on Another app" now reads "in another app"; VoiceOver's unread count left out other instances; setup's wording pointed at the old Agents screen.
-- **Plugin part (search results matching only by title):** needs the plugin updated on your instance; everything else is in the app.
+- **Your instance** runs the plugin half too (updated and restarted 2026-12-24 14:02 CST, Lekora's store backed up first).
 - **Home shows up to four chats per agent;** the rest are on the agent's page and in All Chats.
 
 ## Built, waiting for your phone check: Home redesign, brand colours, rename, polish (your asks, 2026-12-24; specs: `docs/home-feed.md`, `docs/continuity.md`)
