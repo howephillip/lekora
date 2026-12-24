@@ -27,6 +27,7 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 - **Also fixed:** the top row of pages opened from the menu didn't react to taps when Home was at its top; swiping a Cron Job all the way deleted it without asking (it asks now).
 - **Left out:** Hermes' settings for automatic work (they'd write to Hermes' config: needs your OK, rule 8), board export/import, workspace folders.
 - **Checked:** plugin 607 pass, app 326 pass, real Hermes on your instance 53 pass; on screen in the simulator against a stand-in Hermes (light, dark, very large text): list, search, columns and dragging, answering, choosing several, a new task, the task page. Not tried on screen: adding a file, the AI helpers, making a board (covered by tests only; the AI helpers were never run against a real model).
+- **Installed** on your iPhone (2026-12-24). **To do on the instance:** update the plugin and restart Hermes; until then the new Board shows, but search covers only what is on the phone and the new actions ask for the update.
 - **Next:** the same look on every other screen, one at a time: `docs/look-rollout.md`.
 
 ## Built, waiting for your phone check: a quicker New Chat (your request, 2026-12-24)
