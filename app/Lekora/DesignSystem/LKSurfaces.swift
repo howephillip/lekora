@@ -79,6 +79,7 @@ public struct LKPillLabel: View {
     private let systemImage: String?
     private let filled: Bool
     private let tint: Color
+    @Environment(\.isEnabled) private var isEnabled
 
     public init(_ title: String, systemImage: String? = nil, filled: Bool = false, tint: Color = LK.Palette.accent) {
         self.title = title
@@ -97,6 +98,7 @@ public struct LKPillLabel: View {
         .padding(.horizontal, 14)
         .frame(minHeight: 36)
         .background(filled ? tint : tint.opacity(0.13), in: Capsule())
+        .opacity(isEnabled ? 1 : 0.4)
         .frame(minHeight: 44)
         .contentShape(Rectangle())
     }

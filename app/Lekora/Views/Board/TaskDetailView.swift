@@ -43,6 +43,9 @@ struct TaskDetailView: View {
     @State private var choosingFiles = false
     /// Files on their way up, by name.
     @State private var uploading: [LKPendingAttachment] = []
+    @State private var sendingFiles = false
+    /// Photos still being fetched (from iCloud, or long videos).
+    @State private var fetching = 0
     @State private var opening: Int?
     @State private var preview: URL?
     @State private var removing: KanbanFile?
@@ -53,6 +56,7 @@ struct TaskDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .body) private var iconWidth: CGFloat = 24
 
     private var known: KanbanBoardResult? { ownBoard ?? board }
 
@@ -71,7 +75,7 @@ struct TaskDetailView: View {
             .sensoryFeedback(.success, trigger: changes)
             .quickLookPreview($preview)
             .modifier(TaskFilePicking(photos: $photos, choosingPhotos: $choosingPhotos, choosingFiles: $choosingFiles,
-                                      add: attach, failed: { problem = $0 }))
+                                      fetching: $fetching, add: attach, failed: { problem = $0 }))
             .task { await load() }
             .task(id: gateway.kanbanChanges) {
                 guard detail != nil, let change = gateway.lastKanbanChange, change.board == boardSlug,
@@ -379,11 +383,12 @@ struct TaskDetailView: View {
                 Spacer()
                 Button { editing = true } label: {
                     Image(systemName: "pencil").font(.body.weight(.semibold)).foregroundStyle(LK.Palette.accent)
-                        .frame(width: 44, height: 30).contentShape(Rectangle())
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(known == nil)
                 .accessibilityLabel("Edit Title and Description")
+                .padding(.vertical, -7)
             }
             if let body = task.body, !body.isEmpty {
                 TaskLongText(text: body)
@@ -431,6 +436,7 @@ struct TaskDetailView: View {
             ForEach(uploading) { file in
                 fileRow(file.name, file.mime, detail: "Sending…", busy: true)
             }
+            if fetching > 0 { TaskFetchingRow(count: fetching) }
             if detail.task.status != KanbanBoard.archived {
                 TaskFlow(spacing: 8, lineSpacing: 2) {
                     LKPillButton("Add Photos", systemImage: "photo") { choosingPhotos = true }
@@ -473,16 +479,22 @@ struct TaskDetailView: View {
         }
     }
 
+    /// One after another: side by side, a file could show as sent and as sending at once.
     private func attach(_ file: LKPendingAttachment) {
         uploading.append(file)
+        guard !sendingFiles else { return }
+        sendingFiles = true
         Task {
-            defer { uploading.removeAll { $0.id == file.id } }
-            do {
-                try await gateway.attachToTask(taskId, on: boardSlug, file)
-                changes += 1
-                await load()
-            } catch {
-                problem = plain(error)
+            defer { sendingFiles = false }
+            while let next = uploading.first {
+                do {
+                    try await gateway.attachToTask(taskId, on: boardSlug, next)
+                    changes += 1
+                    await load()
+                } catch {
+                    problem = plain(error)
+                }
+                uploading.removeAll { $0.id == next.id }
             }
         }
     }
@@ -492,9 +504,9 @@ struct TaskDetailView: View {
     private func stepsCard(_ detail: KanbanTaskResult) -> some View {
         let done = detail.parents.filter { ["done", KanbanBoard.archived].contains($0.status) }.count
         return VStack(alignment: .leading, spacing: LK.Spacing.sm) {
-            HStack {
+            BoardHeadRow {
                 heading("Waits On")
-                Spacer()
+            } button: {
                 if known != nil, detail.task.status != KanbanBoard.archived {
                     LKPillButton(detail.parents.isEmpty ? "Add" : "Change", systemImage: "link") { pickingWaits = true }
                 }
@@ -528,7 +540,7 @@ struct TaskDetailView: View {
             TaskDetailView(gateway: gateway, boardSlug: boardSlug, taskId: other.id, board: known)
         } label: {
             HStack(spacing: LK.Spacing.md) {
-                Image(systemName: KanbanBoard.symbol(other.status)).foregroundStyle(KanbanBoard.tint(other.status)).frame(width: 24)
+                Image(systemName: KanbanBoard.symbol(other.status)).foregroundStyle(KanbanBoard.tint(other.status)).frame(width: iconWidth)
                 Text(other.title).foregroundStyle(.primary).lineLimit(2).multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
@@ -585,11 +597,9 @@ struct TaskDetailView: View {
                 heading("Work So Far")
                 ForEach(allRuns ? runs : Array(runs.prefix(3))) { runRow($0) }
                 if runs.count > 3 {
-                    Button(allRuns ? "Show fewer" : "Show all \(runs.count)") {
+                    TaskMoreButton(allRuns ? "Show fewer" : "Show all \(runs.count)") {
                         withAnimation(LK.Motion.respecting(reduceMotion, LK.Motion.snap)) { allRuns.toggle() }
                     }
-                    .font(LK.Typography.subheadline.weight(.semibold))
-                    .foregroundStyle(LK.Palette.accent)
                 }
                 if detail.has_log == true {
                     LKPillButton("Worker Log", systemImage: "text.alignleft") { showingLog = true }
@@ -699,10 +709,12 @@ struct TaskDetailView: View {
             Group {
                 if sending { ProgressView() } else { Image(systemName: "arrow.up.circle.fill").font(.system(size: 30)) }
             }
-            .frame(width: 32, height: 32)
+            .frame(width: 44, height: 44)
             .foregroundStyle(LK.Palette.accent)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .padding(-6)  // easy to hit, without a taller field
         .disabled(sending || clean(comment).isEmpty)
         .opacity(clean(comment).isEmpty ? 0.4 : 1)
         .accessibilityLabel(answers ? "Send and Continue" : "Send Comment")
@@ -957,6 +969,26 @@ struct TaskDetailView: View {
     }
 }
 
+/// "Show more": small words, easy to hit.
+private struct TaskMoreButton: View {
+    let title: String
+    let action: () -> Void
+
+    init(_ title: String, action: @escaping () -> Void) {
+        self.title = title
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Text(title).font(LK.Typography.subheadline.weight(.semibold)).foregroundStyle(LK.Palette.accent)
+                .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, -10)
+    }
+}
+
 /// Words an agent or a person wrote, as Markdown; long ones are folded.
 private struct TaskLongText: View {
     let text: String
@@ -977,12 +1009,9 @@ private struct TaskLongText: View {
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if long {
-                Button(open ? "Show less" : "Show more") {
+                TaskMoreButton(open ? "Show less" : "Show more") {
                     withAnimation(LK.Motion.respecting(reduceMotion, LK.Motion.snap)) { open.toggle() }
                 }
-                .font(LK.Typography.subheadline.weight(.semibold))
-                .foregroundStyle(LK.Palette.accent)
-                .buttonStyle(.plain)
             }
         }
     }

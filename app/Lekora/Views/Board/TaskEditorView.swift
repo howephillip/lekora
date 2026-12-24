@@ -31,6 +31,8 @@ struct TaskEditorView: View {
     @State private var photos: [PhotosPickerItem] = []
     @State private var choosingPhotos = false
     @State private var choosingFiles = false
+    /// Photos still being fetched (from iCloud, or long videos).
+    @State private var fetching = 0
     @State private var choosingWaits = false
     @State private var choosingModel = false
     @State private var choosingSkills = false
@@ -39,10 +41,11 @@ struct TaskEditorView: View {
     /// Added, though a file didn't make it: trying again only sends the files.
     @State private var made: KanbanCard?
     @FocusState private var titleFocused: Bool
+    @FocusState private var detailsFocused: Bool
 
     private var isNew: Bool { task == nil }
     private var cleanTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var canSave: Bool { !cleanTitle.isEmpty && saving == nil }
+    private var canSave: Bool { !cleanTitle.isEmpty && saving == nil && fetching == 0 }
 
     var body: some View {
         NavigationStack {
@@ -55,6 +58,7 @@ struct TaskEditorView: View {
                         Divider()
                         TextField("Details: what to do, what done looks like", text: $details, axis: .vertical)
                             .lineLimit(3...14)
+                            .focused($detailsFocused)
                     }
                     .lkSoftCard(padding: 16)
                     if isNew {
@@ -90,7 +94,7 @@ struct TaskEditorView: View {
                 if let assignee { TaskSkillsSheet(gateway: gateway, profileId: assignee, chosen: skills) { skills = $0 } }
             }
             .modifier(TaskFilePicking(photos: $photos, choosingPhotos: $choosingPhotos, choosingFiles: $choosingFiles,
-                                      add: { files.append($0) }, failed: { problem = $0 }))
+                                      fetching: $fetching, add: { files.append($0) }, failed: { problem = $0 }))
             .onAppear {
                 if let task {
                     title = task.title
@@ -189,11 +193,13 @@ struct TaskEditorView: View {
             if !files.isEmpty {
                 LKAttachmentStrip(files) { file in files.removeAll { $0.id == file.id } }.padding(.horizontal, -LK.Spacing.lg)
             }
-            HStack(spacing: LK.Spacing.sm) {
-                LKPillButton("Photos", systemImage: "photo") { choosingPhotos = true }
-                LKPillButton("Files", systemImage: "paperclip") { choosingFiles = true }
+            if fetching > 0 { TaskFetchingRow(count: fetching) }
+            TaskFlow(spacing: 8, lineSpacing: 2) {
+                LKPillButton("Photos", systemImage: "photo") { hideKeyboard(); choosingPhotos = true }
+                LKPillButton("Files", systemImage: "paperclip") { hideKeyboard(); choosingFiles = true }
             }
         }
+        .disabled(saving != nil)
     }
 
     private var moreOptions: some View {
@@ -254,6 +260,12 @@ struct TaskEditorView: View {
         .lkSoftCard(padding: 14)
     }
 
+    /// Before choosing files: it came back over the ones you just chose.
+    private func hideKeyboard() {
+        titleFocused = false
+        detailsFocused = false
+    }
+
     private func save() {
         let body = details.trimmingCharacters(in: .whitespacesAndNewlines)
         saving = isNew ? "Adding…" : "Saving…"
@@ -276,10 +288,11 @@ struct TaskEditorView: View {
                         effort: effort, goal: goal, maxMinutes: minutes, skills: skills.sorted())
                     made = card
                 }
+                let total = files.count
                 while let file = files.first {
-                    saving = "Sending \(file.name)…"
+                    saving = total == 1 ? "Sending the file…" : "Sending \(total - files.count + 1) of \(total)…"
                     card = try await gateway.attachToTask(card.id, on: board.board, file)
-                    files.removeFirst()
+                    files.removeAll { $0.id == file.id }
                 }
                 if card.status == "triage" && !triage {
                     card = try await gateway.moveTask(card.id, on: board.board, to: waitsOn.isEmpty ? "ready" : "todo")
@@ -299,6 +312,8 @@ struct TaskFilePicking: ViewModifier {
     @Binding var photos: [PhotosPickerItem]
     @Binding var choosingPhotos: Bool
     @Binding var choosingFiles: Bool
+    /// How many picked photos are still being fetched: a video or one in iCloud takes a while.
+    @Binding var fetching: Int
     let add: (LKPendingAttachment) -> Void
     let failed: (String) -> Void
 
@@ -308,15 +323,31 @@ struct TaskFilePicking: ViewModifier {
             .onChange(of: photos) { _, items in
                 guard !items.isEmpty else { return }
                 photos = []
+                fetching += items.count
                 Task {
                     for (index, item) in items.enumerated() {
                         do { add(try await AttachmentImport.fromPhotos(item, index: index)) } catch { failed(error.localizedDescription) }
+                        fetching -= 1
                     }
                 }
             }
             .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
                 do { for url in try result.get() { add(try AttachmentImport.fromFile(url)) } } catch { failed(error.localizedDescription) }
             }
+    }
+}
+
+/// "Getting 3 photos…", between choosing them and having them.
+struct TaskFetchingRow: View {
+    let count: Int
+
+    var body: some View {
+        HStack(spacing: LK.Spacing.sm) {
+            ProgressView()
+            Text(count == 1 ? "Getting it ready…" : "Getting \(count) ready…").font(LK.Typography.subheadline).foregroundStyle(.secondary)
+        }
+        .frame(minHeight: 36)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -373,10 +404,11 @@ private struct TaskFactLabel: View {
     let tint: Color?
     let glyph: String
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .body) private var iconWidth: CGFloat = 24
 
     var body: some View {
         HStack(spacing: LK.Spacing.md) {
-            Image(systemName: symbol).foregroundStyle(tint ?? LK.Palette.accent).frame(width: 24)
+            Image(systemName: symbol).foregroundStyle(tint ?? LK.Palette.accent).frame(width: iconWidth)
             if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading) { Text(title); valueText }
                 Spacer(minLength: 0)
@@ -394,7 +426,8 @@ private struct TaskFactLabel: View {
     }
 
     private var valueText: some View {
-        Text(value).foregroundStyle(tint.map(AnyShapeStyle.init) ?? AnyShapeStyle(.secondary)).lineLimit(2).multilineTextAlignment(.trailing)
+        Text(value).foregroundStyle(tint.map(AnyShapeStyle.init) ?? AnyShapeStyle(.secondary)).lineLimit(2)
+            .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
     }
 }
 

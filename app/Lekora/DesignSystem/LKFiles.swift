@@ -277,6 +277,8 @@ struct LKAttachmentChip: View {
                     .font(.system(size: 18))
                     .symbolRenderingMode(.palette)
                     .foregroundStyle(.white, .black.opacity(0.6))
+                    .frame(width: 40, height: 40, alignment: .topTrailing)
+                    .contentShape(Rectangle())
             }
             .offset(x: 6, y: -6)
             .accessibilityLabel("Remove \(item.name)")

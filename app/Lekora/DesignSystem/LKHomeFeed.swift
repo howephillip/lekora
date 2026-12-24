@@ -510,8 +510,11 @@ public struct LKSearchField: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.tertiary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .padding(-12)
                 .accessibilityLabel("Clear search")
                 .transition(.scale.combined(with: .opacity))
             }

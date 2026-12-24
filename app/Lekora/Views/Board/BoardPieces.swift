@@ -133,7 +133,7 @@ struct BoardTaskCard: View {
                     .font(.title2)
                     .foregroundStyle(chosen ? AnyShapeStyle(LK.Palette.accent) : AnyShapeStyle(.tertiary))
                     .contentTransition(.symbolEffect(.replace))
-                    .frame(width: inColumn ? 28 : 40)
+                    .frame(minWidth: inColumn ? 28 : 40)
             } else if !big && !inColumn {
                 TaskAgentAvatar(agent: agent, working: task.status == "running")
             }
@@ -224,11 +224,10 @@ struct BoardTaskCard: View {
     private func fact(_ text: String, _ symbol: String, _ tint: Color? = nil) -> some View {
         HStack(spacing: 3) {
             Image(systemName: symbol).imageScale(.small)
-            Text(text).lineLimit(1)
+            Text(text).lineLimit(big ? 2 : 1)
         }
         .fontWeight(tint == nil ? .regular : .semibold)
         .foregroundStyle(tint.map(AnyShapeStyle.init) ?? AnyShapeStyle(.secondary))
-        .fixedSize()
     }
 }
 
@@ -285,6 +284,20 @@ struct TaskFlow: SwiftUI.Layout {
     }
 }
 
+/// A heading with its button at the end, or under it when they don't fit side by side.
+struct BoardHeadRow<Heading: View, Action: View>: View {
+    @ViewBuilder let heading: Heading
+    @ViewBuilder let button: Action
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack { heading; Spacer(); button }
+            VStack(alignment: .leading, spacing: LK.Spacing.xs) { heading; button }
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
 // MARK: - The top of the Board
 
 /// "33 Needs You": one of the four numbers at the top; tapping shows only those.
@@ -304,18 +317,21 @@ struct BoardLaneTile: View {
                 Image(systemName: lane.symbol)
                     .font(.footnote.weight(.bold))
                     .foregroundStyle(lane.tint)
+                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)  // stays inside its circle
                     .frame(width: 28, height: 28)
                     .background(lane.tint.opacity(0.16), in: Circle())
                 Text("\(count)")
                     .font(.system(.title, design: .rounded).weight(.bold))
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
                     .contentTransition(.numericText())
                     .foregroundStyle(count == 0 ? .secondary : .primary)
                 Text(title ?? lane.title)
                     .font(LK.Typography.caption.weight(.medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .minimumScaleFactor(0.6)
             }
             .lkSoftCard(padding: 12, tint: selected ? lane.tint : nil)
             .overlay {
@@ -384,9 +400,11 @@ struct BoardToastView: View {
         HStack(spacing: LK.Spacing.md) {
             Text(toast.text).font(LK.Typography.subheadline.weight(.medium)).lineLimit(3)
             if let undo = toast.undo {
-                Button("Undo", action: undo)
-                    .font(LK.Typography.subheadline.weight(.bold))
-                    .foregroundStyle(LK.Palette.accent)
+                Button(action: undo) {
+                    Text("Undo").font(LK.Typography.subheadline.weight(.bold)).foregroundStyle(LK.Palette.accent)
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
+                .padding(.vertical, -13)
             }
         }
         .padding(.horizontal, 18)

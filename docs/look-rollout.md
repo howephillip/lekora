@@ -19,3 +19,15 @@
 - **Background:** `design-system.md` says the teal wash (`lkScreenBackground`) everywhere; Home and the Board use the plain canvas (`LK.Canvas.page`). Use the canvas, and update that line.
 - **Swipe actions** need something visible in their place when a list becomes cards (press and hold, or a button).
 - **Colours:** only the icon's family (`home-feed.md`).
+
+## Flaws to fix along the way (from reading the code, 2026-12-24; not yet seen on screen)
+Worst first. "Larger text" means the accessibility sizes unless said otherwise.
+- **Call:** on small iPhones, or with larger text, the page is taller than the screen, so End and Mute can slide off the bottom (`HandsFreeView.swift`). Pin them there.
+- **Text and code artifacts:** the "Tap a line to comment on it" hint may sit on top of the code at normal text size (`ArtifactViews.swift`).
+- **Approval cards:** Approve / Deny / Allow break mid-word with larger text (`LKPrompts.swift`).
+- **Reconnecting:** can't scroll, so the explanation is cut off with larger text (`ReconnectingView.swift`).
+- **Analytics:** the spinner may land on the "7 Days" choice while loading (`AnalyticsView.swift`).
+- **Chat Settings:** the Auto-approve badge squeezes the agent's name with larger text (`ChatSettingsView.swift`).
+- **All Chats:** the date runs past the edge with larger text (`LKAgents.swift`).
+- **Chat:** times shown by dragging cover your own messages from the largest regular text size (`WalkingSkeletonPingView.swift`).
+- **Delegated tasks, cron job days, setup steps, menu icons:** symbols or letters outgrow their fixed spots with larger text.

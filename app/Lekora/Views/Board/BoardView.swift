@@ -225,7 +225,7 @@ struct BoardView: View {
     }
 
     private func tiles(_ board: KanbanBoardResult) -> some View {
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: typeSize.isAccessibilitySize ? 2 : 4)
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: typeSize >= .xxxLarge ? 2 : 4)
         return LazyVGrid(columns: columns, spacing: 10) {
             ForEach(KanbanBoard.Lane.allCases) { lane in
                 BoardLaneTile(lane: lane, count: count(lane), title: lane == .done ? "Done Today" : nil,
@@ -388,10 +388,12 @@ struct BoardView: View {
 
     @ViewBuilder
     private func archivedList(_ board: KanbanBoardResult) -> some View {
-        HStack {
-            Text("Archived").font(LK.Typography.title)
-            Text("\(board.counts?[KanbanBoard.archived] ?? older.count)").font(LK.Typography.title).foregroundStyle(.tertiary)
-            Spacer()
+        BoardHeadRow {
+            HStack {
+                Text("Archived").font(LK.Typography.title)
+                Text("\(board.counts?[KanbanBoard.archived] ?? older.count)").font(LK.Typography.title).foregroundStyle(.tertiary)
+            }
+        } button: {
             LKPillButton("Close", systemImage: "xmark") { filter = nil }
         }
         .padding(.leading, 4)
@@ -532,7 +534,7 @@ struct BoardView: View {
             case "blocked" where allowed.contains("ready"):
                 LKPillButton("Answer", systemImage: "arrowshape.turn.up.left.fill", filled: true) { answering = task }
             case "review":
-                HStack(spacing: LK.Spacing.sm) {
+                TaskFlow(spacing: 8, lineSpacing: 2) {
                     if allowed.contains("done") {
                         LKPillButton("Approve", systemImage: "checkmark", filled: true) { move(task, to: "done", board) }
                     }
@@ -679,23 +681,33 @@ struct BoardView: View {
     private func chosenBar(_ board: KanbanBoardResult) -> some View {
         let picked = everything.filter { chosen?.contains($0.id) == true }
         let moves = KanbanBoard.sharedMoves(for: picked, in: board)
-        return HStack(spacing: LK.Spacing.sm) {
+        // With larger text: only words, then side by side to scroll.
+        return ViewThatFits(in: .horizontal) {
+            chosenActions(picked, moves, board, icons: true)
+            chosenActions(picked, moves, board, icons: false)
+            ScrollView(.horizontal, showsIndicators: false) { chosenActions(picked, moves, board, icons: false) }
+        }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)  // so Delete stays in sight
+        .padding(.horizontal, LK.Spacing.lg)
+        .padding(.vertical, LK.Spacing.xs)
+        .glassEffect(LK.Glass.bar, in: Capsule())
+        .padding(.horizontal, LK.Spacing.lg)
+    }
+
+    private func chosenActions(_ picked: [KanbanCard], _ moves: [String], _ board: KanbanBoardResult, icons: Bool) -> some View {
+        HStack(spacing: LK.Spacing.sm) {
             Menu {
                 ForEach(moves, id: \.self) { status in
                     Button(KanbanBoard.moveTitle(status, from: picked.first?.status ?? "", in: board), systemImage: KanbanBoard.symbol(status)) {
                         many(picked, "Moved to \(KanbanBoard.label(status, in: board))") { try await gateway.moveTasks($0, on: board.board, to: status) }
                     }
                 }
-            } label: { LKPillLabel("Move", systemImage: "arrow.right", filled: true) }
+            } label: { LKPillLabel("Move", systemImage: icons ? "arrow.right" : nil, filled: true) }
                 .disabled(moves.isEmpty)
-            LKPillButton("Assign", systemImage: "person.fill") { assigning = picked }.disabled(picked.isEmpty)
-            Spacer()
-            LKPillButton("Delete", systemImage: "trash", tint: LK.Palette.danger) { deleting = picked }.disabled(picked.isEmpty)
+            LKPillButton("Assign", systemImage: icons ? "person.fill" : nil) { assigning = picked }.disabled(picked.isEmpty)
+            Spacer(minLength: 0)
+            LKPillButton("Delete", systemImage: icons ? "trash" : nil, tint: LK.Palette.danger) { deleting = picked }.disabled(picked.isEmpty)
         }
-        .padding(.horizontal, LK.Spacing.lg)
-        .padding(.vertical, LK.Spacing.xs)
-        .glassEffect(LK.Glass.bar, in: Capsule())
-        .padding(.horizontal, LK.Spacing.lg)
     }
 
     private func many(_ tasks: [KanbanCard], _ done: String, _ change: @escaping ([String]) async throws -> KanbanBulkResult) {
