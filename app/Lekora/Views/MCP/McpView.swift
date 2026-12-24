@@ -358,7 +358,7 @@ struct McpSignInButton: View {
         } label: {
             if working { ProgressView().accessibilityLabel("Signing in") } else { Text(title) }
         }
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(.lkProminent)
         .disabled(working)
         .sheet(item: $loopback) { pending in
             NavigationStack {

@@ -331,8 +331,9 @@ extension KanbanBoard {
         case "running": return LK.Palette.accent
         case "blocked": return LK.Palette.danger
         case "done": return LK.Palette.success
-        case "review": return .purple
-        case "ready": return .teal
+        // Brand family (docs/home-feed.md): dusk plum and ocean, beside the teal of "running".
+        case "review": return Color.lkAdaptive(light: (0.45, 0.36, 0.62), dark: (0.71, 0.62, 0.83))
+        case "ready": return Color.lkAdaptive(light: (0.24, 0.41, 0.66), dark: (0.47, 0.67, 0.86))
         default: return .secondary
         }
     }

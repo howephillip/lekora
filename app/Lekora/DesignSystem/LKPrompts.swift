@@ -153,7 +153,7 @@ private struct LKApprovalCard: View {
             } label: {
                 label("Allow", choice: "once")
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.lkProminent)
             .tint(LK.Palette.accent)
 
             if card.choices.contains("session") || card.choices.contains("always") {
@@ -276,7 +276,7 @@ private struct LKQuestionCard: View {
                 Spacer()
                 if multi {
                     Button("Send") { send(answers: picked) }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.lkProminent)
                         .tint(LK.Palette.accent)
                         .disabled(picked.isEmpty)
                 }
@@ -291,7 +291,7 @@ private struct LKQuestionCard: View {
                 .lineLimit(1...4)
                 .textFieldStyle(.roundedBorder)
             Button("Send") { send(text: typed) }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.lkProminent)
                 .tint(LK.Palette.accent)
                 .disabled(typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
@@ -339,7 +339,7 @@ private struct LKConfirmCard: View {
                         Button { send("cancel") } label: { label("Cancel", choice: "cancel") }
                             .buttonStyle(.bordered)
                         Button { send("once") } label: { label("Approve", choice: "once") }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(.lkProminent)
                             .tint(LK.Palette.accent)
                         Menu {
                             Button("Always Approve…", systemImage: "checkmark.shield") { confirmingAlways = true }
@@ -413,7 +413,7 @@ private struct LKModelCard: View {
                 Text("Now: \(current)")
                     .font(LK.Typography.body)
                 Button("Choose a Model…") { choosing = true }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.lkProminent)
                     .tint(LK.Palette.accent)
             } else {
                 LKPromptOutcome(LKPromptText.outcome(of: card, agentName: agentName))

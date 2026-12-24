@@ -167,6 +167,8 @@ public struct LKComposer: View {
 public struct LKSendArrow: View {
     private let enabled: Bool
     private let action: () -> Void
+    /// Sends so far: a little hop and a tap of the haptics on each.
+    @State private var sends = 0
 
     public init(enabled: Bool = true, action: @escaping () -> Void) {
         self.enabled = enabled
@@ -174,14 +176,20 @@ public struct LKSendArrow: View {
     }
 
     public var body: some View {
-        Button(action: action) {
+        Button {
+            sends += 1
+            action()
+        } label: {
             Image(systemName: "arrow.up")
                 .font(.system(size: 15, weight: .bold))
                 .foregroundStyle(LK.Palette.onAccent)
+                .symbolEffect(.bounce.up, options: .speed(1.5), value: sends)
                 .frame(width: 32, height: 32)
                 .background(enabled ? LK.Palette.accent : Color.secondary.opacity(0.4), in: Circle())
+                .animation(LK.Motion.snap, value: enabled)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.lkPressable)
+        .sensoryFeedback(.impact(weight: .light), trigger: sends)
         .disabled(!enabled)
         .accessibilityLabel("Send")
     }

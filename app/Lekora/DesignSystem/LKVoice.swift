@@ -83,7 +83,7 @@ public struct LKVoiceBubble: View {
         self.onSeek = onSeek
     }
 
-    private var foreground: Color { fromUser || fill != nil ? LK.Palette.onAccent : LK.Palette.accent }
+    private var foreground: Color { fill != nil ? .white : fromUser ? LK.Palette.onAccent : LK.Palette.accent }
 
     /// Personality voice replies (owner's choice: burnt orange).
     public static let personalityColor = Color(red: 0.80, green: 0.36, blue: 0.13)
@@ -119,7 +119,7 @@ public struct LKVoiceBubble: View {
 
                     Text(LKVoiceText.duration(isPlaying || progress > 0 ? voice.duration * (1 - progress) : voice.duration))
                         .font(LK.Typography.caption.monospacedDigit())
-                        .foregroundStyle(fromUser || fill != nil ? LK.Palette.onAccent.opacity(0.85) : .secondary)
+                        .foregroundStyle(fill != nil ? Color.white.opacity(0.85) : fromUser ? LK.Palette.onAccent.opacity(0.85) : .secondary)
                         .frame(minWidth: 32, alignment: .trailing)
                 }
                 .padding(.horizontal, LK.Spacing.md)

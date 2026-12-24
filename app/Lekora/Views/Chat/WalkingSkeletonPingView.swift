@@ -61,6 +61,7 @@ public struct WalkingSkeletonPingView: View {
     /// or the next page would start before this one is back in place.
     @State private var pageInFlight = false
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// How far the messages are dragged left to show their times (as in Messages).
     @State private var timeReveal: CGFloat = 0
     private static let timeRevealWidth: CGFloat = 72
@@ -1008,6 +1009,8 @@ public struct WalkingSkeletonPingView: View {
     private var unreadBadge: some View {
         Text("\(unreadOthers)")
             .font(LK.Typography.captionStrong)
+            .contentTransition(.numericText(value: Double(unreadOthers)))
+            .animation(LK.Motion.snap, value: unreadOthers)
             .foregroundStyle(LK.Palette.onAccent)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
@@ -1049,12 +1052,21 @@ public struct WalkingSkeletonPingView: View {
                 ForEach(messages) { entry in
                     messageRow(entry, showsTime: timeLines.contains(entry.id), showsSpeaker: speakerLabels.contains(entry.id))
                     .id(entry.id)
+                    // A new message rises in from its side (just fades with Reduce Motion).
+                    .transition(reduceMotion ? .opacity : .asymmetric(
+                        insertion: .scale(scale: 0.92, anchor: entry.role == .user ? .bottomTrailing : .bottomLeading)
+                            .combined(with: .offset(y: 14))
+                            .combined(with: .opacity),
+                        removal: .opacity))
                 }
                 if showsTypingIndicator {
                     LKTypingIndicator(status: statusText, since: activity?.since)
-                        .transition(.opacity)
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.85, anchor: .leading).combined(with: .opacity))
                 }
             }
+            // Only a new last message animates: older pages loading above, and a reply growing
+            // as it streams, don't.
+            .animation(LK.Motion.respecting(reduceMotion, LK.Motion.appear), value: messages.last?.id)
             .padding(.horizontal, LK.Spacing.lg)
             .padding(.vertical, LK.Spacing.md)
         }
@@ -1101,7 +1113,7 @@ public struct WalkingSkeletonPingView: View {
             // only if the reader is already at the bottom (never yank them out of history).
             if isAtBottom { scrollToBottom(animated: true) }
         }
-        .animation(.easeOut(duration: 0.2), value: showsTypingIndicator)
+        .animation(LK.Motion.respecting(reduceMotion, LK.Motion.snap), value: showsTypingIndicator)
         .onChange(of: inputFocused) { _, focused in
             // The keyboard shrinks the visible area: keep the newest message in view.
             if focused && isAtBottom { scrollToBottom(animated: true) }

@@ -17,11 +17,62 @@ public struct LKPrimaryButton: View {
     public var body: some View {
         Button(action: action) {
             LKButtonLabel(title: title, systemImage: systemImage)
+                .foregroundStyle(LK.Palette.onAccent)
         }
         .buttonStyle(.glassProminent)
         .tint(LK.Palette.accent)
         .controlSize(.large)
     }
+}
+
+/// The system's bordered prominent button with the label in `onAccent` (white on the deep light-mode
+/// teal, ink navy on the bright dark-mode teal), so its text stays readable in both.
+public struct LKProminentButtonStyle: PrimitiveButtonStyle {
+    public init() {}
+
+    public func makeBody(configuration: Configuration) -> some View {
+        Button(role: configuration.role, action: configuration.trigger) {
+            configuration.label.foregroundStyle(LK.Palette.onAccent)
+        }
+        .buttonStyle(.borderedProminent)
+    }
+}
+
+extension PrimitiveButtonStyle where Self == LKProminentButtonStyle {
+    /// Bordered prominent, readable on the brand teal in light and dark mode.
+    public static var lkProminent: LKProminentButtonStyle { LKProminentButtonStyle() }
+}
+
+/// Cards and tiles you tap: they press in a little, with a soft spring (a fade with Reduce Motion).
+public struct LKPressableStyle: ButtonStyle {
+    private let scale: CGFloat
+
+    public init(scale: CGFloat = 0.97) {
+        self.scale = scale
+    }
+
+    public func makeBody(configuration: Configuration) -> some View {
+        LKPressable(configuration: configuration, scale: scale)
+    }
+
+    private struct LKPressable: View {
+        let configuration: Configuration
+        let scale: CGFloat
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        var body: some View {
+            configuration.label
+                .scaleEffect(configuration.isPressed && !reduceMotion ? scale : 1)
+                .opacity(configuration.isPressed && reduceMotion ? 0.7 : 1)
+                .animation(configuration.isPressed ? .spring(duration: 0.18, bounce: 0) : LK.Motion.snap,
+                           value: configuration.isPressed)
+        }
+    }
+}
+
+extension ButtonStyle where Self == LKPressableStyle {
+    /// A card or tile that presses in when touched.
+    public static var lkPressable: LKPressableStyle { LKPressableStyle() }
 }
 
 /// Secondary actions: regular Liquid Glass. Pass `role: .destructive` for things like Forget Host.
