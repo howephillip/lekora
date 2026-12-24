@@ -23,6 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Optional
 
+from . import notices
 from .continuity import is_automated, one_line, snippet, source_label
 
 log = logging.getLogger(__name__)
@@ -35,6 +36,9 @@ OVERVIEW_RECENT = 3                  # chats.overview: the latest, then up to th
 OVERVIEW_CACHE_SECONDS = 5
 RESUME_WAIT_SECONDS = 10.0
 SYNC_KEY = "continuity.sync"         # per agent: {session, after, owner} (the Lekora chat's sync point)
+# 2: a first look starts from the conversation's beginning (1 started from its newest message, so turns
+# taken in another app before Lekora first looked were never shown; owner, 2026-12-23: Ted's desktop replies).
+SYNC_VERSION = 2
 OTHER_APP = "Another app"            # Hermes doesn't record which app took a turn in a shared conversation
 
 
@@ -451,16 +455,19 @@ class ChatSessions:
         if switched:
             out += self._take(profile_id, state)  # the conversation it was on until now: its last new turns
             state = {}
+        elif state and state.get("v") != SYNC_VERSION:
+            state = {}  # looked at with the old rule: look again from the beginning, once
         if not state:
-            # First look at this conversation: its earlier messages are in chat.history, so start from here,
-            # treating a turn already running as Lekora's (conservative: never doubles a message). Right after
-            # the chat moved to it (Continue Here, /resume), what was said since the last look is new.
-            after = int(self.records.tail(profile_id, session) or 0)
+            # First look at this conversation: from its beginning. Lekora's own turns are left out by
+            # _take, and anything already in the chat is skipped, so nothing is doubled. Right after the
+            # chat moved to it (Continue Here, /resume), its earlier messages came with chat.history, so
+            # only what was said since the last look is new.
+            after = 0
             if switched and polled is not None:
                 older = [int(r["id"]) for r in self.records.after(profile_id, session, 0)
                          if (_ts(r.get("at")) or 0) <= polled]
                 after = max(older, default=0)
-            state = {"session": session, "after": after, "owner": "lekora"}
+            state = {"session": session, "after": after, "owner": "lekora", "v": SYNC_VERSION}
             out += self._take(profile_id, state)
             self.store.set_app_setting(profile_id, SYNC_KEY, state)
             return out
@@ -473,7 +480,18 @@ class ChatSessions:
         session, after = state["session"], int(state.get("after") or 0)
         owner = state.get("owner") or "lekora"
         out = []
-        for row in self.records.after(profile_id, session, after):
+        rows = self.records.after(profile_id, session, after)
+        # Already in the chat (an earlier sync, or a reply Hermes also delivered to Lekora): skipped.
+        shown_ids, shown_texts = set(), set()
+        if rows:
+            for event in self.store.events_for_profile(profile_id):
+                p = event.payload
+                if p.get("session") == session:
+                    if p.get("hermes_id") is not None:
+                        shown_ids.add(int(p["hermes_id"]))
+                    if p.get("text"):
+                        shown_texts.add((p.get("role"), str(p["text"]).strip()))
+        for row in rows:
             after = max(after, int(row["id"]))
             if row.get("internal"):
                 continue  # Hermes' own notes (finished helpers, queued prompts): not a turn
@@ -482,8 +500,16 @@ class ChatSessions:
             text = str(row.get("text") or "").strip()
             if owner != "app" or not text or row["role"] not in ("user", "assistant"):
                 continue
-            out.append(({"role": row["role"], "text": text, "session": session, "from_app": OTHER_APP,
-                         "hermes_id": int(row["id"])}, _iso(row.get("at"))))
+            if int(row["id"]) in shown_ids or (row["role"], text) in shown_texts or text.startswith("[PRIOR CONTEXT"):
+                continue
+            payload = {"role": row["role"], "text": text, "session": session, "from_app": OTHER_APP,
+                       "hermes_id": int(row["id"])}
+            found = notices.describe(text) if row["role"] == "user" else None
+            if found is not None:
+                # Hermes' own notice handed to the agent as a message (a Board ping): a notice line, not you.
+                payload.update(role="system", notice=found[1])
+                payload.pop("from_app")
+            out.append((payload, _iso(row.get("at"))))
         if out:
             # Hermes doesn't say which app took a turn. A conversation that started in another app (a desktop
             # chat continued here) is most likely still going on there; else "Another app".
@@ -493,7 +519,8 @@ class ChatSessions:
                 origin = None
             if origin and origin != "lekora":
                 for payload, _ in out:
-                    payload["from_app"] = source_label(origin)
+                    if "from_app" in payload:
+                        payload["from_app"] = source_label(origin)
         state.update(after=after, owner=owner)
         return out
 

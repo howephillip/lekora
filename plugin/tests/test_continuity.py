@@ -315,6 +315,28 @@ async def test_other_apps_turns_join_the_lekora_chat_once(fgw, store, tmp_path):
     assert chats.sync("coder") == [], "Lekora's own turns are never doubled"
 
 
+async def test_turns_taken_elsewhere_before_lekora_looked_are_caught_up(fgw, store, tmp_path):  # noqa: F811
+    """Owner, 2026-12-23: Ted's desktop replies came before the plugin first looked at the chat, and never
+    showed. A first look now reads the whole conversation; Lekora's own turns and what the chat already has
+    are skipped; a Board ping handed to the agent as a message becomes a notice line."""
+    records, _, _ = setup(fgw, store, tmp_path)
+    chats = fgw.chats
+    records.say("coder", "s_lekora", "user", "and parking?", T - 30, gateway=True)      # Lekora's own turn
+    records.say("coder", "s_lekora", "assistant", "Lot B is free after 6.", T - 29)
+    records.say("coder", "s_lekora", "user", "get the shit taken care of", T - 20)        # typed on the desktop
+    records.say("coder", "s_lekora", "assistant", "On it. The kill switch is on.", T - 19)
+    records.say("coder", "s_lekora", "user", "\u2714 [default] @ashlyn Kanban t_380be677 done \u2014 Save bars", T - 10)
+    records.say("coder", "s_lekora", "assistant", "Price saving is running.", T - 9)
+    # A version-1 sync point (started at the newest message): looked at again, once.
+    store.set_app_setting("coder", "continuity.sync", {"session": "s_lekora", "after": 10 ** 9, "owner": "lekora"})
+    found = chats.sync("coder")
+    assert [(p["role"], p["text"][:12]) for p, _ in found] == [
+        ("user", "get the shit"), ("assistant", "On it. The k"), ("system", "\u2714 [default] "),
+        ("assistant", "Price saving")]
+    assert found[2][0].get("notice") == "board" and "from_app" not in found[2][0]
+    assert chats.sync("coder") == [], "each once"
+
+
 async def test_sync_reaches_the_phone_and_survives_a_switch(fgw, store, tmp_path):  # noqa: F811
     records, _, _ = setup(fgw, store, tmp_path)
     fgw.chats.sync("coder")
