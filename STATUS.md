@@ -19,7 +19,7 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 >
 > **Handoff checked (2026-12-24, new session):** plugin 596 pass, app 306 pass; your instance is up and its plugin files match `main` exactly. Real-Hermes tests: 45 pass. The five approved exceptions that were missing from AGENTS.md (short replies; call model; skills switch; MCP servers; continuing chats) are now in it, at your OK.
 
-## Built, waiting for your phone check: Cron Jobs, Skills, MCP and Analytics, rebuilt (your request, 2026-12-24; specs: `docs/scheduler.md`, `docs/skills.md`, `docs/mcp.md`, `docs/analytics.md`)
+## Cron Jobs, Skills, MCP and Analytics, rebuilt: you said they look good (2026-12-24; specs: `docs/scheduler.md`, `docs/skills.md`, `docs/mcp.md`, `docs/analytics.md`)
 - **Cron Jobs:** what needs a look comes first, then what's coming up by day with the time large, then paused and finished. Each job has a page with its next run, what the agent is asked, and its history. New Cron Job starts with "Describe It". Pause has Undo; swiping still gives Run Now and Delete.
 - **Skills:** search and tap an agent to see theirs; each skill says in plain words what it's for, who has it and what the safety check found. Add, turn off or remove it for one agent or everyone. Remove moved from a swipe to the "…" menu.
 - **MCP:** Needs You, Ready to Use, Off. Adding starts with three clear choices (Hermes Catalog, Public Registry, Add Your Own). Remove is in the "…" menu.
