@@ -222,7 +222,6 @@ struct SkillInstallView: View {
             if let problem { LKNotice(.warning, problem) }
             LKPrimaryButton(button) { confirming = true }
                 .disabled(scan == nil || scan?.policy == "block" || installing != nil || targets.isEmpty)
-                .skillBarButton()
         }
         .confirmationDialog("Add \(title)?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Add") { install() }

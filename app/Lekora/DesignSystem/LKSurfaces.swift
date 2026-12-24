@@ -93,6 +93,7 @@ public struct LKPillLabel: View {
             if let systemImage { Image(systemName: systemImage).imageScale(.small) }
             Text(title).lineLimit(1)
         }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // one line, whole
         .font(LK.Typography.subheadline.weight(.semibold))
         .foregroundStyle(filled ? LK.Palette.onAccent : tint)
         .padding(.horizontal, 14)

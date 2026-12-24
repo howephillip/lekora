@@ -672,14 +672,6 @@ struct SkillInstructions: View {
 
 // MARK: - Small views
 
-extension View {
-    /// A button in the bar at the bottom: what's under it doesn't show through when it can't be used yet,
-    /// and at the largest text sizes it leaves room for the page.
-    func skillBarButton() -> some View {
-        background(LK.Canvas.page, in: Capsule()).dynamicTypeSize(...DynamicTypeSize.accessibility1)
-    }
-}
-
 /// Where a skill came from, as a round symbol.
 struct SkillSymbol: View {
     let symbol: String

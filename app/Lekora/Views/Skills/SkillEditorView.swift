@@ -126,7 +126,6 @@ struct SkillEditorView: View {
             if let problem { LKNotice(.warning, problem) }
             LKPrimaryButton(drafting ? "Writing a Draft…" : "Draft It", systemImage: "sparkles") { draft() }
                 .disabled(idea.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || drafting)
-                .skillBarButton()
             LKSecondaryButton("Write It Myself") {
                 problem = nil
                 document = nil
@@ -136,7 +135,6 @@ struct SkillEditorView: View {
                 focus = .name
             }
             .disabled(drafting)
-            .skillBarButton()
         }
     }
 
@@ -186,7 +184,7 @@ struct SkillEditorView: View {
         .disabled(saving)
         .lkBottomBar {
             if let problem { LKNotice(.warning, problem) }
-            LKPrimaryButton(button) { save() }.disabled(!canSave).skillBarButton()
+            LKPrimaryButton(button) { save() }.disabled(!canSave)
         }
     }
 

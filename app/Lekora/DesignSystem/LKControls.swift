@@ -7,6 +7,7 @@ public struct LKPrimaryButton: View {
     private let title: String
     private let systemImage: String?
     private let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
 
     public init(_ title: String, systemImage: String? = nil, action: @escaping () -> Void) {
         self.title = title
@@ -17,11 +18,13 @@ public struct LKPrimaryButton: View {
     public var body: some View {
         Button(action: action) {
             LKButtonLabel(title: title, systemImage: systemImage)
-                .foregroundStyle(LK.Palette.onAccent)
+                .foregroundStyle(isEnabled ? AnyShapeStyle(LK.Palette.onAccent) : AnyShapeStyle(.secondary))
         }
         .buttonStyle(.glassProminent)
         .tint(LK.Palette.accent)
         .controlSize(.large)
+        // Can't be used yet: grey glass, but the page doesn't show through its words.
+        .background { if !isEnabled { Capsule().fill(LK.Canvas.page) } }
     }
 }
 

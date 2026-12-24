@@ -31,6 +31,7 @@ extension View {
         let bar = bar()
         return safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: LK.Spacing.sm) { bar }
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)  // leaves the page room
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, LK.Spacing.lg)
                 .padding(.top, LK.Spacing.lg)
@@ -263,6 +264,7 @@ struct LKTag: View {
             if let symbol { Image(systemName: symbol).imageScale(.small).foregroundStyle(tint) }
             Text(text).foregroundStyle(.primary.opacity(0.8)).lineLimit(1)
         }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // one line, whole
         .font(LK.Typography.caption2Strong)
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
@@ -289,6 +291,7 @@ struct LKChip: View {
                     Image(systemName: symbol).imageScale(.small).foregroundStyle(tint)
                 }
                 Text(title).fontWeight(.semibold).lineLimit(1)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // one line, whole
                 if let count {
                     Text("\(count)").monospacedDigit().foregroundStyle(.secondary)
                 }
