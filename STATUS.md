@@ -15,6 +15,8 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 
 **Phase 8 (analytics, skills, MCP library, Tailscale polish, live calling) is built and confirmed on your phone (2026-12-04)**, apart from two checks: GPT-Live (needs an OpenAI API key on the instance) and live calling part 1 (calls with your agent's own voice: call model, thinking sound, pause and resume). **Now: fine-tuning** (round 1 below).
 
+> **Handoff (2026-12-24):** `docs/HANDOFF.md` has what's next, what's waiting for your phone, your decisions, the two AGENTS.md lines not yet added, and every recipe. Everything is merged and pushed; nothing is half-built.
+
 ## Built, waiting for your phone check: Home redesign, brand colours, rename, polish (your asks, 2026-12-24; specs: `docs/home-feed.md`, `docs/continuity.md`)
 - **Home is the Feed you picked:** search at the top, your agents as circles (a ring only when something's new or they're working; it turns slowly while they work), then every agent's chats as soft cards, newest first, by Today / Yesterday / This Week / Earlier. A floating compose button starts a new chat with whichever agent you pick.
 - **Agent page:** tap a circle and it zooms into that agent's page: big bot, **Continue** and **New Chat**, search of just their chats, their chats by day, All Chats.
