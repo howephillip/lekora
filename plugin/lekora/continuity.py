@@ -69,9 +69,28 @@ def snippet(text: str, query: str, before: int = 40, after: int = 80) -> Optiona
     return None
 
 
+SORTS = ("recent", "messages", "cost")   # chats.list sort (§30): newest, most messages, highest cost
+
+
+def cost_of(row: dict) -> Optional[float]:
+    """What a conversation cost in USD, as Hermes counts it: the provider's own figure when it gave
+    one (``actual_cost_usd``), else Hermes' estimate (``estimated_cost_usd``). None when unknown."""
+    values = []
+    for key in ("actual_cost_usd", "estimated_cost_usd"):
+        try:
+            values.append(float(row[key]) if row.get(key) is not None else None)
+        except (TypeError, ValueError):
+            values.append(None)
+    actual, estimated = values
+    if actual:
+        return actual
+    return estimated
+
+
 class Records(Protocol):
-    """One agent's Hermes conversations, read-only. Rows are summaries:
-    ``{session_id, source, title, preview, started_at, last_at, messages, active}``."""
+    """One agent's Hermes conversations. Rows are summaries:
+    ``{session_id, source, title, preview, started_at, last_at, messages, active, cost}``.
+    Read-only, except ``delete`` (Hermes' own delete, the one its dashboard uses)."""
 
     def list(self, profile_id: str, *, include_automated: bool, limit: int, offset: int = 0,
              title_query: Optional[str] = None) -> list[dict]: ...
@@ -91,6 +110,15 @@ class Records(Protocol):
         """User and agent messages newer than ``after_id``: ``[{id, role, text, at, gateway, internal}]``
         (``gateway``: came in through a messaging platform, e.g. Lekora; ``internal``: Hermes' own note)."""
 
+    def ranked(self, profile_id: str, *, include_automated: bool, sort: str, limit: int,
+               offset: int = 0) -> tuple[list[dict], bool]:
+        """Non-empty conversations by ``sort`` ("messages" or "cost", biggest first, newest first on a
+        tie): ``(the page at offset, whether more follow)``."""
+
+    def delete(self, profile_id: str, session_id: str) -> str:
+        """Hermes' own delete of a conversation (and its compression chain): "deleted", "active" (a turn
+        is running in it: Hermes refused) or "missing"."""
+
 
 # ---- a stand-in Hermes (tests, demo host) ---------------------------------------------------
 
@@ -106,9 +134,10 @@ class MemoryRecords:
 
     # building ---------------------------------------------------------------
     def add(self, profile_id: str, session_id: str, source: str, title: Optional[str] = None,
-            messages: Optional[list] = None, active: bool = False, started_at: Optional[float] = None) -> dict:
+            messages: Optional[list] = None, active: bool = False, started_at: Optional[float] = None,
+            cost: Optional[float] = None) -> dict:
         row = {"id": session_id, "source": source, "title": title, "active": active, "messages": [],
-               "started_at": started_at}
+               "started_at": started_at, "cost": cost}
         self.sessions.setdefault(profile_id, {})[session_id] = row
         for message in messages or []:
             self.say(profile_id, session_id, *message)
@@ -145,7 +174,7 @@ class MemoryRecords:
         return {"session_id": row["id"], "source": row["source"], "title": row["title"],
                 "preview": one_line(said[-1]["text"]) if said else None,
                 "started_at": row["started_at"], "last_at": last, "messages": len(said),
-                "active": bool(row["active"])}
+                "active": bool(row["active"]), "cost": row.get("cost")}
 
     def _rows(self, profile_id: str, include_automated: bool) -> list[dict]:
         rows = [self._summary(r) for r in self.sessions.get(profile_id, {}).values()
@@ -190,6 +219,28 @@ class MemoryRecords:
     def after(self, profile_id: str, session_id: str, after_id: int) -> list[dict]:
         row = self.sessions.get(profile_id, {}).get(session_id) or {"messages": []}
         return [dict(m) for m in row["messages"] if m["id"] > after_id and m["role"] in ("user", "assistant")]
+
+    def ranked(self, profile_id: str, *, include_automated: bool, sort: str, limit: int,
+               offset: int = 0) -> tuple[list[dict], bool]:
+        rows = [r for r in self._rows(profile_id, include_automated) if r["messages"] > 0]
+        rows.sort(key=lambda r: (rank_key(r, sort), r["last_at"] or 0), reverse=True)
+        return rows[offset:offset + limit], len(rows) > offset + limit
+
+    def delete(self, profile_id: str, session_id: str) -> str:
+        row = self.sessions.get(profile_id, {}).get(session_id)
+        if row is None:
+            return "missing"
+        if row["active"]:
+            return "active"
+        del self.sessions[profile_id][session_id]
+        return "deleted"
+
+
+def rank_key(row: dict, sort: str) -> float:
+    """What a conversation is sorted by in the "messages" and "cost" sorts."""
+    if sort == "cost":
+        return float(row.get("cost") or 0)
+    return float(row.get("messages") or 0)
 
 
 # ---- the setting that lets Lekora continue other apps' chats --------------------------------

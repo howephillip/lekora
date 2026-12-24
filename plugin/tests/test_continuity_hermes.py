@@ -233,3 +233,58 @@ def test_chat_sessions_over_hermes_records(tmp_path, monkeypatch):
     found = chats.search("tee times")["results"]
     assert [c["session_id"] for c in found] == ["s_desk"] and found[0]["match"]
     store.close()
+
+
+# ---- deleting a chat and the other orders (owner, 2026-12-23) -------------------------------------
+
+def test_hermes_own_delete_removes_a_chat_and_refuses_one_with_a_turn_running(tmp_path, monkeypatch):
+    """Hermes' own delete (the dashboard's: whole chain, delegate runs, transcript files) through the
+    plugin's records; a conversation an active turn lease holds is refused and survives."""
+    import sqlite3
+
+    from hermes_state import SessionDB
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    seed(tmp_path)
+    tidied = []
+    r = HermesRecords(lambda profile_id: tmp_path, deleted=lambda p, s: tidied.append((p, s)))
+    assert r.transcript("default", "s_desk"), "there to begin with"
+
+    assert r.delete("default", "s_desk") == "deleted"
+    assert r.get("default", "s_desk") is None and r.transcript("default", "s_desk") == []
+    with sqlite3.connect(tmp_path / "state.db") as raw:
+        assert raw.execute("SELECT COUNT(*) FROM messages WHERE session_id = 's_desk'").fetchone()[0] == 0
+        assert raw.execute("SELECT COUNT(*) FROM sessions WHERE id = 's_desk'").fetchone()[0] == 0
+    assert tidied == [("default", "s_desk")], "the gateway drops its routes for it"
+    assert r.delete("default", "s_desk") == "missing"
+
+    db = SessionDB(db_path=tmp_path / "state.db")
+    holder = f"pid={os.getpid()}:turn=lekora-test"
+    assert db.try_acquire_session_turn_lease("s_lk", holder, ttl_seconds=300.0) is True
+    try:
+        assert r.delete("default", "s_lk") == "active", "Hermes refuses while a turn holds it"
+        assert r.get("default", "s_lk") is not None and r.transcript("default", "s_lk")
+    finally:
+        db.release_session_turn_lease("s_lk", holder)
+    assert r.delete("default", "s_lk") == "deleted"
+    db.close()
+    r.close()
+
+
+def test_most_messages_and_highest_cost_over_hermes_records(tmp_path, monkeypatch):
+    import sqlite3
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    seed(tmp_path)
+    with sqlite3.connect(tmp_path / "state.db") as raw:  # what Hermes' own token accounting stores
+        raw.execute("UPDATE sessions SET estimated_cost_usd = 0.42 WHERE id = 's_lk'")
+        raw.execute("UPDATE sessions SET estimated_cost_usd = 0.1, actual_cost_usd = 0.2 WHERE id = 's_desk'")
+    r = records(tmp_path)
+    rows, more = r.ranked("default", include_automated=False, sort="messages", limit=10)
+    assert [(x["session_id"], x["messages"]) for x in rows] == [("s_lk", 2), ("s_desk", 2)] and more is False, \
+        "same count: the newer first"
+    rows, _ = r.ranked("default", include_automated=False, sort="cost", limit=10)
+    assert [(x["session_id"], x["cost"]) for x in rows] == [("s_lk", 0.42), ("s_desk", 0.2)], \
+        "the provider's own figure when there is one"
+    rows, more = r.ranked("default", include_automated=False, sort="cost", limit=1, offset=1)
+    assert [x["session_id"] for x in rows] == ["s_desk"] and more is False
+    assert r.get("default", "s_lk")["cost"] == 0.42
+    r.close()

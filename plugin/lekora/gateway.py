@@ -602,7 +602,7 @@ class Gateway:
             await self._commands_list(conn, msg_id, env.get("profile_id"))
         elif type_ in ("file.upload.begin", "file.upload.chunk", "file.upload.end", "file.read", "files.usage"):
             await self._file_request(conn, msg_id, type_, env.get("profile_id"), data)
-        elif type_ in ("chats.list", "chat.history", "chat.resume", "chats.overview", "chats.search"):
+        elif type_ in ("chats.list", "chat.history", "chat.resume", "chats.overview", "chats.search", "chat.delete"):
             await self._chats_request(conn, msg_id, type_, env.get("profile_id"), data)
         elif type_ == "continuity.allow":
             await self._continuity_allow(conn, msg_id)
@@ -1181,7 +1181,8 @@ class Gateway:
         profile_id = self._known_profile(profile_id, msg_id)
         if type_ == "chats.list":
             result = await asyncio.to_thread(self.chats.list, profile_id, str(data.get("query") or ""),
-                                             everyone, data.get("before"), data.get("limit"))
+                                             everyone, data.get("before"), data.get("limit"),
+                                             data.get("sort"), data.get("offset"))
         else:
             session_id = str(data.get("session_id") or "")
             chat = await asyncio.to_thread(self.chats.find, profile_id, session_id)
@@ -1191,6 +1192,23 @@ class Gateway:
                 events, others = await asyncio.to_thread(self.chats.history, profile_id, chat)
                 result = {"session_id": session_id,
                           "messages": [json.loads(self._event_json(e))["data"] for e in events] + others}
+            elif type_ == "chat.delete":
+                # Owner, 2026-12-23: any chat, from any app, with Hermes' own delete (a copy kept first).
+                name = next((p.get("name") for p in self._profiles() if p.get("profile_id") == profile_id), None)
+                try:
+                    await self.chats.delete(profile_id, chat, name=name)
+                except ChatError as exc:
+                    raise _Reject(exc.code, exc.reason, True, False, msg_id)
+                result = {"session_id": session_id}
+                await self._send(conn, self._envelope(type_ + ".result", result, msg_id=msg_id, profile_id=profile_id))
+                # Every other phone drops it too.
+                gone = self._envelope("chat.deleted", {"session_id": session_id}, profile_id=profile_id)
+                for other in list(self._conns):
+                    if other is conn or not other.authed or not self.store.is_device_active(other.device_id):
+                        continue
+                    with contextlib.suppress(ConnectionClosed):
+                        await self._send(other, gone)
+                return
             else:
                 try:
                     await self.chats.resume(profile_id, session_id, chat)

@@ -2,8 +2,9 @@ import SwiftUI
 
 /// All Chats (docs/chats.md, docs/continuity.md): an agent's conversations from every app
 /// (Lekora, Desktop, Terminal, …) as Hermes keeps them, grouped Today / Yesterday / This Week /
-/// Earlier, with its own search. Automated runs stay hidden unless Show Automated is on. One can
-/// be read here, or continued (Hermes' own /resume), which makes it the Lekora chat.
+/// Earlier, with its own search. Automated runs stay hidden. Sort: Newest (grouped by day), Most
+/// Messages or Highest Cost (one list, with the count or the cost on each row). One can be read
+/// here, continued (Hermes' own /resume), which makes it the Lekora chat, or deleted (swipe left).
 struct PastChatsView: View {
     @ObservedObject var gateway: GatewayClient
     let profileId: String
@@ -20,9 +21,13 @@ struct PastChatsView: View {
     @State private var loadingMore = false
     @State private var failure: String?
     @State private var query = ""
-    @AppStorage("showAutomatedChats") private var showAutomated = false
+    @State private var pendingDelete: ChatSessionInfo?
+    @AppStorage("chatSort") private var sortChoice = ChatSort.recent.rawValue
 
     private var searchText: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var sort: ChatSort { ChatSort(rawValue: sortChoice) ?? .recent }
+    /// Searching is always newest first (the host orders matches by time).
+    private var shownSort: ChatSort { searchText.isEmpty ? sort : .recent }
 
     var body: some View {
         List {
@@ -37,22 +42,21 @@ struct PastChatsView: View {
                     note("No chats with \(agentName) yet.")
                 }
             }
-            ForEach(LKChatSections.group(pager.chats)) { section in
-                Section(section.title) {
-                    ForEach(section.chats) { chat in
-                        row(chat)
-                            .onAppear {
-                                if chat.id == pager.chats.last?.id { Task { await load(reset: false) } }
-                            }
+            if shownSort == .recent {
+                ForEach(LKChatSections.group(pager.chats)) { section in
+                    Section(section.title) {
+                        ForEach(section.chats) { chat in listed(chat) }
                     }
                 }
+            } else {
+                ForEach(pager.chats) { chat in listed(chat) }
             }
             if loadingMore {
                 HStack { Spacer(); ProgressView(); Spacer() }
             }
         }
         .searchable(text: $query, prompt: "Search \(agentName)'s chats")
-        .task(id: "\(searchText)|\(showAutomated)") {
+        .task(id: "\(searchText)|\(sortChoice)") {
             // A moment after typing stops (straight away the first time).
             if loaded { try? await Task.sleep(nanoseconds: 300_000_000) }
             guard !Task.isCancelled else { return }
@@ -70,19 +74,41 @@ struct PastChatsView: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
-                    Toggle("Show Automated", systemImage: "gearshape.2", isOn: $showAutomated)
+                    Picker("Sort", selection: $sortChoice) {
+                        ForEach(ChatSort.allCases) { choice in
+                            Label(choice.title, systemImage: choice.systemImage).tag(choice.rawValue)
+                        }
+                    }
                 } label: {
-                    Label("Filter", systemImage: showAutomated ? "line.3.horizontal.decrease.circle.fill"
-                                                               : "line.3.horizontal.decrease.circle")
+                    Label("Sort", systemImage: "arrow.up.arrow.down.circle")
                 }
-                .accessibilityHint("Cron jobs, Board work, helpers and one-off runs")
+                .accessibilityLabel("Sort chats")
+                .accessibilityValue(sort.title)
             }
         }
+        .onChange(of: gateway.deletedChats) { _, _ in
+            pager.remove { gateway.isDeleted($0) }
+        }
+        .deletingChats($pendingDelete, gateway: { _ in gateway }, profileId: profileId)
+    }
+
+    /// A row, with Delete on a swipe, that loads the next page when the last one shows.
+    private func listed(_ chat: ChatSessionInfo) -> some View {
+        row(chat)
+            .onAppear {
+                if chat.id == pager.chats.last?.id { Task { await load(reset: false) } }
+            }
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                Button("Delete", systemImage: "trash", role: .destructive) { pendingDelete = chat }
+                    .tint(.red)
+            }
     }
 
     @ViewBuilder
     private func row(_ chat: ChatSessionInfo) -> some View {
-        let line = LKChatLine(LKChatLine.Content(chat, withPreview: true, highlighting: searchText), showsCount: true)
+        // Rows stay calm: the count only when sorting by messages, the cost only when sorting by cost.
+        let line = LKChatLine(LKChatLine.Content(chat, withPreview: true, highlighting: searchText),
+                              showsCount: shownSort == .messages, showsCost: shownSort == .cost)
         if chat.current, let openCurrent {
             Button(action: openCurrent) { line }
                 .buttonStyle(.plain)
@@ -103,15 +129,19 @@ struct PastChatsView: View {
             .foregroundStyle(.secondary)
     }
 
-    /// The first page (`reset`), or the next older one while there are more.
+    /// The first page (`reset`), or the next one while there are more.
     private func load(reset: Bool) async {
+        let order = shownSort
         let before = reset ? nil : pager.nextBefore
-        guard reset || (before != nil && !loadingMore) else { return }
+        let offset = reset ? 0 : pager.nextOffset
+        let hasNext = order == .recent ? before != nil : offset != nil
+        guard reset || (hasNext && !loadingMore) else { return }
         if !reset { loadingMore = true }
         defer { loadingMore = false }
         do {
             let page = try await gateway.listChats(in: profileId, query: searchText.isEmpty ? nil : searchText,
-                                                   includeAutomated: showAutomated, before: before)
+                                                   before: order == .recent ? before : nil, sort: order,
+                                                   offset: order == .recent ? nil : offset)
             if reset { pager.reset(with: page) } else { pager.append(page) }
             failure = nil
         } catch is CancellationError {
@@ -123,14 +153,17 @@ struct PastChatsView: View {
     }
 }
 
-/// All Chats' pages: the first, then older ones added as you scroll (each chat once).
+/// All Chats' pages: the first, then the next ones added as you scroll (each chat once).
 struct ChatPager: Equatable {
     var chats: [ChatSessionInfo] = []
     var more = false
     var current: String?
+    /// How many the host has sent (the next `offset`, when sorting by messages or cost).
+    var consumed = 0
 
     mutating func reset(with page: ChatSessionsData) {
         chats = []
+        consumed = 0
         current = page.current
         append(page)
     }
@@ -138,9 +171,20 @@ struct ChatPager: Equatable {
     mutating func append(_ page: ChatSessionsData) {
         let known = Set(chats.map(\.session_id))
         chats += page.chats.filter { !known.contains($0.session_id) }
+        consumed += page.chats.count
         more = (page.more ?? false) && !page.chats.isEmpty
         if let current = page.current { self.current = current }
     }
+
+    /// Chats deleted (here or on another phone): out of the list, and the host's list is one shorter too.
+    mutating func remove(where gone: (ChatSessionInfo) -> Bool) {
+        let before = chats.count
+        chats.removeAll(where: gone)
+        consumed = max(0, consumed - (before - chats.count))
+    }
+
+    /// Where the next page starts when sorting by messages or cost.
+    var nextOffset: Int? { more ? consumed : nil }
 
     /// Where the next page starts: just before the oldest chat here.
     var nextBefore: Double? {
@@ -162,6 +206,8 @@ struct ChatReaderView: View {
     @State private var failure: String?
     @State private var resuming = false
     @State private var askingPermission = false
+    @State private var pendingDelete: ChatSessionInfo?
+    @Environment(\.dismiss) private var dismissReader
     /// What Lekora changed in Hermes' settings, shown for a moment.
     @State private var changed: String?
 
@@ -225,7 +271,15 @@ struct ChatReaderView: View {
                 }
                 .accessibilityElement(children: .combine)
             }
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    Button("Delete", systemImage: "trash", role: .destructive) { pendingDelete = chat }
+                } label: {
+                    Label("More", systemImage: "ellipsis.circle")
+                }
+            }
         }
+        .deletingChats($pendingDelete, gateway: { _ in gateway }, profileId: profileId) { _ in dismissReader() }
         .safeAreaInset(edge: .bottom) {
             if !chat.current {
                 VStack(spacing: LK.Spacing.xs) {
@@ -315,5 +369,58 @@ struct ChatReaderView: View {
                 failure = "Couldn't continue it: \(error.localizedDescription)"
             }
         }
+    }
+}
+
+/// Deleting a chat (owner, 2026-12-23; docs/continuity.md): always asks first, then removes it from
+/// Hermes everywhere (the instance keeps a copy). Lists drop it as soon as it's gone.
+struct ChatDeleting: ViewModifier {
+    @Binding var pending: ChatSessionInfo?
+    /// The instance the chat lives on.
+    let gateway: (ChatSessionInfo) -> GatewayClient?
+    /// For chats without one (older plugins): the agent it belongs to.
+    var profileId: String?
+    var deleted: (ChatSessionInfo) -> Void = { _ in }
+    @State private var failure: String?
+
+    static let title = "Delete this chat?"
+    static let message = "It's removed from Hermes everywhere, including the desktop app. A copy is kept on your Hermes instance."
+
+    func body(content: Content) -> some View {
+        content
+            .alert(Self.title, isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+                   presenting: pending) { chat in
+                Button("Delete", role: .destructive) { delete(chat) }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text(Self.message)
+            }
+            .alert("Couldn't delete the chat", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(failure ?? "")
+            }
+    }
+
+    private func delete(_ chat: ChatSessionInfo) {
+        guard let client = gateway(chat), let agent = chat.profile_id ?? profileId else { return }
+        Task {
+            do {
+                try await client.deleteChat(chat.session_id, in: agent)
+                deleted(chat)
+            } catch let error as HostError {
+                failure = error.reason  // e.g. "Ted is still replying in this chat. Try again when it's done."
+            } catch {
+                failure = error.localizedDescription
+            }
+        }
+    }
+}
+
+extension View {
+    /// Asks "Delete this chat?" for `pending`, then deletes it.
+    func deletingChats(_ pending: Binding<ChatSessionInfo?>, gateway: @escaping (ChatSessionInfo) -> GatewayClient?,
+                       profileId: String? = nil, deleted: @escaping (ChatSessionInfo) -> Void = { _ in }) -> some View {
+        modifier(ChatDeleting(pending: pending, gateway: gateway, profileId: profileId, deleted: deleted))
     }
 }

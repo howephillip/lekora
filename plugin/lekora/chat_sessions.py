@@ -11,20 +11,30 @@ Chats everywhere (docs/continuity.md, protocol §30): with ``records`` (each age
 records, read-only) the lists, search and reading cover every app's conversations, a conversation
 from another app can be continued with Hermes' ``/resume <id> --all`` once the owner allowed it,
 and turns taken in another app on a Lekora chat's current conversation are added to that chat.
+
+Deleting a chat (owner, 2026-12-23): any agent's conversation from any app, with Hermes' own delete
+(the dashboard's). A copy of its words (Hermes' records and Lekora's own saved messages) is written
+to ``<Hermes>/lekora-backups/chats/<agent>/<id>-<UTC time>.json`` first, so a mistaken delete can be
+recovered by hand. The conversation a Lekora chat is on gets a fresh one first (Hermes' own /new).
 """
 
 from __future__ import annotations
 
 import asyncio
 import bisect
+import json
 import logging
+import os
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Optional
 
 from . import notices
-from .continuity import is_automated, one_line, snippet, source_label
+from pathlib import Path
+
+from .continuity import SORTS, is_automated, one_line, snippet, source_label
 
 log = logging.getLogger(__name__)
 
@@ -80,8 +90,15 @@ class ChatSessions:
                  send_command: Optional[Callable[[str, str], Awaitable[Any]]] = None,
                  records: Optional[Any] = None, profiles: Optional[Callable[[], list]] = None,
                  continuity: Optional[Any] = None,
-                 resume_check: Optional[Callable[[str, str], Awaitable[Optional[str]]]] = None) -> None:
+                 resume_check: Optional[Callable[[str, str], Awaitable[Optional[str]]]] = None,
+                 backups: Optional[Path] = None,
+                 confirm_new: Optional[Callable[[str], Awaitable[bool]]] = None) -> None:
         self.store = store
+        # Deleting: where the copy of a deleted chat goes (<Hermes>/lekora-backups/chats), and the answer
+        # to Hermes' "confirm /new?" card when Lekora starts the fresh chat itself (the user confirmed
+        # the delete already).
+        self.backups = Path(backups) if backups is not None else None
+        self.confirm_new = confirm_new
         # Chats everywhere (docs/continuity.md): every agent's Hermes records (continuity.Records),
         # the agents the phone may see, the owner's "continue other apps' chats" setting, and Hermes'
         # own /resume access check (its refusal words, or None when allowed).
@@ -134,12 +151,33 @@ class ChatSessions:
     # ---- for the phone -----------------------------------------------------------------
 
     def list(self, profile_id: str, query: str = "", include_automated: bool = False,
-             before: Optional[float] = None, limit: Optional[int] = None) -> dict:
+             before: Optional[float] = None, limit: Optional[int] = None,
+             sort: Optional[str] = None, offset: Optional[int] = None) -> dict:
         """Every conversation, newest first; with ``query``, only those whose title or messages contain
-        it (with ``match``). With Hermes' records: every app's (§30), paged with ``before``/``limit``."""
+        it (with ``match``). With Hermes' records: every app's (§30), paged with ``before``/``limit``;
+        ``sort`` "messages" or "cost" orders them by most messages or highest cost instead, paged with
+        ``offset``."""
         if self.records is None:
             return {**self._list_lekora(profile_id, query), "more": False}
+        sort = sort if sort in SORTS else "recent"
+        if sort != "recent" and not " ".join(str(query or "").split()):
+            return self._list_ranked(profile_id, include_automated, sort, offset, limit)
         return self._list_everywhere(profile_id, query, include_automated, before, limit)
+
+    def _list_ranked(self, profile_id: str, include_automated: bool, sort: str,
+                     offset: Optional[int], limit: Optional[int]) -> dict:
+        try:
+            limit = min(max(int(limit or PAGE_DEFAULT), 1), PAGE_MAX)
+        except (TypeError, ValueError):
+            limit = PAGE_DEFAULT
+        try:
+            offset = max(int(offset or 0), 0)
+        except (TypeError, ValueError):
+            offset = 0
+        current = self.current(profile_id)
+        rows, more = self.records.ranked(profile_id, include_automated=include_automated, sort=sort,
+                                         limit=limit, offset=offset)
+        return {"current": current, "chats": [self._chat(profile_id, row, current) for row in rows], "more": more}
 
     def _list_lekora(self, profile_id: str, query: str = "") -> dict:
         """Past Chats from Lekora's own chat only (docs/chats.md), when Hermes' records can't be read."""
@@ -211,6 +249,7 @@ class ChatSessions:
             "messages": int(row.get("messages") or 0),
             "current": row["session_id"] == current,
             "active": bool(row.get("active")),
+            **({"cost": round(float(row["cost"]), 6)} if row.get("cost") is not None else {}),
         }
 
     def _page(self, profile_id: str, include_automated: bool, before: Optional[float], want: int,
@@ -422,6 +461,78 @@ class ChatSessions:
             await asyncio.sleep(0.1)
         words = self._hermes_answer(profile_id, mark)
         raise ChatError("RESUME_REFUSED", words or "Hermes didn't switch to that chat. Try again in a moment.")
+
+    # ---- deleting a chat (owner, 2026-12-23) --------------------------------------------
+
+    def saved_of(self, profile_id: str, session_id: str) -> list:
+        """Lekora's own saved messages of a conversation (those tagged with it)."""
+        return [e for e in self.store.events_for_profile(profile_id) if e.payload.get("session") == session_id]
+
+    def _backup(self, profile_id: str, chat: dict) -> Optional[Path]:
+        """A copy of the conversation before it's deleted: Hermes' user and agent messages and
+        Lekora's own saved messages of it, as JSON. Returns the file."""
+        if self.backups is None:
+            return None
+        session_id = chat["session_id"]
+        words = self.records.transcript(profile_id, session_id) if self.records is not None else []
+        saved = self.saved_of(profile_id, session_id)
+        now = datetime.now(timezone.utc)
+        copy = {
+            "kind": "lekora.deleted_chat", "deleted_at": now.isoformat().replace("+00:00", "Z"),
+            "instance_id": self.store.instance_id, "profile_id": profile_id, "session_id": session_id,
+            "chat": chat,
+            "hermes_messages": [{"id": m.get("id"), "role": m.get("role"), "text": m.get("text"),
+                                 "at": _iso(m.get("at"))} for m in words],
+            "lekora_messages": [{"seq": e.seq, "type": e.event_type, "created_at": e.created_at,
+                                 "payload": e.payload} for e in saved],
+        }
+        folder = self.backups / re.sub(r"[^\w.-]", "_", profile_id)
+        folder.mkdir(parents=True, exist_ok=True)
+        name = re.sub(r"[^\w.-]", "_", session_id)[:120] + "-" + now.strftime("%Y%m%dT%H%M%S%fZ") + ".json"
+        path = folder / name
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(copy, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+        os.replace(tmp, path)
+        return path
+
+    async def delete(self, profile_id: str, chat: dict, name: Optional[str] = None) -> dict:
+        """Deletes a conversation everywhere with Hermes' own delete, after saving a copy. The one this
+        agent's Lekora chat is on gets a fresh conversation first (Hermes' own /new). Errors:
+        ``CHAT_ACTIVE`` (a turn is running in it), ``NEW_CHAT_PENDING``, ``UNAVAILABLE``."""
+        session_id = chat["session_id"]
+        if self.records is None or not hasattr(self.records, "delete"):
+            raise ChatError("UNAVAILABLE", "Deleting chats isn't available on this Hermes instance")
+        busy = f"{name or profile_id} is still replying in this chat. Try again when it's done."
+        if chat.get("active"):
+            raise ChatError("CHAT_ACTIVE", busy)
+        if self.current(profile_id) == session_id:
+            # The Lekora chat is on it: a fresh conversation first, as New Chat does.
+            if self.send_command is None:
+                raise ChatError("UNAVAILABLE", "Hermes can't be asked from here")
+            await self.send_command(profile_id, "/new")
+            deadline = time.monotonic() + self.resume_wait
+            confirmed = False
+            while time.monotonic() < deadline and self.current(profile_id) == session_id:
+                if not confirmed and self.confirm_new is not None:
+                    # Hermes asks to confirm /new unless told not to: the delete was confirmed already.
+                    confirmed = bool(await self.confirm_new(profile_id))
+                await asyncio.sleep(0.1)
+            if self.current(profile_id) == session_id:
+                raise ChatError("NEW_CHAT_PENDING",
+                                "Hermes didn't start a fresh chat yet (it may be asking you to confirm in the chat). "
+                                "Nothing was deleted; try again once it has.")
+        backup = await asyncio.to_thread(self._backup, profile_id, chat)
+        result = await asyncio.to_thread(self.records.delete, profile_id, session_id)
+        if result == "active":
+            if backup is not None:
+                backup.unlink(missing_ok=True)  # nothing was deleted: no copy needed
+            raise ChatError("CHAT_ACTIVE", busy)
+        removed = self.store.delete_session_events(profile_id, session_id)
+        self._cache.pop(profile_id, None)
+        self._overview_cache.clear()
+        log.info("Lekora: deleted %s's chat %s (Hermes: %s; %d Lekora messages; copy at %s)",
+                 profile_id, session_id, result, removed, backup)
+        return {"session_id": session_id, "backup": str(backup) if backup else None}
 
     def _hermes_answer(self, profile_id: str, after_seq: int) -> Optional[str]:
         """Hermes' newest reply in this agent's chat since ``after_seq`` (its answer to a command)."""

@@ -72,6 +72,16 @@ final class FakeHost: @unchecked Sendable {
     var otherAppSessions: Set<String> = []
     /// Conversations Hermes refuses to resume, with its words.
     var refusedSessions: [String: String] = [:]
+    /// Deleting chats (owner, 2026-12-23): what was asked, and chats Hermes refuses to delete
+    /// (a turn is running in them), with the plugin's words.
+    var deletedSessions: [(profile: String?, session: String)] = []
+    var activeSessions: [String: String] = [:]
+
+    /// Another phone deleted a chat.
+    func sendChatDeleted(_ sessionId: String, profile: String) {
+        lock.lock(); let open = connections.filter { $0.state == .ready }; lock.unlock()
+        for connection in open { send(type: "chat.deleted", data: ["session_id": sessionId], profileId: profile, on: connection) }
+    }
 
     /// `chats.list` as §30 describes it: filtered, searched and paged.
     private func chatsPage(_ data: [String: Any]) -> [String: Any] {
@@ -89,6 +99,15 @@ final class FakeHost: @unchecked Sendable {
                 chat["match"] = hit
                 return chat
             }
+        }
+        let sort = query == nil ? data["sort"] as? String ?? "recent" : "recent"
+        if sort == "messages" || sort == "cost" {
+            let key = sort == "cost" ? "cost" : "messages"
+            func size(_ chat: [String: Any]) -> Double { (chat[key] as? Double) ?? Double(chat[key] as? Int ?? 0) }
+            found.sort { size($0) != size($1) ? size($0) > size($1) : when($0) > when($1) }
+            let offset = data["offset"] as? Int ?? 0
+            let page = Array(found.dropFirst(offset).prefix(limit))
+            return ["current": currentChat, "chats": page, "more": found.count > offset + limit]
         }
         if let before { found = found.filter { when($0) < before } }
         found.sort { when($0) > when($1) }
@@ -997,6 +1016,32 @@ final class FakeHost: @unchecked Sendable {
         case "chats.list":
             send(type: "chats.list.result", id: id, data: chatsPage(data),
                  profileId: message["profile_id"] as? String, on: connection)
+
+        case "chat.delete":
+            let sid = data["session_id"] as? String ?? ""
+            let profile = message["profile_id"] as? String
+            if let words = activeSessions[sid] {
+                send(error: "CHAT_ACTIVE", reason: words, id: id, on: connection, close: false)
+                return
+            }
+            guard chats.contains(where: { $0["session_id"] as? String == sid })
+                    || everyChat.contains(where: { $0["session_id"] as? String == sid }) else {
+                send(error: "UNKNOWN_CHAT", reason: "That chat isn't one of this agent's", id: id, on: connection, close: false)
+                return
+            }
+            deletedSessions.append((profile, sid))
+            chats.removeAll { $0["session_id"] as? String == sid }
+            everyChat.removeAll { $0["session_id"] as? String == sid }
+            overview = overview.map { agent in
+                var agent = agent
+                let all = ([agent["latest"]].compactMap { $0 as? [String: Any] } + (agent["recent"] as? [[String: Any]] ?? []))
+                    .filter { $0["session_id"] as? String != sid }
+                agent["latest"] = all.first ?? NSNull()
+                agent["recent"] = Array(all.dropFirst())
+                return agent
+            }
+            if sid == currentChat { currentChat = "s_fresh" }  // Hermes' /new first
+            send(type: "chat.delete.result", id: id, data: ["session_id": sid], profileId: profile, on: connection)
 
         case "chats.overview":
             send(type: "chats.overview.result", id: id, data: ["agents": overview], on: connection)

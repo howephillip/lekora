@@ -320,7 +320,9 @@ class LekoraService:
                     read=config_read, write=config_write,
                     backup=RoutingConfig(hermes_home / "lekora-backups" / "config").backup,
                     refresh=self._continuity_refresh),
-                resume_check=self._resume_check)
+                resume_check=self._resume_check,
+                backups=hermes_home / "lekora-backups" / "chats",
+                confirm_new=lambda profile_id: self.prompts.confirm_waiting(profile_id, "/new"))
             self._store.session_tagger = self.gateway.chats.current
         from .artifacts import Artifacts
         self.gateway.artifacts = Artifacts(self._store, self.gateway.publish_artifact_message,

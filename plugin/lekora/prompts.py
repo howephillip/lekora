@@ -383,6 +383,17 @@ class Prompts:
             await self._gw().publish_message(live.chat_id, reply, role="system")
         return status
 
+    async def confirm_waiting(self, chat_id: str, command: str) -> bool:
+        """Answers "once" for Hermes' waiting confirmation of ``command`` in this chat: used only when
+        Lekora sent the command itself for something the user already confirmed in the app (deleting
+        the chat it's on starts a fresh one with /new). True when one was answered."""
+        for live in list(self._live.values()):
+            text = f"{live.card.get('title') or ''} {live.card.get('description') or ''}"
+            if live.chat_id == chat_id and live.kind == "confirm" and command in text:
+                await self._answer_confirm(live, {"choice": "once"})
+                return True
+        return False
+
     async def _answer_confirm(self, live: _Live, data: dict) -> str:
         choice = data.get("choice")
         if choice not in CONFIRM_CHOICES:

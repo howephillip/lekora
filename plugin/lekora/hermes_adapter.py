@@ -495,7 +495,25 @@ class LekoraAdapter(BasePlatformAdapter):
                 return self._session_key_for(profile_id)
             except Exception:
                 return None
-        return HermesRecords(self._profile_home, lekora_key=key)
+        def writer(profile_id: str):
+            """The running gateway's own SessionDB for this agent (Hermes' authority for its home), so a
+            delete goes through the one writer Hermes already has. None: open one normally."""
+            runner = self.gateway_runner
+            if runner is None:
+                return None
+            from gateway.session_authorities import authority_for_home
+            authority = authority_for_home(runner, self._profile_home(profile_id))
+            return getattr(authority, "db", None)
+
+        def deleted(profile_id: str, session_id: str) -> None:
+            """After Hermes deleted a conversation: drop the gateway's routing entries for it, as Hermes'
+            own API delete does, or the next message on such a route would bring it back."""
+            runner = self.gateway_runner
+            store = getattr(runner, "session_store", None) if runner is not None else None
+            remove = getattr(store, "remove_by_session_id", None)
+            if callable(remove):
+                remove(session_id)
+        return HermesRecords(self._profile_home, lekora_key=key, writer=writer, deleted=deleted)
 
     async def _resume_check(self, profile_id: str, session_id: str) -> Optional[str]:
         """Hermes' own /resume access check for ``/resume <id> --all`` from this agent's Lekora chat

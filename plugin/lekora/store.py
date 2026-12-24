@@ -675,6 +675,17 @@ class Store:
                 (self.instance_id, profile_id)).fetchall()
         return [self._event(r) for r in rows]
 
+    def delete_session_events(self, profile_id: str, session_id: str) -> int:
+        """Removes Lekora's saved messages of one deleted Hermes conversation (those tagged with it;
+        a copy was written first). Returns how many."""
+        with self._lock:
+            cur = self._db.execute(
+                "DELETE FROM events WHERE instance_id = ? AND profile_id = ? "
+                "AND json_extract(payload_json, '$.session') = ?",
+                (self.instance_id, profile_id, session_id))
+            self._db.commit()
+            return cur.rowcount
+
     # ---- app settings (docs/voice.md) ------------------------------------------
 
     def get_app_setting(self, profile_id: str, key: str) -> Any:

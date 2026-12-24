@@ -176,6 +176,11 @@ public struct ChatTimeline: Equatable {
         completeProfiles.remove(profileId)
     }
 
+    /// Drops a deleted conversation's messages (the host keeps a copy).
+    public mutating func removeEntries(for profileId: String, session: String) {
+        entries.removeAll { $0.profileId == profileId && $0.session == session }
+    }
+
     /// Live text of a reply being written. Empty text drops the bubble.
     public mutating func applyDraft(draftId: String, profileId: String, text: String, speaker: String? = nil) {
         if let index = entries.firstIndex(where: { $0.id == draftId }) {

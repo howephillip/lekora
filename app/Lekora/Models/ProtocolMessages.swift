@@ -1630,12 +1630,14 @@ public struct ChatSessionInfo: Codable, Equatable, Hashable, Identifiable, Senda
     public let active: Bool?
     /// Searching: the words that matched.
     public let match: String?
+    /// What it cost in USD, as Hermes counts it (absent when Hermes has no figure, or from older plugins).
+    public let cost: Double?
     public var id: String { (instance_id ?? "") + "/" + (profile_id ?? "") + "/" + session_id }
 
     public init(instance_id: String? = nil, profile_id: String? = nil, session_id: String, title: String? = nil,
                 preview: String? = nil, source: String? = nil, source_label: String? = nil, automated: Bool? = nil,
                 started_at: Double? = nil, last_at: Double? = nil, messages: Int = 0, current: Bool = false,
-                active: Bool? = nil, match: String? = nil) {
+                active: Bool? = nil, match: String? = nil, cost: Double? = nil) {
         self.instance_id = instance_id
         self.profile_id = profile_id
         self.session_id = session_id
@@ -1650,9 +1652,16 @@ public struct ChatSessionInfo: Codable, Equatable, Hashable, Identifiable, Senda
         self.current = current
         self.active = active
         self.match = match
+        self.cost = cost
     }
 
     public var name: String { title ?? preview ?? "Untitled chat" }
+    /// The cost as shown: "$0.42" (under a cent: "<$0.01"); nil without a figure.
+    public var costLabel: String? {
+        guard let cost else { return nil }
+        if cost > 0 && cost < 0.01 { return "<$0.01" }
+        return String(format: "$%.2f", cost)
+    }
     public var lastDate: Date? { (last_at ?? started_at).map { Date(timeIntervalSince1970: $0) } }
     /// Started in another app (Desktop, Terminal, Telegram, …), not in Lekora.
     public var isFromOtherApp: Bool { source.map { $0 != "lekora" } ?? false }
@@ -1683,6 +1692,29 @@ struct ChatsQuery: Codable {
     var include_automated: Bool? = nil
     var before: Double? = nil
     var limit: Int? = nil
+    /// "recent" (default), "messages" or "cost" (§30, 2026-12-23); the last two page with `offset`.
+    var sort: String? = nil
+    var offset: Int? = nil
+}
+
+/// All Chats' order (owner, 2026-12-23): newest, most messages, highest cost.
+public enum ChatSort: String, CaseIterable, Identifiable, Sendable {
+    case recent, messages, cost
+    public var id: String { rawValue }
+    public var title: String {
+        switch self {
+        case .recent: return "Newest"
+        case .messages: return "Most Messages"
+        case .cost: return "Highest Cost"
+        }
+    }
+    public var systemImage: String {
+        switch self {
+        case .recent: return "clock"
+        case .messages: return "bubble.left.and.bubble.right"
+        case .cost: return "dollarsign.circle"
+        }
+    }
 }
 struct ChatHistoryResult: Codable { let session_id: String; let messages: [ChatMessageData] }
 

@@ -408,6 +408,16 @@ class Demo:
             return True
 
         async def confirm(session_key, confirm_id, choice):
+            # /new confirmed: the chat moves to a fresh conversation (as Hermes does), so deleting
+            # the chat Lekora is on works here too (docs/continuity.md).
+            pid, demo.pending_new = getattr(demo, "pending_new", None), None
+            if choice == "cancel":
+                return True, "Cancelled /new."
+            if pid:
+                import time as _time
+                fresh = f"lk-{pid}-{int(_time.time() * 1000)}"
+                demo.chats.add(pid, fresh, "lekora", None, [], started_at=_time.time())
+                demo.chats.current_ids[pid] = fresh
             return True, "New conversation started."
         return Resolvers(approve=approve, answer=answer, approval_timeout=lambda: 300, confirm=confirm)
 
@@ -454,6 +464,7 @@ class Demo:
         elif cmd == "yolo":
             st["yolo"] = not st["yolo"]
         elif cmd == "new":
+            self.pending_new = pid
             await self.svc.prompts.ask_confirm(pid, "demo", "Start a new conversation?",
                                                "This ends the current chat. Earlier chats stay in Past Chats.", "demo-c")
             return
@@ -481,16 +492,19 @@ def demo_chats():
         ("user", "Find tee times for Saturday morning near the lake, two players."),
         ("assistant", "Lakeside has 7:40 and 8:10, Pine Hollow has 9:00. All under $60 each."),
         ("user", "Hold the 8:10 at Lakeside if you can."),
-        ("assistant", "I can't book without your card, but 8:10 is still open. Want me to keep an eye on it?")], 25 * 60)
+        ("assistant", "I can't book without your card, but 8:10 is still open. Want me to keep an eye on it?")], 25 * 60,
+        cost=0.42)
     add("default", "tui-invoices", "tui", "Invoice script", [
         ("user", "Why does the invoice export skip December?"),
-        ("assistant", "The date filter ends on the 30th. I changed it to the end of the month and re-ran it.")], 3 * h)
+        ("assistant", "The date filter ends on the 30th. I changed it to the end of the month and re-ran it.")], 3 * h,
+        cost=1.87)
     add("default", "tg-dentist", "telegram", None, [
         ("user", "remind me to book the dentist next week"),
         ("assistant", "Reminder set for Monday at 9:00.")], day + 2 * h)
     add("default", "desk-taxes", "desktop", "Tax documents checklist", [
         ("user", "What do I need for the tax appointment?"),
-        ("assistant", "Payslips, the mortgage statement, receipts for donations, and last year's return.")], 4 * day)
+        ("assistant", "Payslips, the mortgage statement, receipts for donations, and last year's return.")], 4 * day,
+        cost=0.06)
     add("scout", "tg-cafe", "telegram", "Cafe with wifi", [
         ("user", "any cafe near the station open after 8pm?"),
         ("assistant", "Night Owl Espresso, open until 11, 3 minutes from the north exit.")], 5 * h)
@@ -506,7 +520,15 @@ def demo_chats():
     add("atlas", "hermes-app-1", "hermes_app", "Train times", [
         ("user", "Trains to Port Ellis on Saturday morning?"),
         ("assistant", "08:12 and 09:40, both direct, about 2 hours.")], 3 * day)
-    # Automated runs, hidden unless "Show Automated" is on.
+    # A long one, for Most Messages.
+    add("default", "desk-recipes", "desktop", "Week of dinners", [
+        ("user" if i % 2 == 0 else "assistant", line) for i, line in enumerate([
+            "Plan five dinners for next week, nothing over 40 minutes.", "Mon: lemon pasta. Tue: tacos. Wed: curry.",
+            "Swap Wednesday for something without coconut.", "Wed: miso salmon with rice.",
+            "And Thursday and Friday?", "Thu: shakshuka. Fri: homemade pizza.",
+            "Make a shopping list.", "Done: 18 items, grouped by aisle.",
+            "Add breakfast for two days.", "Added overnight oats and eggs on toast."])], 6 * day, cost=0.31)
+    # Automated runs (cron, Board work, helpers): hidden in the app.
     for i in range(4):
         add("default", f"cron-brief-{i}", "cron", f"Morning brief · day {i + 1}",
             [("assistant", f"Morning brief: 3 meetings, 2 emails need a reply, dry and {12 + i}°C.")], i * day + 4 * h)

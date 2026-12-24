@@ -1600,12 +1600,16 @@ public final class GatewayClient: ObservableObject {
         }
     }
 
-    /// One agent's conversations from every app, newest first (All Chats). `before` pages back.
+    /// One agent's conversations from every app (All Chats): newest first, paged back with `before`;
+    /// or by most messages / highest cost (`sort`), paged with `offset`.
     public func listChats(in profileId: String, query: String? = nil, includeAutomated: Bool = false,
-                          before: Double? = nil, limit: Int = 50) async throws -> ChatSessionsData {
+                          before: Double? = nil, limit: Int = 50, sort: ChatSort = .recent,
+                          offset: Int? = nil) async throws -> ChatSessionsData {
         let got = try await request(type: "chats.list", profileId: profileId,
                                     data: ChatsQuery(query: query, include_automated: includeAutomated,
-                                                     before: before, limit: limit),
+                                                     before: before, limit: limit,
+                                                     sort: sort == .recent ? nil : sort.rawValue,
+                                                     offset: sort == .recent ? nil : offset),
                                     reply: ChatSessionsData.self, timeout: 30)
         return ChatSessionsData(current: got.current, chats: got.chats.map { stamped($0, profileId: profileId) },
                                 more: got.more)
@@ -1647,6 +1651,42 @@ public final class GatewayClient: ObservableObject {
             return .needsPermission(error.reason)
         }
         return .continued(changed: changed)
+    }
+
+    /// Chats deleted while this connection is up ("<agent>/<chat id>"), here or on another phone:
+    /// lists drop them straight away (All Chats, search results).
+    @Published public private(set) var deletedChats: Set<String> = []
+
+    public static func deletedKey(profileId: String, sessionId: String) -> String { profileId + "/" + sessionId }
+
+    public func isDeleted(_ chat: ChatSessionInfo) -> Bool {
+        guard let profileId = chat.profile_id else { return false }
+        return deletedChats.contains(Self.deletedKey(profileId: profileId, sessionId: chat.session_id))
+    }
+
+    /// Deletes a chat from Hermes everywhere (Hermes' own delete; the instance keeps a copy first).
+    /// The chat Lekora is on gets a fresh one first. Errors: `CHAT_ACTIVE` (the agent is still replying).
+    public func deleteChat(_ sessionId: String, in profileId: String) async throws {
+        _ = try await request(type: "chat.delete", profileId: profileId, data: ChatSessionRef(session_id: sessionId),
+                              reply: ChatSessionRef.self, timeout: 40)
+        let wasCurrent = currentChat[profileId] == sessionId
+        chatDeleted(sessionId, in: profileId)
+        if wasCurrent { await loadChats(for: profileId) }  // the fresh conversation it's on now
+        await loadOverview()
+    }
+
+    /// Gone from Hermes (here or on another phone): out of every list and the chat.
+    private func chatDeleted(_ sessionId: String, in profileId: String) {
+        deletedChats.insert(Self.deletedKey(profileId: profileId, sessionId: sessionId))
+        if let overview = chatsOverview[profileId] {
+            let left = ([overview.latest].compactMap { $0 } + overview.recent).filter { $0.session_id != sessionId }
+            chatsOverview[profileId] = AgentChatsOverview(profile_id: profileId, latest: left.first,
+                                                          recent: Array(left.dropFirst()))
+        }
+        pastChats[profileId]?.removeAll { $0.session_id == sessionId }
+        timeline.removeEntries(for: profileId, session: sessionId)
+        if currentChat[profileId] == sessionId { currentChat[profileId] = nil }
+        cacheChanged()
     }
 
     /// A summary always says which instance and agent it's from (older plugins leave them out).
@@ -1976,6 +2016,12 @@ public final class GatewayClient: ObservableObject {
         case "profiles.changed":
             guard let envelope = try? decoder.decode(Envelope<ProfilesChangedData>.self, from: data) else { return }
             applyProfiles(envelope.data.profiles)
+        case "chat.deleted":
+            // Deleted on another phone (docs/continuity.md).
+            guard let envelope = try? decoder.decode(Envelope<ChatSessionRef>.self, from: data),
+                  let profileId = envelope.profile_id else { return }
+            chatDeleted(envelope.data.session_id, in: profileId)
+            Task { await loadOverview() }
         case "chat.message":
             guard let envelope = try? decoder.decode(Envelope<ChatMessageData>.self, from: data) else { return }
             currentSeq = max(currentSeq, envelope.data.seq)

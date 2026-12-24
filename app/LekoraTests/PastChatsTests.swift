@@ -161,7 +161,7 @@ final class ContinuityTests: XCTestCase {
         XCTAssertEqual(asked?["limit"] as? Int, 2)
 
         let all = try await gateway.listChats(in: "default", includeAutomated: true)
-        XCTAssertTrue(all.chats.contains { $0.session_id == "cron" && $0.automated == true }, "Show Automated brings them in")
+        XCTAssertTrue(all.chats.contains { $0.session_id == "cron" && $0.automated == true }, "include_automated still works (the app no longer asks for it)")
         let searched = try await gateway.listChats(in: "default", query: "thr")
         XCTAssertEqual(searched.chats.map(\.session_id), ["s3"])
         XCTAssertEqual(searched.chats.first?.match, "Three")
@@ -289,5 +289,172 @@ final class NewChatFollowsTests: XCTestCase {
         host.pushMessage(["seq": 50, "role": "system", "text": "New session started.", "rev": 500, "session": "s_fresh"], profile: "default")
         let moved = await waitUntil { gateway.currentChat["default"] == "s_fresh" }
         XCTAssertTrue(moved, "Hermes' own notice of a new chat (a system message) moves the chat to it")
+    }
+}
+
+
+/// Deleting a chat and sorting All Chats (owner, 2026-12-23; docs/continuity.md, protocol.md §30).
+@MainActor
+final class ChatDeleteTests: XCTestCase {
+    private let now = 1_800_000_000.0
+
+    private func chat(_ id: String, title: String, at: Double, messages: Int = 4, cost: Double? = nil,
+                      current: Bool = false) -> [String: Any] {
+        var chat: [String: Any] = ["session_id": id, "title": title, "source": "desktop", "source_label": "Desktop",
+                                   "automated": false, "started_at": at - 600, "last_at": at, "messages": messages,
+                                   "current": current, "active": false, "profile_id": "default"]
+        if let cost { chat["cost"] = cost }
+        return chat
+    }
+
+    private func connect(_ host: FakeHost) async throws -> GatewayClient {
+        host.profiles = [["profile_id": "default", "name": "Ted", "avatar": "sparkles"]]
+        try await host.start()
+        let store = InMemoryCredentialStore()
+        try SavedHost(instanceId: host.instanceId, instanceName: host.instanceName, deviceId: "dev_1",
+                      deviceToken: host.acceptedDeviceToken, endpoints: [host.endpoint],
+                      enabledProfileIds: ["default"], activeProfileId: "default").save(to: store)
+        let gateway = GatewayClient(keychain: store, requireTLS: false)
+        await gateway.resumeSavedSession()
+        return gateway
+    }
+
+    func testDeleteRemovesTheChatFromHomeAllChatsAndTheChat() async throws {
+        let host = try FakeHost()
+        defer { host.stop() }
+        let desk = chat("s_desk", title: "Tickets refactor", at: now)
+        let golf = chat("s_golf", title: "Golf", at: now - 60)
+        host.chats = [desk, golf]
+        host.overview = [["profile_id": "default", "latest": desk, "recent": [golf]]]
+        let gateway = try await connect(host)
+        await gateway.loadOverview()
+        XCTAssertEqual(gateway.chatsOverview["default"]?.latest?.session_id, "s_desk")
+
+        var pager = ChatPager()
+        pager.reset(with: try await gateway.listChats(in: "default"))
+        try await gateway.deleteChat("s_desk", in: "default")
+
+        let asked = host.received(type: "chat.delete").last
+        XCTAssertEqual((asked?["data"] as? [String: Any])?["session_id"] as? String, "s_desk")
+        XCTAssertEqual(asked?["profile_id"] as? String, "default", "rule 6: which agent's chat")
+        XCTAssertEqual(gateway.chatsOverview["default"]?.latest?.session_id, "s_golf", "gone from Home right away")
+        let gone = try XCTUnwrap(pager.chats.first { $0.session_id == "s_desk" })
+        XCTAssertTrue(gateway.isDeleted(gone))
+        pager.remove { gateway.isDeleted($0) }
+        XCTAssertEqual(pager.chats.map(\.session_id), ["s_golf"], "gone from All Chats right away")
+    }
+
+    func testDeletedOnAnotherPhoneDropsItHereToo() async throws {
+        let host = try FakeHost()
+        defer { host.stop() }
+        let desk = chat("s_desk", title: "Tickets refactor", at: now)
+        host.overview = [["profile_id": "default", "latest": desk, "recent": []]]
+        host.currentChat = "s_desk"
+        host.chatHistory = ["s_desk": [["seq": 5, "role": "user", "text": "said there", "rev": 50, "session": "s_desk"]]]
+        let gateway = try await connect(host)
+        await gateway.loadOverview()
+        await gateway.loadChats(for: "default")
+        XCTAssertTrue(gateway.timeline.entries(for: "default").contains { $0.text == "said there" })
+
+        host.overview = [["profile_id": "default", "recent": []]]
+        host.sendChatDeleted("s_desk", profile: "default")
+        let dropped = await waitUntil { gateway.chatsOverview["default"]?.latest == nil }
+        XCTAssertTrue(dropped)
+        XCTAssertTrue(gateway.deletedChats.contains(GatewayClient.deletedKey(profileId: "default", sessionId: "s_desk")))
+        XCTAssertFalse(gateway.timeline.entries(for: "default").contains { $0.text == "said there" }, "its messages leave the chat")
+        XCTAssertNil(gateway.currentChat["default"])
+    }
+
+    func testAChatStillReplyingIsRefusedWithThePlainReason() async throws {
+        let host = try FakeHost()
+        defer { host.stop() }
+        host.chats = [chat("s_busy", title: "Busy", at: now)]
+        host.activeSessions = ["s_busy": "Ted is still replying in this chat. Try again when it's done."]
+        let gateway = try await connect(host)
+        do {
+            try await gateway.deleteChat("s_busy", in: "default")
+            XCTFail("should be refused")
+        } catch let error as HostError {
+            XCTAssertEqual(error.code, "CHAT_ACTIVE")
+            XCTAssertEqual(error.reason, "Ted is still replying in this chat. Try again when it's done.")
+        }
+        XCTAssertTrue(gateway.deletedChats.isEmpty, "nothing removed")
+    }
+
+    func testDeletingTheChatLekoraIsOnMovesToTheFreshOne() async throws {
+        let host = try FakeHost()
+        defer { host.stop() }
+        host.currentChat = "s_now"
+        host.chats = [chat("s_now", title: "Now", at: now, current: true)]
+        let gateway = try await connect(host)
+        await gateway.loadChats(for: "default")
+        XCTAssertEqual(gateway.currentChat["default"], "s_now")
+        try await gateway.deleteChat("s_now", in: "default")
+        XCTAssertEqual(gateway.currentChat["default"], "s_fresh", "the plugin started a fresh chat first")
+    }
+
+    func testTheConfirmationSaysWhatHappens() {
+        XCTAssertEqual(ChatDeleting.title, "Delete this chat?")
+        XCTAssertEqual(ChatDeleting.message,
+                       "It's removed from Hermes everywhere, including the desktop app. A copy is kept on your Hermes instance.")
+    }
+
+    // MARK: - Sorting
+
+    func testSortSendsTheRightOrderAndPagesWithOffset() async throws {
+        let host = try FakeHost()
+        defer { host.stop() }
+        host.chats = [chat("a", title: "A", at: now, messages: 2, cost: 0.05),
+                      chat("b", title: "B", at: now - 10, messages: 40, cost: 1.5),
+                      chat("c", title: "C", at: now - 20, messages: 12, cost: 0.42)]
+        let gateway = try await connect(host)
+
+        var pager = ChatPager()
+        pager.reset(with: try await gateway.listChats(in: "default", limit: 2, sort: .messages, offset: 0))
+        var asked = host.received(type: "chats.list").last?["data"] as? [String: Any]
+        XCTAssertEqual(asked?["sort"] as? String, "messages")
+        XCTAssertEqual(asked?["offset"] as? Int, 0)
+        XCTAssertEqual(pager.chats.map(\.session_id), ["b", "c"])
+        XCTAssertEqual(pager.nextOffset, 2)
+        pager.append(try await gateway.listChats(in: "default", limit: 2, sort: .messages, offset: pager.nextOffset))
+        XCTAssertEqual(pager.chats.map(\.session_id), ["b", "c", "a"])
+        XCTAssertNil(pager.nextOffset)
+
+        let byCost = try await gateway.listChats(in: "default", sort: .cost, offset: 0)
+        asked = host.received(type: "chats.list").last?["data"] as? [String: Any]
+        XCTAssertEqual(asked?["sort"] as? String, "cost")
+        XCTAssertEqual(byCost.chats.map(\.session_id), ["b", "c", "a"])
+        XCTAssertEqual(byCost.chats.map(\.costLabel), ["$1.50", "$0.42", "$0.05"])
+
+        _ = try await gateway.listChats(in: "default")
+        asked = host.received(type: "chats.list").last?["data"] as? [String: Any]
+        XCTAssertNil(asked?["sort"], "newest: the default, left out for older plugins")
+        XCTAssertNil(asked?["offset"])
+        XCTAssertEqual(asked?["include_automated"] as? Bool, false, "automated runs stay hidden")
+    }
+
+    func testPagerOffsetFollowsDeletions() {
+        var pager = ChatPager()
+        pager.reset(with: ChatSessionsData(current: nil, chats: [ChatSessionInfo(session_id: "a"), ChatSessionInfo(session_id: "b")],
+                                           more: true))
+        XCTAssertEqual(pager.nextOffset, 2)
+        pager.remove { $0.session_id == "a" }
+        XCTAssertEqual(pager.nextOffset, 1, "the host's list is one shorter too")
+    }
+
+    func testCostLabels() {
+        XCTAssertEqual(ChatSessionInfo(session_id: "x", cost: 0.004).costLabel, "<$0.01")
+        XCTAssertEqual(ChatSessionInfo(session_id: "x", cost: 0).costLabel, "$0.00")
+        XCTAssertNil(ChatSessionInfo(session_id: "x").costLabel)
+        XCTAssertEqual(ChatSort.allCases.map(\.title), ["Newest", "Most Messages", "Highest Cost"])
+    }
+
+    func testNoShowAutomatedLeft() throws {
+        // The owner dropped Show Automated (2026-12-23): nothing in All Chats offers it any more.
+        let source = try String(contentsOf: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Lekora/Views/Chat/PastChatsView.swift"), encoding: .utf8)
+        XCTAssertFalse(source.contains("Show Automated"))
+        XCTAssertTrue(source.contains("ChatSort.allCases"))
     }
 }

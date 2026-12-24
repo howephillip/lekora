@@ -370,6 +370,20 @@ async def test_confirmation_runs_through_hermes(gw, store, prompts, confirmer, c
     await ws.close()
 
 
+async def test_lekoras_own_new_is_confirmed_once_for_a_delete(gw, store, prompts, confirmer):
+    """Deleting the chat Lekora is on sends /new itself; the user confirmed the delete, so Hermes'
+    "confirm /new?" card is answered once (only a waiting /new card in that chat)."""
+    calls, confirm = confirmer
+    prompts.resolvers.confirm = confirm
+    assert await prompts.confirm_waiting("assistant", "/new") is False, "nothing waiting"
+    await ask_confirm(prompts)
+    assert await prompts.confirm_waiting("coder", "/new") is False, "another chat's card is left alone"
+    assert await prompts.confirm_waiting("assistant", "/undo") is False, "another command's card is left alone"
+    assert await prompts.confirm_waiting("assistant", "/new") is True
+    assert calls == [("sess-1", "7", "once")]
+    assert await prompts.confirm_waiting("assistant", "/new") is False, "answered once"
+
+
 async def test_confirmation_hermes_dropped_is_expired(gw, store, prompts, confirmer):
     calls, confirm = confirmer
     prompts.resolvers.confirm = confirm

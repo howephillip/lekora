@@ -31,6 +31,8 @@ public struct AgentsHomeView: View {
     /// Search across every agent's chats (docs/continuity.md).
     @State private var searchText = ""
     @State private var searchResults: [ChatSessionInfo]?
+    /// A chat to delete, once confirmed (press and hold a chat).
+    @State private var pendingChatDelete: ChatSessionInfo?
     @State private var searching = false
     @Environment(\.scenePhase) private var scenePhase
     /// The computer an agent is being added to / whose agents are being managed.
@@ -245,6 +247,9 @@ public struct AgentsHomeView: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .lkScreenBackground()
+            .deletingChats($pendingChatDelete, gateway: { chat in chat.instance_id.flatMap { hosts.client(for: $0) } }) { chat in
+                searchResults?.removeAll { $0.id == chat.id }
+            }
             .navigationTitle("Agents")
             .navigationSubtitle(subtitle)
             // One search for every agent's chats, on every instance (docs/continuity.md).
@@ -283,10 +288,13 @@ public struct AgentsHomeView: View {
     private var searchList: some View {
         if connectedClients.isEmpty {
             searchNote("Search needs a connection to your Hermes instance.")
-        } else if let results = searchResults, !results.isEmpty {
+        } else if let results = searchResults?.filter({ !isDeleted($0) }), !results.isEmpty {
             ForEach(results) { chat in
                 Button { open(chat) } label: { searchRow(chat) }
                     .buttonStyle(.plain)
+                    .contextMenu {
+                        Button("Delete", systemImage: "trash", role: .destructive) { pendingChatDelete = chat }
+                    }
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets(top: LK.Spacing.xs, leading: LK.Spacing.lg,
                                               bottom: LK.Spacing.xs, trailing: LK.Spacing.lg))
@@ -298,6 +306,11 @@ public struct AgentsHomeView: View {
         } else {
             searchNote("No chats with “\(searchQuery)”.")
         }
+    }
+
+    /// Deleted (here or on another phone) since the results came.
+    private func isDeleted(_ chat: ChatSessionInfo) -> Bool {
+        chat.instance_id.flatMap { hosts.client(for: $0) }?.isDeleted(chat) ?? false
     }
 
     private func searchNote(_ text: String) -> some View {
@@ -499,7 +512,9 @@ public struct AgentsHomeView: View {
             if !lines.isEmpty {
                 LKAgentChatList(lines, open: { id in
                     if let chat = chats.first(where: { $0.id == id }) { open(chat) }
-                }, openAll: { path = [.allChats(key)] })
+                }, openAll: { path = [.allChats(key)] }, delete: { id in
+                    pendingChatDelete = chats.first { $0.id == id }
+                })
                 .padding(.leading, LKAgentChatList.indent)
                 .padding(.bottom, LK.Spacing.sm)
             }

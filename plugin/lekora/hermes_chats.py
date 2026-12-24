@@ -14,6 +14,12 @@ on Hermes upgrades (tests/test_continuity_hermes.py runs against the real thing)
 counts as active only while it has a label and the stamp is under three minutes old (a crashed run
 leaves a stale label; the age check keeps it from showing as active forever). Hermes doesn't record
 whether a conversation is merely open in another app, so that isn't reported.
+
+Deleting (owner, 2026-12-23) is the one write: Hermes' own ``SessionDB.delete_session(id,
+exclude_active_write_guards=True, include_compression_chain=True)``, as its dashboard deletes a
+conversation (the whole compression chain, its delegate runs, its transcript files under
+``<home>/sessions``), never while a turn holds the conversation's lease. Inside the gateway it runs on
+the gateway's own SessionDB for that agent (``writer``); otherwise on a normally opened one.
 """
 
 from __future__ import annotations
@@ -26,11 +32,13 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .continuity import AUTOMATED_SOURCES, one_line, snippet
+from .continuity import AUTOMATED_SOURCES, cost_of, one_line, rank_key, snippet
 
 log = logging.getLogger(__name__)
 
 ACTIVE_SECONDS = 180
+RANK_SECONDS = 30       # the "messages"/"cost" order is kept this long, so paging on through it stays steady
+RANK_MAX = 50_000       # conversations looked at for those sorts
 _RETRIES = 3
 _SAID = ("role IN ('user','assistant') AND display_kind IS NULL AND COALESCE(content, '') != ''"
          " AND (active = 1 OR compacted = 1)")
@@ -66,10 +74,17 @@ class HermesRecords:
 
     def __init__(self, home_of: Callable[[str], Path],
                  lekora_key: Callable[[str], Optional[str]] = lambda profile_id: None,
-                 clock: Callable[[], float] = time.time) -> None:
+                 clock: Callable[[], float] = time.time,
+                 writer: Optional[Callable[[str], Any]] = None,
+                 deleted: Optional[Callable[[str, str], Any]] = None) -> None:
         self._home_of = home_of
         self._lekora_key = lekora_key   # this agent's Lekora chat key: other agents' Lekora chats aren't its own
         self._clock = clock
+        # Deleting: the running gateway's own SessionDB for an agent (None: open one), and what the
+        # gateway does after Hermes deleted a conversation (drop its routes, as Hermes' API does).
+        self._writer = writer
+        self._deleted = deleted
+        self._ranked: dict[tuple, tuple[float, list[dict]]] = {}
         self._dbs: dict[str, tuple[Path, Any]] = {}
         self._keys: dict[str, tuple[float, Optional[str]]] = {}
         self._lock = threading.Lock()
@@ -170,7 +185,7 @@ class HermesRecords:
         active = bool(label) and isinstance(beat, (int, float)) and now - float(beat) < ACTIVE_SECONDS
         return {"session_id": sid, "source": row.get("source") or "", "title": row.get("title"),
                 "preview": last_words, "started_at": row.get("started_at"), "last_at": last_at,
-                "messages": count, "active": active}
+                "messages": count, "active": active, "cost": cost_of(row)}
 
     # ---- Records ------------------------------------------------------------------------
 
@@ -265,3 +280,122 @@ class HermesRecords:
                             "internal": bool(m.get("display_kind")) or bool(m.get("_compressed_summary"))})
             return out
         return self._read(profile_id, work, [])
+
+    # ---- other orders (most messages, highest cost) ----------------------------------------
+
+    def _counts(self, db: Any, ids: list[str]) -> dict[str, int]:
+        """User and agent messages of each conversation, in a few grouped reads."""
+        counts: dict[str, int] = {}
+        try:
+            for start in range(0, len(ids), 500):
+                chunk = ids[start:start + 500]
+                marks = ",".join("?" for _ in chunk)
+                for sid, n in db._read_all(
+                        f"SELECT session_id, SUM(CASE WHEN {_SAID} THEN 1 ELSE 0 END) FROM messages"
+                        f" WHERE session_id IN ({marks}) GROUP BY session_id", chunk):
+                    counts[sid] = int(n or 0)
+        except AttributeError:  # an older SessionDB: one by one
+            counts = {sid: self._stats(db, sid)[0] for sid in ids}
+        return counts
+
+    def ranked(self, profile_id: str, *, include_automated: bool, sort: str, limit: int,
+               offset: int = 0) -> tuple[list[dict], bool]:
+        key = (profile_id, bool(include_automated), sort)
+
+        def order(db: Any) -> list[dict]:
+            rows: list[dict] = []
+            exclude = None if include_automated else list(AUTOMATED_SOURCES)
+            size = 1000
+            while len(rows) < RANK_MAX:
+                try:
+                    page = db.list_sessions_rich(exclude_sources=exclude, limit=size, offset=len(rows),
+                                                 order_by_last_active=True, compact_rows=True)
+                except TypeError:  # an older SessionDB without compact rows
+                    page = db.list_sessions_rich(exclude_sources=exclude, limit=size, offset=len(rows),
+                                                 order_by_last_active=True)
+                rows += page
+                if len(page) < size:
+                    break
+            mine = [r for r in rows if self._mine(profile_id, r)]
+            counts = self._counts(db, [r["id"] for r in mine])
+            ranked = []
+            for position, row in enumerate(mine):
+                n = counts.get(row["id"], 0)
+                if n:
+                    # Listed newest first, so a smaller position is newer (the tie-break).
+                    ranked.append({"row": row, "messages": n, "cost": cost_of(row), "position": position})
+            ranked.sort(key=lambda r: (-rank_key(r, sort), r["position"]))
+            return ranked
+
+        cached = self._ranked.get(key)
+        if offset > 0 and cached and time.monotonic() - cached[0] < RANK_SECONDS:
+            ranked = cached[1]
+        else:
+            ranked = self._read(profile_id, order, [])
+            self._ranked[key] = (time.monotonic(), ranked)
+        page = ranked[offset:offset + limit]
+
+        def summaries(db: Any) -> list[dict]:
+            now = self._clock()
+            return [self._summary(db, r["row"], now) for r in page]
+        return self._read(profile_id, summaries, []), len(ranked) > offset + limit
+
+    # ---- deleting (Hermes' own delete) ----------------------------------------------------
+
+    def delete(self, profile_id: str, session_id: str) -> str:
+        home = Path(self._home_of(profile_id))
+        owned = None
+        if self._writer is not None:
+            try:
+                owned = self._writer(profile_id)
+            except Exception:
+                log.debug("Lekora: the gateway's own session store for %s isn't reachable", profile_id, exc_info=True)
+        if owned is None and not (home / "state.db").is_file():
+            return "missing"
+        release: Callable[[Any], Any] = lambda db: None
+        if owned is not None:
+            db = owned
+        else:
+            try:  # Hermes' shared store for that file (one writer per process), as its dashboard opens it
+                from hermes_state_registry import acquire, release_or_close
+                db, release = acquire(home / "state.db"), release_or_close
+            except ImportError:  # an older Hermes
+                from hermes_state import SessionDB
+                db = SessionDB(db_path=home / "state.db")
+                release = lambda opened: opened.close()  # noqa: E731
+        try:
+            result = hermes_delete(db, session_id, home / "sessions")
+        finally:
+            try:
+                release(db)
+            except Exception:
+                pass
+        self._ranked.clear()
+        if result == "deleted" and self._deleted is not None:
+            try:
+                self._deleted(profile_id, session_id)
+            except Exception:
+                log.warning("Lekora: tidying up after deleting %s didn't finish", session_id, exc_info=True)
+        return result
+
+
+def hermes_delete(db: Any, session_id: str, sessions_dir: Optional[Path]) -> str:
+    """Hermes' own delete, as its dashboard calls it: "deleted", "active" (a turn holds the
+    conversation: Hermes refused) or "missing"."""
+    try:
+        from hermes_state_errors import SessionActiveWriteGuardError
+    except Exception:  # an older Hermes
+        class SessionActiveWriteGuardError(Exception):  # type: ignore[no-redef]
+            pass
+    try:
+        try:
+            deleted = db.delete_session(session_id, sessions_dir=sessions_dir, exclude_active_write_guards=True,
+                                        include_compression_chain=True)
+        except TypeError:  # an older Hermes without whole-chain deletes
+            deleted = db.delete_session(session_id, sessions_dir=sessions_dir, exclude_active_write_guards=True)
+    except SessionActiveWriteGuardError:
+        return "active"
+    if deleted:
+        return "deleted"
+    # The whole-chain delete skips (rather than raises for) a conversation a turn holds: still there = refused.
+    return "active" if db.get_session(session_id) is not None else "missing"

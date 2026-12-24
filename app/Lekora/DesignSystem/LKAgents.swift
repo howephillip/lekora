@@ -606,6 +606,8 @@ public struct LKChatLine: View {
         public var messages: Int?
         /// Searching: the words that matched, with the searched words picked out.
         public var match: AttributedString?
+        /// What it cost ("$0.42"), shown only when sorting by cost.
+        public var cost: String?
 
         public init(id: String, title: String, preview: String? = nil, source: String? = nil, date: Date? = nil,
                     active: Bool = false, current: Bool = false, messages: Int? = nil, match: AttributedString? = nil) {
@@ -627,16 +629,19 @@ public struct LKChatLine: View {
                       source: chat.sourceTag, date: chat.lastDate, active: chat.active ?? false,
                       current: chat.current, messages: chat.messages > 0 ? chat.messages : nil,
                       match: chat.match.map { LKChatText.highlighted(LKChatText.preview($0), query: query ?? "") })
+            cost = chat.costLabel
         }
     }
 
     private let content: Content
     private let showsCount: Bool
+    private let showsCost: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    public init(_ content: Content, showsCount: Bool = false) {
+    public init(_ content: Content, showsCount: Bool = false, showsCost: Bool = false) {
         self.content = content
         self.showsCount = showsCount
+        self.showsCost = showsCost
     }
 
     public var body: some View {
@@ -701,6 +706,14 @@ public struct LKChatLine: View {
                 .fixedSize()
                 .accessibilityLabel("\(messages) message\(messages == 1 ? "" : "s")")
         }
+        if showsCost, let cost = content.cost {
+            Text(cost)
+                .font(LK.Typography.footnote.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize()
+                .accessibilityLabel("Cost \(cost)")
+        }
         if let date = content.date {
             Text(LKTime.listLabel(date))
                 .font(LK.Typography.footnote)
@@ -717,15 +730,19 @@ public struct LKAgentChatList: View {
     private let lines: [LKChatLine.Content]
     private let open: (String) -> Void
     private let openAll: () -> Void
+    /// Press and hold a chat: Delete (the caller asks to confirm).
+    private let delete: ((String) -> Void)?
 
     /// How far in the list starts: lined up with the agent's bot (past the unread dot), so
     /// titles keep most of the width.
     public static let indent: CGFloat = 10 + LK.Spacing.md
 
-    public init(_ lines: [LKChatLine.Content], open: @escaping (String) -> Void, openAll: @escaping () -> Void) {
+    public init(_ lines: [LKChatLine.Content], open: @escaping (String) -> Void, openAll: @escaping () -> Void,
+                delete: ((String) -> Void)? = nil) {
         self.lines = lines
         self.open = open
         self.openAll = openAll
+        self.delete = delete
     }
 
     public var body: some View {
@@ -737,6 +754,11 @@ public struct LKAgentChatList: View {
                         .padding(.horizontal, LK.Spacing.md)
                 }
                 .buttonStyle(.plain)
+                .contextMenu {
+                    if let delete {
+                        Button("Delete", systemImage: "trash", role: .destructive) { delete(line.id) }
+                    }
+                }
                 Divider().padding(.leading, LK.Spacing.md)
             }
             Button(action: openAll) {
