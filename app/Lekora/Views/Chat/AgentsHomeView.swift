@@ -248,7 +248,7 @@ public struct AgentsHomeView: View {
             .navigationTitle("Agents")
             .navigationSubtitle(subtitle)
             // One search for every agent's chats, on every instance (docs/continuity.md).
-            .searchable(text: $searchText, prompt: "Search all chats")
+            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search all chats")
             .task(id: searchQuery) {
                 let text = searchQuery
                 guard !text.isEmpty else { searchResults = nil; searching = false; return }

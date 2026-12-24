@@ -246,7 +246,7 @@ struct ChatReaderView: View {
             Button("Allow") { continueHere(allowing: true) }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Lekora adds itself to Hermes' admin list in your Default agent's settings (backed up first), so Hermes lets your phone pick up chats you started on the desktop or in the terminal.")
+            Text("Your phone can pick up chats you started on the desktop or in the terminal. Lekora changes one Hermes setting to allow it, and backs it up first.")
         }
         .task {
             await load()
@@ -301,7 +301,10 @@ struct ChatReaderView: View {
                     askingPermission = true
                 case .continued(let note):
                     if let note, !note.isEmpty {
-                        changed = note
+                        // The plugin's note names settings and paths (kept in Hermes' log); the owner
+                        // gets plain words, plus the one thing they may need to do.
+                        changed = "Done: your phone can now continue chats from your other apps. Hermes' settings were backed up first."
+                            + (note.localizedCaseInsensitiveContains("restart") ? " Restart Hermes for it to take effect." : "")
                         try? await Task.sleep(nanoseconds: 3_000_000_000)  // long enough to read
                     }
                     continued()

@@ -1,6 +1,6 @@
 # STATUS
 
-_Last updated: 2026-12-22_
+_Last updated: 2026-12-23_
 
 README rewritten around real situations (2026-12-11): eight scenarios (morning brief and cron jobs, safe automation, planning with groups and artifacts, delegation and the Board, voice, cost and OpenRouter, skills and MCP, offline/Tailscale) with 59 screenshots from `tools/demo_host.py` (a fake Hermes with made-up agents; it now also fakes cron jobs, helpers, groups, skills, MCP and analytics).
 
@@ -14,6 +14,16 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 **Phase 7 (delegation and group chats) is complete** (your go-ahead 2026-11-21): delegation cards confirmed 2026-11-19; group chats tested by you (with @mentions, starting groups from a one-to-one chat, swipe to delete, group details). The limit you parked (only the default agent had Lekora's artifact and file tools) is fixed (below).
 
 **Phase 8 (analytics, skills, MCP library, Tailscale polish, live calling) is built and confirmed on your phone (2026-12-04)**, apart from two checks: GPT-Live (needs an OpenAI API key on the instance) and live calling part 1 (calls with your agent's own voice: call model, thinking sound, pause and resume). **Now: fine-tuning** (round 1 below).
+
+## Built, waiting for your phone check: chats everywhere (your ask, 2026-12-23; spec: `docs/continuity.md`)
+- **Home, redesigned around chats:** a search field at the top searches every agent's chats at once (titles and messages, through Hermes' own search). Under each agent: its recent chats from every app, each tagged where it happened (Desktop, Terminal, Telegram, …), and **All Chats ›**.
+- **All Chats** (also Chat Settings › Past Chats): Today / Yesterday / This Week / Earlier, its own search, and **Show Automated** for cron jobs, Board work and helpers (hidden by default; Default alone has ~7,300 cron runs).
+- **Read any chat** from another app straight away; it refreshes while open. **Continue Here** moves it to your phone with Hermes' own `/resume`; the agent keeps the whole conversation.
+- **Parity:** when a Lekora chat's conversation gets turns on the desktop (your report: you continued a phone chat on the desktop and its replies never reached the phone), they now appear in the Lekora chat within a few seconds, marked "on Desktop".
+- **Your choice (rule 8 exception, 2026-12-23):** the first time you continue a chat from another app, Lekora asks, then adds its one user (`lekora-owner`) to Hermes' admin list for Lekora (`platforms.lekora.extra.allow_admin_from` and `group_allow_admin_from` in Default's config.yaml), through Hermes' config writer, backed up first (original + 10 newest). No restart needed. The line for AGENTS.md is in my message.
+- **Also:** swiping in from the left edge on any top-level page (Home, Board, Cron Jobs, Analytics, Skills, MCP) opens the menu; inside a chat it stays Back.
+- **Checked:** plugin 577 pass (18 new), app 287 pass (10 new); real Hermes on your instance 6 new tests pass (its session store read without changing it; its own permission check reads the setting as admin; its own `/resume` check refuses a desktop chat before Allow and allows it after). On your real data (read-only): overview 0.2 s (1.2 s the first time), search 0.2 s. Simulator, against the stand-in Hermes, two rounds: search, All Chats, Show Automated, reading, Allow, Continue Here (desktop turns in order), live desktop turns, edge swipe, dark mode. Fixed from those rounds: desktop turns arrived in reverse order; clipped message counts; raw `**` in snippets; preview shown twice; search moved to the top; plainer wording.
+- **Not yet checked live:** a real Continue Here and real desktop turns arriving, on your phone.
 
 ## Built, waiting for your phone check: fine-tuning, round 1 (your asks, 2026-12-22)
 - **Short replies** (spec: `docs/reply-length.md`): agents now answer first, in a few sentences, with no recaps or step-by-step accounts. They go long only when your latest message asks for detail, then back to short. Spoken replies keep to about 20 seconds. It uses Hermes' own way for a messaging app to describe itself to agents (as Telegram and iMessage do); nothing is added to your messages. Open chats pick it up when Hermes starts their instructions afresh (a new chat, `/new`, or after compression).

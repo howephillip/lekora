@@ -622,11 +622,11 @@ public struct LKChatLine: View {
 
         /// A chat summary as a line; `withPreview` adds its last words under the title.
         public init(_ chat: ChatSessionInfo, withPreview: Bool = false, highlighting query: String? = nil) {
-            self.init(id: chat.id, title: chat.name,
+            self.init(id: chat.id, title: LKChatText.preview(chat.name),
                       preview: withPreview && chat.title != nil ? chat.preview.map(LKChatText.preview) : nil,
                       source: chat.sourceTag, date: chat.lastDate, active: chat.active ?? false,
                       current: chat.current, messages: chat.messages > 0 ? chat.messages : nil,
-                      match: chat.match.map { LKChatText.highlighted($0, query: query ?? "") })
+                      match: chat.match.map { LKChatText.highlighted(LKChatText.preview($0), query: query ?? "") })
         }
     }
 
@@ -652,7 +652,8 @@ public struct LKChatLine: View {
                     details
                 }
             }
-            if let preview = content.preview, !preview.isEmpty {
+            // Searching, the matching words stand in for the preview (never both).
+            if content.match == nil, let preview = content.preview, !preview.isEmpty {
                 Text(preview)
                     .font(LK.Typography.footnote)
                     .foregroundStyle(.secondary)
@@ -682,7 +683,7 @@ public struct LKChatLine: View {
                 .font(LK.Typography.subheadline.weight(.medium))
                 .foregroundStyle(.primary)
             if content.current {
-                Text("Current")
+                Text("In Lekora")
                     .font(LK.Typography.captionStrong)
                     .foregroundStyle(LK.Palette.accent)
             }
@@ -693,9 +694,11 @@ public struct LKChatLine: View {
     private var details: some View {
         if let source = content.source { LKSourceTag(source) }
         if showsCount, let messages = content.messages {
-            Text("\(messages)")
+            Text("\(Image(systemName: "bubble.left")) \(messages)")
                 .font(LK.Typography.footnote)
                 .foregroundStyle(.tertiary)
+                .lineLimit(1)
+                .fixedSize()
                 .accessibilityLabel("\(messages) message\(messages == 1 ? "" : "s")")
         }
         if let date = content.date {

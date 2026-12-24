@@ -38,6 +38,10 @@ SYNC_KEY = "continuity.sync"         # per agent: {session, after, owner} (the L
 OTHER_APP = "Another app"            # Hermes doesn't record which app took a turn in a shared conversation
 
 
+# Hermes message ids stay far below this, so foreign seqs are negative and ordered.
+FOREIGN_SEQ_BASE = 10 ** 12
+
+
 class ChatError(Exception):
     def __init__(self, code: str, reason: str) -> None:
         super().__init__(reason)
@@ -362,8 +366,9 @@ class ChatSessions:
             return [], []
         label = chat.get("source_label") or source_label(chat.get("source"))
         words = self.records.transcript(profile_id, session_id)[-limit:]
-        # Not saved in Lekora: a negative seq (minus Hermes' message id) keeps each one distinct on the phone.
-        return [], [{"seq": -int(m["id"]), "rev": 0, "role": m["role"], "text": m["text"],
+        # Not saved in Lekora: a negative seq keeps each one distinct on the phone and below every
+        # saved message, and still rises with Hermes' message id so they keep their order.
+        return [], [{"seq": int(m["id"]) - FOREIGN_SEQ_BASE, "rev": 0, "role": m["role"], "text": m["text"],
                      **({"at": _iso(m.get("at"))} if _iso(m.get("at")) else {}),
                      "session": session_id, "from_app": label} for m in words]
 

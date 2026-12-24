@@ -172,6 +172,8 @@ async def test_history_of_another_apps_chat(fgw, store, tmp_path):  # noqa: F811
     assert [(m["role"], m["text"]) for m in msgs] == [("user", "tee times near the lake on Saturday"),
                                                       ("assistant", "Three tee times before 10am.")]
     assert all(m["from_app"] == "Desktop" and m["session"] == "s_desk" and m["seq"] < 0 for m in msgs)
+    # seq order is conversation order (the phone sorts by seq): oldest first (owner's sim check, 2026-12-23)
+    assert [m["seq"] for m in msgs] == sorted(m["seq"] for m in msgs) and len({m["seq"] for m in msgs}) == len(msgs)
     assert msgs[0]["at"].endswith("Z")
 
     got = await ask(ws, store, "chat.history", {"session_id": "s_lekora"}, msg_id="h2")
