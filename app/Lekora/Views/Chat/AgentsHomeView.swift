@@ -42,7 +42,9 @@ public struct AgentsHomeView: View {
     static func circleZoomId(_ key: AgentKey) -> String { "circle:" + key.instanceId + "/" + key.profileId }
 
     @ObservedObject public var hosts: HostsModel
-    @State private var path: [Route] = []
+    @State private var path: [Route] = [] {
+        didSet { if !path.isEmpty, path != oldValue { LKKeyboard.dismiss() } }
+    }
     @Namespace private var zoom
     /// Search across every agent's chats (docs/continuity.md).
     @State private var searchText = ""
@@ -811,7 +813,7 @@ enum HomeFeed {
         let profileId = chat.profile_id ?? ""
         var card = LKFeedCard.Content(
             id: chat.id, agentId: profileId, palette: client.avatarPalettes[profileId], agentName: agentName,
-            title: LKChatText.preview(chat.name),
+            title: LKChatText.preview(chat.nameInResults),
             preview: chat.title != nil ? chat.preview.map(LKChatText.preview) : nil,
             match: chat.match.map { LKChatText.highlighted(LKChatText.preview($0), query: query ?? "") },
             app: chat.sourceTag, source: chat.source, date: chat.lastDate,

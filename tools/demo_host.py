@@ -465,7 +465,7 @@ class Demo:
             st["yolo"] = not st["yolo"]
         elif cmd == "new":
             self.pending_new = pid
-            await self.svc.prompts.ask_confirm(pid, "demo", "Start a new conversation?",
+            await self.svc.prompts.ask_confirm(pid, "demo", "Confirm /new",
                                                "This ends the current chat. Earlier chats stay in Past Chats.", "demo-c")
             return
         await gw.publish_message(pid, "Done.", role="system")

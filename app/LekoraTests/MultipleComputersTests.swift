@@ -73,6 +73,20 @@ final class MultipleComputersTests: XCTestCase {
         XCTAssertNil(store.values["host.inst_pi.device_token"])
     }
 
+    /// Home froze with 17 saved instances: working out one's colours doubled with every instance before it.
+    func testColoursStayQuickWithManyInstances() throws {
+        let store = InMemoryCredentialStore()
+        for n in 0..<30 {
+            try SavedHost(instanceId: "inst_\(n)", instanceName: "Host \(n)", deviceId: "dev_1", deviceToken: "tok",
+                          endpoints: ["ws://127.0.0.1:1"], enabledProfileIds: ["default"], activeProfileId: "default").save(to: store)
+        }
+        let hosts = model(store)
+        XCTAssertEqual(hosts.clients.count, 30)
+        let started = Date()
+        _ = hosts.clients.last?.avatarPalettes
+        XCTAssertLessThan(Date().timeIntervalSince(started), 1)
+    }
+
     // MARK: - Connected to both
 
     func testBothConnectAndAgentsStaySeparate() async throws {

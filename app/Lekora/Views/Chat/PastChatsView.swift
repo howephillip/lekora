@@ -466,8 +466,7 @@ struct ChatRenaming: ViewModifier {
                    presenting: pending) { chat in
                 TextField("Name", text: $name)
                 Button("Cancel", role: .cancel) {}
-                Button("Save") { save(chat) }
-                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Save") { save(chat) }  // never disabled: an alert's button doesn't look it, so an empty name says why
             } message: { _ in
                 Text(Self.message)
             }
@@ -485,7 +484,10 @@ struct ChatRenaming: ViewModifier {
         let wanted = name
         guard let client = gateway(chat), let agent = chat.profile_id ?? profileId else { return }
         guard !wanted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            failure = "Give the chat a name."
+            Task {
+                try? await Task.sleep(for: .milliseconds(400))  // once the name box has closed
+                failure = "Give the chat a name."
+            }
             return
         }
         Task {

@@ -162,6 +162,9 @@ final class ContinuityTests: XCTestCase {
         XCTAssertEqual(found.map(\.instance_id), ["inst_mac", "inst_pi"])
         XCTAssertEqual(found.first?.profile_id, "coder")
         XCTAssertEqual(found.first?.match, "ramen budget")
+        let untitled = ChatSessionInfo(session_id: "s", preview: "Fernwood Coffee is close", match: "Fernwood Coffee is close")
+        XCTAssertEqual(untitled.nameInResults, "Untitled chat", "the matching words aren't shown twice")
+        XCTAssertEqual(ChatSessionInfo(session_id: "s", preview: "Fernwood Coffee").nameInResults, "Fernwood Coffee")
         XCTAssertNil(pi.received(type: "chats.search").first?["profile_id"] as? String, "asked of every agent at once")
     }
 
@@ -277,6 +280,7 @@ final class ContinuityTests: XCTestCase {
         XCTAssertTrue(arrived)
         XCTAssertEqual(gateway.timeline.entries(for: "default").first { $0.seq == 70 }?.fromApp, "Desktop")
         XCTAssertEqual(LKFromAppCaption.text("Desktop"), "on Desktop")
+        XCTAssertEqual(LKFromAppCaption.text("Another app"), "in another app")
     }
 
     func testSearchWordsArePickedOut() {

@@ -1015,9 +1015,9 @@ public struct WalkingSkeletonPingView: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .background(LK.Palette.accent, in: Capsule())
-            .accessibilityLabel(gateway.otherAgentsWithUnread == 1
+            .accessibilityLabel(unreadOthers == 1
                                 ? "1 other agent with new messages"
-                                : "\(gateway.otherAgentsWithUnread) other agents with new messages")
+                                : "\(unreadOthers) other agents with new messages")
     }
 
     // MARK: - Messages

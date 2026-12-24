@@ -1,6 +1,6 @@
 # STATUS
 
-_Last updated: 2026-12-23_
+_Last updated: 2026-12-24_
 
 README rewritten around real situations (2026-12-11): eight scenarios (morning brief and cron jobs, safe automation, planning with groups and artifacts, delegation and the Board, voice, cost and OpenRouter, skills and MCP, offline/Tailscale) with 59 screenshots from `tools/demo_host.py` (a fake Hermes with made-up agents; it now also fakes cron jobs, helpers, groups, skills, MCP and analytics).
 
@@ -15,7 +15,15 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 
 **Phase 8 (analytics, skills, MCP library, Tailscale polish, live calling) is built and confirmed on your phone (2026-12-04)**, apart from two checks: GPT-Live (needs an OpenAI API key on the instance) and live calling part 1 (calls with your agent's own voice: call model, thinking sound, pause and resume). **Now: fine-tuning** (round 1 below).
 
-> **Handoff (2026-12-24):** `docs/HANDOFF.md` has what's next, what's waiting for your phone, your decisions, the two AGENTS.md lines not yet added, and every recipe. Everything is merged and pushed; nothing is half-built.
+> **Handoff (2026-12-24):** `docs/HANDOFF.md` has what's next, what's waiting for your phone, your decisions, and every recipe. Everything is merged and pushed; nothing is half-built.
+>
+> **Handoff checked (2026-12-24, new session):** plugin 596 pass, app 306 pass; your instance is up and its plugin files match `main` exactly. Real-Hermes tests: 45 pass. The five approved exceptions that were missing from AGENTS.md (short replies; call model; skills switch; MCP servers; continuing chats) are now in it, at your OK.
+
+## Built, waiting for your phone check: fixes from a full check in the simulator (2026-12-24)
+- **Checked against a stand-in Hermes, all working:** Home, agent pages, search, compose, rename, delete, sorting, reading other apps' chats, Continue Here, desktop turns arriving, the left-edge swipe, the model button, the call icon, Status Updates.
+- **Fixed:** Home froze with many saved instances (about 17; the work doubled with each one); the keyboard came back up after returning from a search; search results showed the same words twice; saving an empty chat name did nothing and didn't say why; some Desktop chats had a blank icon; "on Another app" now reads "in another app"; VoiceOver's unread count left out other instances; setup's wording pointed at the old Agents screen.
+- **Plugin part (search results matching only by title):** needs the plugin updated on your instance; everything else is in the app.
+- **Home shows up to four chats per agent;** the rest are on the agent's page and in All Chats.
 
 ## Built, waiting for your phone check: Home redesign, brand colours, rename, polish (your asks, 2026-12-24; specs: `docs/home-feed.md`, `docs/continuity.md`)
 - **Home is the Feed you picked:** search at the top, your agents as circles (a ring only when something's new or they're working; it turns slowly while they work), then every agent's chats as soft cards, newest first, by Today / Yesterday / This Week / Earlier. A floating compose button starts a new chat with whichever agent you pick.
@@ -38,7 +46,7 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 - **Home, redesigned around chats:** a search field at the top searches every agent's chats at once (titles and messages, through Hermes' own search). Under each agent: its recent chats from every app, each tagged where it happened (Desktop, Terminal, Telegram, …), and **All Chats ›**.
 - **All Chats** (also Chat Settings › Past Chats): Today / Yesterday / This Week / Earlier, its own search, and **Show Automated** for cron jobs, Board work and helpers (hidden by default; Default alone has ~7,300 cron runs).
 - **Read any chat** from another app straight away; it refreshes while open. **Continue Here** moves it to your phone with Hermes' own `/resume`; the agent keeps the whole conversation.
-- **Parity:** when a Lekora chat's conversation gets turns on the desktop (your report: you continued a phone chat on the desktop and its replies never reached the phone), they now appear in the Lekora chat within a few seconds, marked "on Desktop".
+- **Parity:** when a Lekora chat's conversation gets turns on the desktop (your report: you continued a phone chat on the desktop and its replies never reached the phone), they now appear in the Lekora chat within a few seconds, marked "on Desktop" (or "in another app" when Hermes doesn't say which; it doesn't for chats that began in Lekora).
 - **Your choice (rule 8 exception, 2026-12-23):** the first time you continue a chat from another app, Lekora asks, then adds its one user (`lekora-owner`) to Hermes' admin list for Lekora (`platforms.lekora.extra.allow_admin_from` and `group_allow_admin_from` in Default's config.yaml), through Hermes' config writer, backed up first (original + 10 newest). No restart needed. The line for AGENTS.md is in my message.
 - **Also:** swiping in from the left edge on any top-level page (Home, Board, Cron Jobs, Analytics, Skills, MCP) opens the menu; inside a chat it stays Back.
 - **Checked:** plugin 577 pass (18 new), app 287 pass (10 new); real Hermes on your instance 6 new tests pass (its session store read without changing it; its own permission check reads the setting as admin; its own `/resume` check refuses a desktop chat before Allow and allows it after). On your real data (read-only): overview 0.2 s (1.2 s the first time), search 0.2 s. Simulator, against the stand-in Hermes, two rounds: search, All Chats, Show Automated, reading, Allow, Continue Here (desktop turns in order), live desktop turns, edge swipe, dark mode. Fixed from those rounds: desktop turns arrived in reverse order; clipped message counts; raw `**` in snippets; preview shown twice; search moved to the top; plainer wording.
@@ -50,7 +58,7 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 - **Model button:** the chip button (top right) and Chat Settings › Model open the model list straight away. No "/model" line and no card in the chat; Hermes still makes the switch and adds its one-line confirmation.
 - **Call button:** the headphones are now a phone.
 - **Checked:** plugin 559 pass (57 new), app 277 pass (9 new); against real Hermes on your instance 21 pass (Hermes puts Lekora's hint in the agent's instructions); the notice matcher against Hermes' real message catalogue, and read-only over your saved chats (no agent words caught); in the simulator: the model list opening directly, the phone icon, Minimal and All.
-- **Spotted on the way:** "⚠️ Couldn't deliver the audio attachment." shows 95 times in your history, from agents' messages. It looks like a separate voice-delivery problem; next to look at.
+- **Closed (you, 2026-12-24):** "⚠️ Couldn't deliver the audio attachment." in your history is old; no action.
 - **To do on the instance:** `hermes plugins update lekora`, then restart Hermes.
 
 ## Done, confirmed on your phone 2026-12-04 (Fish Live 3; GPT-Live not tried yet, it needs an OpenAI key): live calling, part 2 (GPT-Live and Fish Live 3; spec: `docs/live-calls.md`)

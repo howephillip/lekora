@@ -10,7 +10,7 @@ public enum LKAppGlyph {
     public static func symbol(for source: String?) -> String {
         switch source?.lowercased() {
         case "lekora": return "iphone"
-        case "desktop", "app", "electron", "web", "webui": return "desktopcomputer"
+        case "desktop", "hermes_app", "app", "electron", "web", "webui": return "desktopcomputer"
         case "tui", "cli", "terminal", "shell": return "terminal"
         case "telegram": return "paperplane"
         case "discord": return "bubble.left.and.bubble.right"
@@ -460,6 +460,16 @@ public struct LKSearchField: View {
         .padding(.vertical, 11)
         .glassEffect(LK.Glass.control, in: Capsule())
         .animation(LK.Motion.snap, value: text.isEmpty)
+    }
+}
+
+public enum LKKeyboard {
+    /// Puts the keyboard away. Done before another page opens: iOS brings back a keyboard that was still
+    /// up when you left.
+    @MainActor public static func dismiss() {
+        #if canImport(UIKit)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        #endif
     }
 }
 

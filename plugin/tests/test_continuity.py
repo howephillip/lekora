@@ -148,6 +148,9 @@ async def test_search_across_agents_words_and_titles(fgw, store, tmp_path):  # n
 
     got = await ask(ws, store, "chats.search", {"query": "garden"}, profile=None, msg_id="s2")
     assert [(r["profile_id"], r["session_id"]) for r in got["data"]["results"]] == [("assistant", "s_a1")], "titles too"
+    assert "match" not in got["data"]["results"][0], "only its title matches, which is already shown"
+    got = await ask(ws, store, "chats.list", {"query": "garden"}, profile="assistant", msg_id="s2b")
+    assert [c["session_id"] for c in got["data"]["chats"]] == ["s_a1"] and "match" not in got["data"]["chats"][0]
 
     got = await ask(ws, store, "chats.search", {"query": "brief"}, profile=None, msg_id="s3")
     assert got["data"]["results"] == [], "automated runs only when asked"

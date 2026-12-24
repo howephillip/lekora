@@ -296,7 +296,8 @@ class ChatSessions:
             offset += size
 
     def _matching(self, profile_id: str, query: str, include_automated: bool) -> list[tuple[dict, str]]:
-        """Conversations whose title or words contain ``query``, each with the matching words, newest first."""
+        """Conversations whose title or words contain ``query``, each with the matching words, newest first
+        (no words when only the title matches: the title is already shown)."""
         matches: dict[str, str] = {}
         rows: dict[str, dict] = {}
         try:
@@ -308,9 +309,10 @@ class ChatSessions:
             if row.get("skip"):
                 continue
             rows[row["session_id"]] = row
-            matches.setdefault(row["session_id"], row.get("title") or "")
         for sid, text in self._saved_snippets(profile_id, query).items():
             matches.setdefault(sid, text)
+        for sid in rows:
+            matches.setdefault(sid, "")
         found = []
         for sid, match in matches.items():
             row = rows.get(sid) or self.records.get(profile_id, sid)
@@ -332,7 +334,7 @@ class ChatSessions:
         if query:
             found = [(row, match) for row, match in self._matching(profile_id, query, include_automated)
                      if before is None or (_ts(row.get("last_at")) or 0) < before]
-            chats = [{**self._chat(profile_id, row, current), "match": match} for row, match in found[:limit]]
+            chats = [{**self._chat(profile_id, row, current), **({"match": match} if match else {})} for row, match in found[:limit]]
             return {"current": current, "chats": chats, "more": len(found) > limit}
         rows, more = self._page(profile_id, include_automated, before, limit, current)
         return {"current": current, "chats": [self._chat(profile_id, row, current) for row in rows], "more": more}
@@ -392,7 +394,7 @@ class ChatSessions:
 
         def one(pid: str) -> list:
             current = self.current(pid)
-            return [{**self._chat(pid, row, current), "match": match}
+            return [{**self._chat(pid, row, current), **({"match": match} if match else {})}
                     for row, match in self._matching(pid, query, include_automated)[:limit]]
         results = [chat for _, got in self._each_agent(one) for chat in (got or [])]
         results.sort(key=lambda c: c.get("last_at") or 0, reverse=True)

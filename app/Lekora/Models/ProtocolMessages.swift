@@ -1656,6 +1656,9 @@ public struct ChatSessionInfo: Codable, Equatable, Hashable, Identifiable, Senda
     }
 
     public var name: String { title ?? preview ?? "Untitled chat" }
+    /// Its name in search results: a chat without a title isn't named by its last words there, since the
+    /// matching words shown underneath are often the same ones.
+    public var nameInResults: String { match == nil ? name : title ?? "Untitled chat" }
     /// The cost as shown: "$0.42" (under a cent: "<$0.01"); nil without a figure.
     public var costLabel: String? {
         guard let cost else { return nil }

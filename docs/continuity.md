@@ -21,7 +21,7 @@ Hermes refuses `/resume` of a conversation that started in a different app (its 
 
 - **The setting:** `platforms.lekora.extra.allow_admin_from: [lekora-owner]` and `group_allow_admin_from: [lekora-owner]` in the Default agent's `config.yaml` (Lekora's messages always arrive through Default; Hermes reads command permission from there). Written through Hermes' own config writer, after a backup to `<Hermes>/lekora-backups/config/default/` (the original kept forever, plus the 10 newest). Nothing else is touched.
 - **What it changes:** until an admin list exists, Hermes lets every caller run every command. With `lekora-owner` on the list, Lekora chats keep every command, and admin-only options (`/resume --all`, `/sessions --all`) now work. Nobody else can use Lekora: phones still have to be paired.
-- **When it's written:** the first time you tap Continue Here on a chat from another app, Lekora asks once ("Let Lekora continue chats from your other apps? Lekora adds itself to Hermes' admin list in Default's settings, backed up first"). After that it just works. The app tells you what changed.
+- **When it's written:** the first time you tap Continue Here on a chat from another app, Lekora asks once ("Continue chats from your other apps? Lekora adds itself to Hermes' admin list in Default's settings, backed up first"). After that it just works. The app tells you what changed.
 - **AGENTS.md rule 8:** this is a new exception, recorded by the owner.
 
 ## Deleting a chat

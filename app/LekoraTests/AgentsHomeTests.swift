@@ -102,6 +102,7 @@ final class AgentsHomeTests: XCTestCase {
     func testAppGlyphs() {
         XCTAssertEqual(LKAppGlyph.symbol(for: "lekora"), "iphone")
         XCTAssertEqual(LKAppGlyph.symbol(for: "desktop"), "desktopcomputer")
+        XCTAssertEqual(LKAppGlyph.symbol(for: "hermes_app"), "desktopcomputer", "also labelled Desktop")
         XCTAssertEqual(LKAppGlyph.symbol(for: "tui"), "terminal")
         XCTAssertEqual(LKAppGlyph.symbol(for: "telegram"), "paperplane")
         XCTAssertEqual(LKAppGlyph.symbol(for: nil), "app")

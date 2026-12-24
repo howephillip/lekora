@@ -29,9 +29,8 @@ For the next session picking up Lekora. Read `AGENTS.md` and `STATUS.md` first. 
    - GPT-Live, which needs an OpenAI key, and the owner said they won't use it.
 
 ### What's next
-1. **"⚠️ Couldn't deliver the audio attachment."** It appears ~95 times in the owner's saved chats, in agents' messages. It looks like a separate voice-delivery problem and hasn't been looked at. Start by finding which Hermes code emits it and when.
-2. Whatever the owner reports from the phone checks above.
-3. **Parked; don't start unless the owner asks:**
+1. Whatever the owner reports from the phone checks above.
+2. **Parked; don't start unless the owner asks:**
    - Projects (Hermes has its own `projects.db`, worth using later).
    - Group voice.
    - GPT-Live.
@@ -78,13 +77,8 @@ For the next session picking up Lekora. Read `AGENTS.md` and `STATUS.md` first. 
   - Say "Hermes instance", not "computer".
   - Other sessions may work in this repo at the same time, so stage only your own files.
 
-## AGENTS.md exceptions the owner approved but has NOT added yet
-I gave the owner these lines; AGENTS.md doesn't contain them yet (checked 2026-12-24). Don't add them yourself: AGENTS.md is the owner's.
-
-- **Rule 7** (add under rule 7's exceptions):
-  > Exception (owner, 2026-12-22): short replies. Lekora registers Hermes' own platform hint (system prompt, like Telegram's) saying replies are short unless the user asks for detail; nothing is added to messages.
-- **Rule 8** (add under rule 8's exceptions):
-  > Exception (owner, 2026-12-23): continuing chats from other apps. After the owner allows it once in the app, the plugin writes only `platforms.lekora.extra.allow_admin_from` and `group_allow_admin_from` (adding `lekora-owner`) in Default's `config.yaml`, through Hermes' own config writer, after a backup to `<Hermes>/lekora-backups/config/default/` (the original kept forever plus the 10 newest), and tells the user what changed.
+## AGENTS.md exceptions
+All approved exceptions are in AGENTS.md (added 2026-12-24, at the owner's OK).
 
 ## The owner's Hermes instance
 - **Host:** `howeitsdone`, reached over Tailscale at `100.88.44.108`, Linux x86_64. The old Pi is retired.
@@ -148,7 +142,7 @@ I gave the owner these lines; AGENTS.md doesn't contain them yet (checked 2026-1
 - **Apple signing:** handled by Xcode's automatic signing for the owner's team.
 
 ## Known problems, and things that failed
-- **"⚠️ Couldn't deliver the audio attachment."** Not investigated yet; see "What's next" above.
+- **"⚠️ Couldn't deliver the audio attachment."** in saved chats is old; the owner said to disregard it (2026-12-24).
 - **Camera black while Xcode shares the iPhone's screen:** iOS blanks every camera then (Apple's Camera app too). Don't "fix" the QR scanner for it; check screen sharing first.
 - **Icon drawing:** Pillow on this Mac needs `arch -x86_64 /usr/local/bin/python3 -I`, and its strokes looked rough. Core Graphics was better. In the end the owner rejected all concepts and supplied their own art.
 - **SwiftUI previews:** inside `#if DEBUG` they wouldn't render with RenderPreview ("compiled out"). Put previews outside `#if DEBUG` in a synchronized folder.

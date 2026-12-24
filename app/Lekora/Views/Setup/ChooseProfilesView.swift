@@ -58,7 +58,7 @@ public struct ChooseProfilesView: View {
                     } header: {
                         Text("What should your agents call you?")
                     } footer: {
-                        Text("Optional. Your agents see this name instead of “Lekora”. You can change it later with Your Name on the Agents screen.")
+                        Text("Optional. Your agents see this name instead of “Lekora”. You can change it later with Your Name in the side menu.")
                             .font(LK.Typography.caption)
                     }
                 }
@@ -89,7 +89,7 @@ public struct ChooseProfilesView: View {
                         if mode == .edit { dismiss() }
                     }
                     .disabled(chosen.isEmpty)
-                    Text(chosen.isEmpty ? "Choose at least one agent." : "You can change this later with Manage Agents on the Agents screen.")
+                    Text(chosen.isEmpty ? "Choose at least one agent." : "You can change this later with Manage Agents in the side menu.")
                         .font(LK.Typography.caption)
                         .foregroundStyle(.secondary)
                 }

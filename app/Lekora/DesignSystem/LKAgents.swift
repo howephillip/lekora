@@ -580,7 +580,8 @@ public struct LKFromAppCaption: View {
         self.fromUser = fromUser
     }
 
-    public static func text(_ app: String) -> String { "on \(app)" }
+    /// Hermes often doesn't say which app it was; the plugin then sends "Another app".
+    public static func text(_ app: String) -> String { app == "Another app" ? "in another app" : "on \(app)" }
 
     public var body: some View {
         Text(Self.text(app))
@@ -626,7 +627,7 @@ public struct LKChatLine: View {
 
         /// A chat summary as a line; `withPreview` adds its last words under the title.
         public init(_ chat: ChatSessionInfo, withPreview: Bool = false, highlighting query: String? = nil) {
-            self.init(id: chat.id, title: LKChatText.preview(chat.name),
+            self.init(id: chat.id, title: LKChatText.preview(chat.nameInResults),
                       preview: withPreview && chat.title != nil ? chat.preview.map(LKChatText.preview) : nil,
                       source: chat.sourceTag, date: chat.lastDate, active: chat.active ?? false,
                       current: chat.current, messages: chat.messages > 0 ? chat.messages : nil,

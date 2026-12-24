@@ -181,6 +181,10 @@ public final class HostsModel: ObservableObject {
 
     private func palettesBefore(_ client: GatewayClient) -> Set<Int> {
         guard let index = clients.firstIndex(where: { $0 === client }) else { return [] }
-        return Set(clients[..<index].flatMap { $0.avatarPalettes.values })
+        // One pass in pairing order. Asking each client for its own `avatarPalettes` would ask all the ones
+        // before it again, doubling the work with every instance (Home froze with 17 saved).
+        return clients[..<index].reduce(into: Set<Int>()) { taken, earlier in
+            taken.formUnion(LKAgentLook.assignPalettes(earlier.profiles.map(\.profile_id), avoiding: taken).values)
+        }
     }
 }
