@@ -1,77 +1,66 @@
 import SwiftUI
 
-/// Past chats (docs/chats.md): an agent's conversations as Hermes keeps them, newest first.
-/// The current one is marked; an earlier one can be read here, or continued (Hermes' own
-/// /resume), which makes it the chat again.
+/// All Chats (docs/chats.md, docs/continuity.md): an agent's conversations from every app
+/// (Lekora, Desktop, Terminal, …) as Hermes keeps them, grouped Today / Yesterday / This Week /
+/// Earlier, with its own search. Automated runs stay hidden unless Show Automated is on. One can
+/// be read here, or continued (Hermes' own /resume), which makes it the Lekora chat.
 struct PastChatsView: View {
     @ObservedObject var gateway: GatewayClient
     let profileId: String
     let agentName: String
     /// Opened on its own (the chat's "Earlier chats"), not pushed from Chat Settings.
     var standalone = false
+    /// From Home: the current chat opens the agent's Lekora chat instead of being read here.
+    var openCurrent: (() -> Void)? = nil
+    /// After Continue Here (default: close this list).
+    var continued: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
+    @State private var pager = ChatPager()
     @State private var loaded = false
+    @State private var loadingMore = false
+    @State private var failure: String?
     @State private var query = ""
-    @State private var results: [ChatSessionInfo]?
-    @State private var searching = false
+    @AppStorage("showAutomatedChats") private var showAutomated = false
 
-    private var chats: [ChatSessionInfo] { results ?? gateway.pastChats[profileId] ?? [] }
+    private var searchText: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         List {
-            if chats.isEmpty, results != nil {
-                Text(searching ? "Searching…" : "No chats with “\(query)”.")
-                    .font(LK.Typography.callout)
-                    .foregroundStyle(.secondary)
-            } else if chats.isEmpty {
-                if loaded {
-                    Text("No earlier chats with \(agentName) yet. When you start a New Chat, the one before is kept here.")
-                        .font(LK.Typography.callout)
-                        .foregroundStyle(.secondary)
+            if pager.chats.isEmpty {
+                if let failure {
+                    LKNotice(.warning, failure)
+                } else if !loaded {
+                    HStack { Spacer(); ProgressView(); Spacer() }
+                } else if !searchText.isEmpty {
+                    note("No chats with “\(searchText)”.")
                 } else {
-                    ProgressView()
+                    note("No chats with \(agentName) yet.")
                 }
             }
-            ForEach(chats) { chat in
-                NavigationLink {
-                    PastChatView(gateway: gateway, profileId: profileId, agentName: agentName, chat: chat) {
-                        dismiss()
-                    }
-                } label: {
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack {
-                            Text(chat.name).lineLimit(1)
-                            if chat.current {
-                                Text("Current")
-                                    .font(LK.Typography.caption.weight(.semibold))
-                                    .foregroundStyle(LK.Palette.accent)
+            ForEach(LKChatSections.group(pager.chats)) { section in
+                Section(section.title) {
+                    ForEach(section.chats) { chat in
+                        row(chat)
+                            .onAppear {
+                                if chat.id == pager.chats.last?.id { Task { await load(reset: false) } }
                             }
-                        }
-                        Text(detail(chat))
-                            .font(LK.Typography.caption)
-                            .foregroundStyle(.secondary)
-                        if let match = chat.match {
-                            Text(match)
-                                .font(LK.Typography.caption)
-                                .foregroundStyle(.primary)
-                                .lineLimit(2)
-                        }
                     }
                 }
             }
+            if loadingMore {
+                HStack { Spacer(); ProgressView(); Spacer() }
+            }
         }
-        .searchable(text: $query, prompt: "Search chats")
-        .task(id: query) {
-            // Titles and every message, on the instance; a moment after typing stops.
-            let text = query.trimmingCharacters(in: .whitespaces)
-            guard !text.isEmpty else { results = nil; return }
-            try? await Task.sleep(nanoseconds: 350_000_000)
+        .searchable(text: $query, prompt: "Search \(agentName)'s chats")
+        .task(id: "\(searchText)|\(showAutomated)") {
+            // A moment after typing stops (straight away the first time).
+            if loaded { try? await Task.sleep(nanoseconds: 300_000_000) }
             guard !Task.isCancelled else { return }
-            searching = true
-            results = (try? await gateway.searchChats(text, in: profileId)) ?? []
-            searching = false
+            await load(reset: true)
         }
-        .navigationTitle("Past Chats")
+        .refreshable { await load(reset: true) }
+        .navigationTitle("All Chats")
+        .navigationSubtitle(agentName)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -79,25 +68,91 @@ struct PastChatsView: View {
             if standalone {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
             }
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    Toggle("Show Automated", systemImage: "gearshape.2", isOn: $showAutomated)
+                } label: {
+                    Label("Filter", systemImage: showAutomated ? "line.3.horizontal.decrease.circle.fill"
+                                                               : "line.3.horizontal.decrease.circle")
+                }
+                .accessibilityHint("Cron jobs, Board work, helpers and one-off runs")
+            }
         }
-        .task {
-            await gateway.loadChats(for: profileId)
-            loaded = true
-        }
-        .refreshable { await gateway.loadChats(for: profileId) }
     }
 
-    private func detail(_ chat: ChatSessionInfo) -> String {
-        var parts: [String] = []
-        if let date = chat.lastDate { parts.append(date.formatted(.relative(presentation: .named))) }
-        if chat.messages > 0 { parts.append("\(chat.messages) message\(chat.messages == 1 ? "" : "s")") }
-        if chat.title != nil, let preview = chat.preview { parts.append(preview) }
-        return parts.joined(separator: " · ")
+    @ViewBuilder
+    private func row(_ chat: ChatSessionInfo) -> some View {
+        let line = LKChatLine(LKChatLine.Content(chat, withPreview: true, highlighting: searchText), showsCount: true)
+        if chat.current, let openCurrent {
+            Button(action: openCurrent) { line }
+                .buttonStyle(.plain)
+        } else {
+            NavigationLink {
+                ChatReaderView(gateway: gateway, profileId: profileId, agentName: agentName, chat: chat) {
+                    if let continued { continued() } else { dismiss() }
+                }
+            } label: {
+                line
+            }
+        }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(LK.Typography.callout)
+            .foregroundStyle(.secondary)
+    }
+
+    /// The first page (`reset`), or the next older one while there are more.
+    private func load(reset: Bool) async {
+        let before = reset ? nil : pager.nextBefore
+        guard reset || (before != nil && !loadingMore) else { return }
+        if !reset { loadingMore = true }
+        defer { loadingMore = false }
+        do {
+            let page = try await gateway.listChats(in: profileId, query: searchText.isEmpty ? nil : searchText,
+                                                   includeAutomated: showAutomated, before: before)
+            if reset { pager.reset(with: page) } else { pager.append(page) }
+            failure = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            if reset, pager.chats.isEmpty { failure = "Couldn't load the chats: \(error.localizedDescription)" }
+        }
+        loaded = true
     }
 }
 
-/// One past chat, to read; "Continue This Chat" makes it the chat again.
-struct PastChatView: View {
+/// All Chats' pages: the first, then older ones added as you scroll (each chat once).
+struct ChatPager: Equatable {
+    var chats: [ChatSessionInfo] = []
+    var more = false
+    var current: String?
+
+    mutating func reset(with page: ChatSessionsData) {
+        chats = []
+        current = page.current
+        append(page)
+    }
+
+    mutating func append(_ page: ChatSessionsData) {
+        let known = Set(chats.map(\.session_id))
+        chats += page.chats.filter { !known.contains($0.session_id) }
+        more = (page.more ?? false) && !page.chats.isEmpty
+        if let current = page.current { self.current = current }
+    }
+
+    /// Where the next page starts: just before the oldest chat here.
+    var nextBefore: Double? {
+        guard more, let oldest = chats.last else { return nil }
+        return oldest.last_at ?? oldest.started_at
+    }
+}
+
+/// One chat to read: from Lekora or another app (Desktop, Terminal, …), read-only, kept up to
+/// date while open. Continue Here makes it this agent's Lekora chat (Hermes' own /resume); a chat
+/// from another app needs Lekora on Hermes' admin list first, asked once (docs/continuity.md).
+struct ChatReaderView: View {
     @ObservedObject var gateway: GatewayClient
     let profileId: String
     let agentName: String
@@ -106,24 +161,43 @@ struct PastChatView: View {
     @State private var messages: [ChatMessageData]?
     @State private var failure: String?
     @State private var resuming = false
+    @State private var askingPermission = false
+    /// What Lekora changed in Hermes' settings, shown for a moment.
+    @State private var changed: String?
+
+    /// How often an open chat looks for new messages from the other app.
+    static let refreshInterval: UInt64 = 4_000_000_000
+
+    private var whereFrom: String {
+        chat.isFromOtherApp ? "From \(chat.sourceTag ?? "another app")" : "Lekora chat"
+    }
 
     var body: some View {
         ScrollView {
             LazyVStack(spacing: LK.Spacing.sm) {
+                Text(chat.name)
+                    .font(LK.Typography.headline)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    .padding(.bottom, LK.Spacing.xs)
                 if let messages {
                     if messages.isEmpty {
-                        Text("Nothing from this chat is kept in Lekora (it may have happened elsewhere, or before Lekora).")
+                        Text("No messages to show in this chat.")
                             .font(LK.Typography.callout)
                             .foregroundStyle(.secondary)
                             .padding()
                     }
-                    ForEach(messages, id: \.seq) { message in
+                    ForEach(Array(messages.enumerated()), id: \.offset) { _, message in
                         row(message)
                     }
-                } else if let failure {
-                    LKNotice(.warning, failure).padding()
-                } else {
+                } else if failure == nil {
                     ProgressView().padding()
+                }
+                if let failure {
+                    LKNotice(.warning, failure)
+                }
+                if let changed {
+                    LKNotice(.info, changed)
                 }
             }
             .padding(.horizontal, LK.Spacing.lg)
@@ -135,23 +209,62 @@ struct PastChatView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: LK.Spacing.sm) {
+                    LKAgentAvatar(id: profileId, palette: gateway.avatarPalettes[profileId], size: 26)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(agentName)
+                            .font(LK.Typography.headline)
+                            .lineLimit(1)
+                        Text(whereFrom)
+                            .font(LK.Typography.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
         .safeAreaInset(edge: .bottom) {
             if !chat.current {
-                LKPrimaryButton(resuming ? "Continuing…" : "Continue This Chat", systemImage: "arrow.uturn.forward") {
-                    resume()
+                VStack(spacing: LK.Spacing.xs) {
+                    LKPrimaryButton(resuming ? "Continuing…" : "Continue Here", systemImage: "arrow.uturn.forward") {
+                        continueHere()
+                    }
+                    .disabled(resuming)
+                    Text("Read only. Continue Here to reply from your phone.")
+                        .font(LK.Typography.caption)
+                        .foregroundStyle(.secondary)
                 }
-                .disabled(resuming)
                 .padding(.horizontal, LK.Spacing.lg)
                 .padding(.vertical, LK.Spacing.sm)
                 .background(.bar)
             }
         }
+        .alert("Continue chats from your other apps?", isPresented: $askingPermission) {
+            Button("Allow") { continueHere(allowing: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Lekora adds itself to Hermes' admin list in your Default agent's settings (backed up first), so Hermes lets your phone pick up chats you started on the desktop or in the terminal.")
+        }
         .task {
-            do {
-                messages = try await gateway.chatHistory(chat.session_id, in: profileId)
-            } catch {
-                failure = "Couldn't load it: \(error.localizedDescription)"
+            await load()
+            // New messages from the other app show up while it's open.
+            while (try? await Task.sleep(nanoseconds: Self.refreshInterval)) != nil, !Task.isCancelled {
+                await load()
             }
+        }
+    }
+
+    private func load() async {
+        do {
+            let fresh = try await gateway.chatHistory(chat.session_id, in: profileId)
+            if fresh != messages { messages = fresh }
+            if failure?.hasPrefix("Couldn't load") == true { failure = nil }
+        } catch is CancellationError {
+        } catch {
+            if messages == nil { failure = "Couldn't load it: \(error.localizedDescription)" }
         }
     }
 
@@ -177,13 +290,24 @@ struct PastChatView: View {
         }
     }
 
-    private func resume() {
+    private func continueHere(allowing: Bool = false) {
         resuming = true
+        failure = nil
         Task {
             defer { resuming = false }
             do {
-                try await gateway.resumeChat(chat.session_id, in: profileId)
-                continued()
+                switch try await gateway.continueChat(chat.session_id, in: profileId, allow: allowing) {
+                case .needsPermission:
+                    askingPermission = true
+                case .continued(let note):
+                    if let note, !note.isEmpty {
+                        changed = note
+                        try? await Task.sleep(nanoseconds: 3_000_000_000)  // long enough to read
+                    }
+                    continued()
+                }
+            } catch let error as HostError where error.code == "RESUME_REFUSED" {
+                failure = error.reason  // Hermes' own words
             } catch {
                 failure = "Couldn't continue it: \(error.localizedDescription)"
             }

@@ -546,6 +546,300 @@ public struct LKAgentRow: View {
     }
 }
 
+// MARK: - Chats from every app (docs/continuity.md)
+
+/// Where a chat happened: a small quiet tag ("Desktop", "Terminal", "Lekora").
+public struct LKSourceTag: View {
+    private let label: String
+
+    public init(_ label: String) {
+        self.label = label
+    }
+
+    public var body: some View {
+        Text(label)
+            .font(LK.Typography.caption.weight(.medium))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .background(Capsule().fill(.fill.tertiary))
+            .fixedSize()
+    }
+}
+
+/// Over a message in a Lekora chat that was a turn taken in another app: "on Desktop".
+public struct LKFromAppCaption: View {
+    private let app: String
+    private let fromUser: Bool
+
+    public init(_ app: String, fromUser: Bool) {
+        self.app = app
+        self.fromUser = fromUser
+    }
+
+    public static func text(_ app: String) -> String { "on \(app)" }
+
+    public var body: some View {
+        Text(Self.text(app))
+            .font(LK.Typography.caption)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: fromUser ? .trailing : .leading)
+            .padding(.horizontal, LK.Spacing.sm)
+            .padding(.top, LK.Spacing.xxs)
+            .accessibilityLabel("Sent \(Self.text(app))")
+    }
+}
+
+/// One chat as a compact line: its title, where it happened, when; optionally its last words.
+public struct LKChatLine: View {
+    public struct Content: Equatable, Identifiable {
+        public var id: String
+        public var title: String
+        public var preview: String?
+        public var source: String?
+        public var date: Date?
+        /// A turn is running, or it's open in another app right now.
+        public var active: Bool
+        /// This agent's Lekora chat is on it.
+        public var current: Bool
+        public var messages: Int?
+        /// Searching: the words that matched, with the searched words picked out.
+        public var match: AttributedString?
+
+        public init(id: String, title: String, preview: String? = nil, source: String? = nil, date: Date? = nil,
+                    active: Bool = false, current: Bool = false, messages: Int? = nil, match: AttributedString? = nil) {
+            self.id = id
+            self.title = title
+            self.preview = preview
+            self.source = source
+            self.date = date
+            self.active = active
+            self.current = current
+            self.messages = messages
+            self.match = match
+        }
+
+        /// A chat summary as a line; `withPreview` adds its last words under the title.
+        public init(_ chat: ChatSessionInfo, withPreview: Bool = false, highlighting query: String? = nil) {
+            self.init(id: chat.id, title: chat.name,
+                      preview: withPreview && chat.title != nil ? chat.preview.map(LKChatText.preview) : nil,
+                      source: chat.sourceTag, date: chat.lastDate, active: chat.active ?? false,
+                      current: chat.current, messages: chat.messages > 0 ? chat.messages : nil,
+                      match: chat.match.map { LKChatText.highlighted($0, query: query ?? "") })
+        }
+    }
+
+    private let content: Content
+    private let showsCount: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    public init(_ content: Content, showsCount: Bool = false) {
+        self.content = content
+        self.showsCount = showsCount
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: LK.Spacing.xxs) {
+            if typeSize.isAccessibilitySize {
+                // Big text: the title gets the whole width, the details go underneath.
+                title.lineLimit(3)
+                HStack(spacing: LK.Spacing.sm) { details }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: LK.Spacing.sm) {
+                    title.lineLimit(1).layoutPriority(1)
+                    Spacer(minLength: 0)
+                    details
+                }
+            }
+            if let preview = content.preview, !preview.isEmpty {
+                Text(preview)
+                    .font(LK.Typography.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            if let match = content.match {
+                Text(match)
+                    .font(LK.Typography.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    private var title: some View {
+        HStack(alignment: .firstTextBaseline, spacing: LK.Spacing.xs) {
+            if content.active {
+                Circle()
+                    .fill(LK.Palette.success)
+                    .frame(width: 7, height: 7)
+                    .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
+                    .accessibilityLabel("Active now")
+            }
+            Text(content.title)
+                .font(LK.Typography.subheadline.weight(.medium))
+                .foregroundStyle(.primary)
+            if content.current {
+                Text("Current")
+                    .font(LK.Typography.captionStrong)
+                    .foregroundStyle(LK.Palette.accent)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var details: some View {
+        if let source = content.source { LKSourceTag(source) }
+        if showsCount, let messages = content.messages {
+            Text("\(messages)")
+                .font(LK.Typography.footnote)
+                .foregroundStyle(.tertiary)
+                .accessibilityLabel("\(messages) message\(messages == 1 ? "" : "s")")
+        }
+        if let date = content.date {
+            Text(LKTime.listLabel(date))
+                .font(LK.Typography.footnote)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize()
+        }
+    }
+}
+
+/// Under an agent on Home: its latest chats from every app, then "All Chats ›", on a quiet card
+/// lined up with the agent's name.
+public struct LKAgentChatList: View {
+    private let lines: [LKChatLine.Content]
+    private let open: (String) -> Void
+    private let openAll: () -> Void
+
+    /// How far in the list starts: lined up with the agent's bot (past the unread dot), so
+    /// titles keep most of the width.
+    public static let indent: CGFloat = 10 + LK.Spacing.md
+
+    public init(_ lines: [LKChatLine.Content], open: @escaping (String) -> Void, openAll: @escaping () -> Void) {
+        self.lines = lines
+        self.open = open
+        self.openAll = openAll
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(lines) { line in
+                Button { open(line.id) } label: {
+                    LKChatLine(line)
+                        .padding(.vertical, LK.Spacing.sm)
+                        .padding(.horizontal, LK.Spacing.md)
+                }
+                .buttonStyle(.plain)
+                Divider().padding(.leading, LK.Spacing.md)
+            }
+            Button(action: openAll) {
+                HStack {
+                    Text("All Chats")
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(LK.Typography.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .font(LK.Typography.subheadline)
+                .foregroundStyle(LK.Palette.accent)
+                .padding(.vertical, LK.Spacing.sm)
+                .padding(.horizontal, LK.Spacing.md)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .background(LK.Surface.raised, in: RoundedRectangle(cornerRadius: LK.Radius.small, style: .continuous))
+    }
+}
+
+/// A search result on Home: which agent, then the chat as a line with the matching words.
+public struct LKChatSearchRow: View {
+    private let agentId: String
+    private let palette: Int?
+    private let agentName: String
+    private let line: LKChatLine.Content
+
+    public init(agentId: String, palette: Int?, agentName: String, line: LKChatLine.Content) {
+        self.agentId = agentId
+        self.palette = palette
+        self.agentName = agentName
+        self.line = line
+    }
+
+    public var body: some View {
+        HStack(alignment: .top, spacing: LK.Spacing.md) {
+            LKAgentAvatar(id: agentId, palette: palette, size: 36)
+            VStack(alignment: .leading, spacing: LK.Spacing.xxs) {
+                Text(agentName)
+                    .font(LK.Typography.captionStrong)
+                    .foregroundStyle(.secondary)
+                LKChatLine(line)
+            }
+        }
+        .padding(.vertical, LK.Spacing.xs)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+}
+
+extension LKChatText {
+    /// Search words picked out in a matching snippet (bold, in the accent colour), ignoring case.
+    public static func highlighted(_ text: String, query: String) -> AttributedString {
+        var result = AttributedString(text)
+        let words = query.split(whereSeparator: \.isWhitespace).map(String.init).filter { $0.count > 1 || query.count == 1 }
+        for word in words {
+            var searchStart = result.startIndex
+            while searchStart < result.endIndex,
+                  let range = result[searchStart...].range(of: word, options: [.caseInsensitive, .diacriticInsensitive]) {
+                result[range].inlinePresentationIntent = .stronglyEmphasized
+                result[range].foregroundColor = LK.Palette.accent
+                searchStart = range.upperBound
+            }
+        }
+        return result
+    }
+}
+
+/// All Chats' sections: Today, Yesterday, This Week, Earlier (newest first within each).
+public enum LKChatSections {
+    public struct Section: Equatable, Identifiable {
+        public let title: String
+        public let chats: [ChatSessionInfo]
+        public var id: String { title }
+    }
+
+    public static func group(_ chats: [ChatSessionInfo], now: Date = Date(), calendar: Calendar = .current) -> [Section] {
+        let today = calendar.startOfDay(for: now)
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: today) ?? today
+        let weekAgo = calendar.date(byAdding: .day, value: -6, to: today) ?? today
+        var buckets: [String: [ChatSessionInfo]] = [:]
+        let order = ["Today", "Yesterday", "This Week", "Earlier"]
+        for chat in chats {
+            let date = chat.lastDate ?? .distantPast
+            let title = date >= today ? "Today" : date >= yesterday ? "Yesterday" : date >= weekAgo ? "This Week" : "Earlier"
+            buckets[title, default: []].append(chat)
+        }
+        return order.compactMap { title in buckets[title].map { Section(title: title, chats: $0) } }
+    }
+}
+
+/// What Home shows under an agent: its latest chat (with its last words) unless that's the
+/// Lekora chat the agent's row already shows, then its recent ones; at most four.
+public enum LKHomeChats {
+    public static func lines(latest: ChatSessionInfo?, recent: [ChatSessionInfo]) -> [LKChatLine.Content] {
+        var lines: [LKChatLine.Content] = []
+        if let latest, !latest.current { lines.append(LKChatLine.Content(latest, withPreview: true)) }
+        for chat in recent.prefix(3) where !chat.current && chat.session_id != latest?.session_id {
+            lines.append(LKChatLine.Content(chat))
+        }
+        return lines
+    }
+}
+
 #Preview("Agent bots") {
     let ids = ["default", "ashlyn", "brenda", "bruce", "carl", "diane", "work", "coder"]
     let palettes = LKAgentLook.assignPalettes(ids)
