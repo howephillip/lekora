@@ -184,7 +184,6 @@ struct ScheduleDetailView: View {
             } else if job.isPaused {
                 LKPillButton(busy == "resume" ? "Resuming…" : "Resume", systemImage: "play.fill", filled: !job.isFinished) { act("resume") }
             }
-            if job.canEdit { LKPillButton("Edit", systemImage: "pencil") { editing = .all } }
         }
         .disabled(busy != nil)
         .padding(.horizontal, 4)
