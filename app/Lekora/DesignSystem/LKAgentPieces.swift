@@ -82,6 +82,7 @@ struct LKAgentFilter: View {
 struct LKAgentsLine: View {
     @ObservedObject var gateway: GatewayClient
     let agents: [(id: String, on: Bool)]
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let all = agents.count == gateway.profiles.count && agents.count > 1
@@ -95,7 +96,7 @@ struct LKAgentsLine: View {
             Text(all ? "All agents" : agents.map { gateway.agentName($0.id) }.joined(separator: ", "))
                 .font(LK.Typography.caption)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Agents: " + agents.map { gateway.agentName($0.id) + ($0.on ? "" : " (off)") }.joined(separator: ", "))

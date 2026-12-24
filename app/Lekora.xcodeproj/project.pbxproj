@@ -7,10 +7,6 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		B0A2D91ECE5100000000004A /* McpTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A2D91ECE5100000000004B /* McpTests.swift */; };
-		B0A2D91ECE5100000000003A /* SchedulePieces.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A2D91ECE5100000000003B /* SchedulePieces.swift */; };
-		B0A2D91ECE5100000000002A /* LKAgentPieces.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A2D91ECE5100000000002B /* LKAgentPieces.swift */; };
-		B0A2D91ECE5100000000001A /* LKPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A2D91ECE5100000000001B /* LKPage.swift */; };
 		00B16B742ADD4928CD95DC71 /* DirectVoiceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30340119CD6EC084AB905328 /* DirectVoiceView.swift */; };
 		05AB1DB29EB8104379D719FB /* LKFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD8D84BFDD7B657B250DD3E0 /* LKFiles.swift */; };
 		06F8DC1E150B959E2BB92E88 /* SchedulesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4557323F3DDFDA017577B12 /* SchedulesView.swift */; };
@@ -68,11 +64,14 @@
 		A78DE47FDC922C87A96F9FAD /* ModelBrowserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11FE221EB3CC8C6C20826715 /* ModelBrowserTests.swift */; };
 		A7FABDA05D86D7F06AF087E5 /* LKTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F460D8439ADD0ACFDFE2A0C /* LKTheme.swift */; };
 		AA98ECBB36A5B2277F05431F /* RouteProber.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D236D28311188A8777EEA28 /* RouteProber.swift */; };
+		B0A2D91ECE5000000000001A /* BoardPieces.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A2D91ECE5000000000002B /* BoardPieces.swift */; };
+		B0A2D91ECE5100000000001A /* LKPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A2D91ECE5100000000001B /* LKPage.swift */; };
+		B0A2D91ECE5100000000002A /* LKAgentPieces.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A2D91ECE5100000000002B /* LKAgentPieces.swift */; };
+		B0A2D91ECE5100000000003A /* SchedulePieces.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A2D91ECE5100000000003B /* SchedulePieces.swift */; };
+		B0A2D91ECE5100000000004A /* McpTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A2D91ECE5100000000004B /* McpTests.swift */; };
 		B0ACE9A7BEB7822C61C1035E /* PastChatsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59A6CFAA585C8D76A5F8E36A /* PastChatsTests.swift */; };
 		B29C03F457A769802A61497D /* ChatSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B4C842A13935CD6B9F443EA /* ChatSettingsView.swift */; };
-		LKAP00000000000000000002 /* AgentPageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKAP00000000000000000001 /* AgentPageView.swift */; };
 		B3E1652F6BF2059C81EA8B5E /* AgentsHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A71FE4330319847F703BD319 /* AgentsHomeView.swift */; };
-		LKHF00000000000000000002 /* LKHomeFeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKHF00000000000000000001 /* LKHomeFeed.swift */; };
 		B4BE360A187FB1147A43DC0E /* LKSurfaces.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98E6C761189D7F9969880583 /* LKSurfaces.swift */; };
 		B4D5AB33121DF83AC0C4E222 /* LKModelBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0684A706179CCAB9BF30D05F /* LKModelBrowser.swift */; };
 		B6BF1B51675EC519EBFFE440 /* FakeHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19C424E99FE08F51187724FC /* FakeHost.swift */; };
@@ -81,7 +80,6 @@
 		C4C0DA3A74408845A5C0A11F /* SoundCues.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9792E826B5C901CC416A7621 /* SoundCues.swift */; };
 		CBE1C46ACC7C7FB69C679527 /* SideMenuView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08A479F6BED0C6CF4A2F8388 /* SideMenuView.swift */; };
 		CBE839B9D7A37E08849BC636 /* TaskEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16A8C1B398840438D03B2828 /* TaskEditorView.swift */; };
-		B0A2D91ECE5000000000001A /* BoardPieces.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A2D91ECE5000000000002B /* BoardPieces.swift */; };
 		CD269D6430AF35760012AFBC /* LKHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD269D6330AF35760012AFBC /* LKHelpers.swift */; };
 		CD269D6630AF36010012AFBC /* HelpersTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD269D6530AF36010012AFBC /* HelpersTests.swift */; };
 		CD269D6830B00ECA0012AFBC /* GroupViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD269D6730B00ECA0012AFBC /* GroupViews.swift */; };
@@ -103,6 +101,8 @@
 		F80A982058F1278A350FB7A3 /* MultipleComputersTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37AF70E09D70B03C04EB1301 /* MultipleComputersTests.swift */; };
 		F8F1AF8CED29B5EEA4DE0B4F /* FilesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 203F8C1E0485F0F73E02F72F /* FilesTests.swift */; };
 		LK1VEK1T0000000000000001 /* LiveKit in Frameworks */ = {isa = PBXBuildFile; productRef = LK1VEK1T0000000000000002 /* LiveKit */; };
+		LKAP00000000000000000002 /* AgentPageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKAP00000000000000000001 /* AgentPageView.swift */; };
+		LKHF00000000000000000002 /* LKHomeFeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKHF00000000000000000001 /* LKHomeFeed.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -116,10 +116,6 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
-		B0A2D91ECE5100000000004B /* McpTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = McpTests.swift; sourceTree = "<group>"; };
-		B0A2D91ECE5100000000003B /* SchedulePieces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SchedulePieces.swift; sourceTree = "<group>"; };
-		B0A2D91ECE5100000000002B /* LKAgentPieces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LKAgentPieces.swift; sourceTree = "<group>"; };
-		B0A2D91ECE5100000000001B /* LKPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LKPage.swift; sourceTree = "<group>"; };
 		00F0CED43AE9F169638D5D29 /* ReconnectingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReconnectingView.swift; sourceTree = "<group>"; };
 		029415CB05BE8C4EC47DCBDE /* SavedHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedHost.swift; sourceTree = "<group>"; };
 		0684A706179CCAB9BF30D05F /* LKModelBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LKModelBrowser.swift; sourceTree = "<group>"; };
@@ -131,7 +127,6 @@
 		11FE221EB3CC8C6C20826715 /* ModelBrowserTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelBrowserTests.swift; sourceTree = "<group>"; };
 		1419813F14C562B1CFE0A201 /* LKCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LKCommands.swift; sourceTree = "<group>"; };
 		16A8C1B398840438D03B2828 /* TaskEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskEditorView.swift; sourceTree = "<group>"; };
-		B0A2D91ECE5000000000002B /* BoardPieces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoardPieces.swift; sourceTree = "<group>"; };
 		16C8FFF0B35F4E68F6686564 /* ChatSettingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatSettingsTests.swift; sourceTree = "<group>"; };
 		178D885830B785C5DAB51887 /* BoardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoardView.swift; sourceTree = "<group>"; };
 		19C424E99FE08F51187724FC /* FakeHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FakeHost.swift; sourceTree = "<group>"; };
@@ -176,7 +171,6 @@
 		86A88AB63D9FC6E36DE17ED8 /* ScheduleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScheduleTests.swift; sourceTree = "<group>"; };
 		8CE2788B2A413807EA360DA7 /* ProtocolMessagesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProtocolMessagesTests.swift; sourceTree = "<group>"; };
 		9792E826B5C901CC416A7621 /* SoundCues.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundCues.swift; sourceTree = "<group>"; };
-		LKHF00000000000000000001 /* LKHomeFeed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LKHomeFeed.swift; sourceTree = "<group>"; };
 		98E6C761189D7F9969880583 /* LKSurfaces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LKSurfaces.swift; sourceTree = "<group>"; };
 		9AA0E7D3EB239925597D00D4 /* AgentLifecycleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentLifecycleTests.swift; sourceTree = "<group>"; };
 		9B4C842A13935CD6B9F443EA /* ChatSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatSettingsView.swift; sourceTree = "<group>"; };
@@ -186,9 +180,13 @@
 		A1FA8B34B4CE7A6CD6671CD0 /* EncryptionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EncryptionTests.swift; sourceTree = "<group>"; };
 		A4182371F7933EBE6B3490F5 /* CodeHighlighterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeHighlighterTests.swift; sourceTree = "<group>"; };
 		A70D035010855C26CF7103C5 /* LKChat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LKChat.swift; sourceTree = "<group>"; };
-		LKAP00000000000000000001 /* AgentPageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPageView.swift; sourceTree = "<group>"; };
 		A71FE4330319847F703BD319 /* AgentsHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentsHomeView.swift; sourceTree = "<group>"; };
 		AD8D84BFDD7B657B250DD3E0 /* LKFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LKFiles.swift; sourceTree = "<group>"; };
+		B0A2D91ECE5000000000002B /* BoardPieces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoardPieces.swift; sourceTree = "<group>"; };
+		B0A2D91ECE5100000000001B /* LKPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LKPage.swift; sourceTree = "<group>"; };
+		B0A2D91ECE5100000000002B /* LKAgentPieces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LKAgentPieces.swift; sourceTree = "<group>"; };
+		B0A2D91ECE5100000000003B /* SchedulePieces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SchedulePieces.swift; sourceTree = "<group>"; };
+		B0A2D91ECE5100000000004B /* McpTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = McpTests.swift; sourceTree = "<group>"; };
 		B8596CF7B9B0B12CD2C7E000 /* PinnedTLS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PinnedTLS.swift; sourceTree = "<group>"; };
 		C292BB4A537414C1AF0F3FE9 /* HandsFreeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandsFreeTests.swift; sourceTree = "<group>"; };
 		C4557323F3DDFDA017577B12 /* SchedulesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SchedulesView.swift; sourceTree = "<group>"; };
@@ -214,6 +212,8 @@
 		F7B15F6543F52B84ACE021C2 /* RouteProberTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouteProberTests.swift; sourceTree = "<group>"; };
 		F81AE5FED6A36A665705C55D /* HostsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostsModel.swift; sourceTree = "<group>"; };
 		FD0CDF9E6E70F592D7D26D0F /* ChatTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatTimeline.swift; sourceTree = "<group>"; };
+		LKAP00000000000000000001 /* AgentPageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPageView.swift; sourceTree = "<group>"; };
+		LKHF00000000000000000001 /* LKHomeFeed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LKHomeFeed.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -712,19 +712,20 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = 4PV6H53QBH;
 				INFOPLIST_FILE = Lekora/Info.plist;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait;
-				MARKETING_VERSION = 0.1.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
+				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.lekora.Lekora;
 				PRODUCT_NAME = Lekora;
 			};
@@ -734,19 +735,20 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = 4PV6H53QBH;
 				INFOPLIST_FILE = Lekora/Info.plist;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait;
-				MARKETING_VERSION = 0.1.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
+				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.lekora.Lekora;
 				PRODUCT_NAME = Lekora;
 			};
