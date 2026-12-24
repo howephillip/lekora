@@ -421,6 +421,62 @@ public struct LKComposeButton: View {
     }
 }
 
+/// An agent to choose from a list: its bot, its name large, one quiet line to tell it apart.
+public struct LKAgentPickRow: View {
+    public struct Content: Equatable {
+        public var id: String
+        public var palette: Int?
+        public var name: String
+        /// What it's for, or what you last talked about.
+        public var detail: String?
+        /// The instance it's on, once there are several.
+        public var computer: String?
+
+        public init(id: String, palette: Int? = nil, name: String, detail: String? = nil, computer: String? = nil) {
+            self.id = id
+            self.palette = palette
+            self.name = name
+            self.detail = detail
+            self.computer = computer
+        }
+    }
+
+    private let content: Content
+
+    public init(_ content: Content) {
+        self.content = content
+    }
+
+    public var body: some View {
+        HStack(spacing: LK.Spacing.lg) {
+            LKAgentAvatar(id: content.id, palette: content.palette, size: 46)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(content.name)
+                        .font(LK.Typography.title)
+                        .foregroundStyle(.primary)
+                        .layoutPriority(1)
+                    if let computer = content.computer {
+                        Text("· \(computer)")
+                            .font(LK.Typography.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if let detail = content.detail, !detail.isEmpty {
+                    Text(detail)
+                        .font(LK.Typography.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .frame(minHeight: 64)
+        .contentShape(Rectangle())
+    }
+}
+
 /// A search field in the page itself, on glass.
 public struct LKSearchField: View {
     private let prompt: String

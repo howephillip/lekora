@@ -70,6 +70,37 @@ final class ChatSettingsTests: XCTestCase {
         XCTAssertEqual(sent["action"] as? String, "compress")
     }
 
+    /// New Chat is one tap (owner, 2026-12-24): choosing the agent answers Hermes' "Confirm /new", once.
+    func testNewChatAnswersHermesQuestionItself() async throws {
+        let host = try FakeHost()
+        host.asksBeforeNewChat = true
+        try await host.start()
+        defer { host.stop() }
+        let gateway = try await connected(host)
+        let start = Task { try await gateway.startNewChat(in: "assistant") }
+        let answered = await waitUntil { !host.received(type: "prompt.respond").isEmpty }
+        XCTAssertTrue(answered, "no second question for the user")
+        host.pushMessage(["seq": 900, "role": "system", "text": "New session started.", "rev": 9000, "session": "s_fresh"],
+                         profile: "assistant")
+        try await start.value
+        XCTAssertEqual(gateway.currentChat["assistant"], "s_fresh", "returns on the fresh chat")
+        let replies = host.received(type: "prompt.respond").compactMap { ($0["data"] as? [String: Any])?["choice"] as? String }
+        XCTAssertEqual(replies, ["once"], "this once: Hermes' own setting stays as it is")
+    }
+
+    func testNewChatLeavesTheQuestionWhileTheAgentIsWorking() async throws {
+        let host = try FakeHost()
+        host.asksBeforeNewChat = true
+        try await host.start()
+        defer { host.stop() }
+        let gateway = try await connected(host)
+        host.streamReply(profile: "assistant", words: ["Hm"], status: "Searching the web", seal: false)
+        await eventually { gateway.agentActivity["assistant"] != nil }
+        try await gateway.startNewChat(in: "assistant")
+        await eventually { gateway.openPrompt(for: "assistant")?.kind == .confirm }
+        XCTAssertTrue(host.received(type: "prompt.respond").isEmpty, "a new chat would cut its work off: the user decides")
+    }
+
     // MARK: - Status Updates (docs/status-updates.md)
 
     private func eventually(file: StaticString = #filePath, line: UInt = #line,

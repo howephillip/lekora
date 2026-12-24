@@ -262,6 +262,7 @@ final class FakeHost: @unchecked Sendable {
 
     /// Cards by seq (docs/prompts.md), and every prompt.respond received.
     var cards: [Int: [String: Any]] = [:]
+    var asksBeforeNewChat = false
     /// What the fake Hermes says about an answered card: nil = accept it.
     var respondStatusOverride: String?
     /// The Model button's list (model.picker); nil: Hermes answers with `modelPickerRefusal`.
@@ -688,6 +689,13 @@ final class FakeHost: @unchecked Sendable {
             let action = data["action"] as? String ?? ""
             send(type: "settings.action.result", id: id, data: ["action": action, "command": "/\(action)"],
                  profileId: message["profile_id"] as? String, on: connection)
+            if action == "new", asksBeforeNewChat {  // Hermes' "Confirm /new" card
+                let seq = (history.map(\.seq).max() ?? 0) + 1
+                cards[seq] = ["kind": "confirm", "id": "c_new\(seq)", "status": "pending", "title": "/new",
+                              "description": "This starts a fresh session.", "choices": ["once", "always", "cancel"]]
+                history.append((seq: seq, role: "confirm", text: "/new", profile: message["profile_id"] as? String ?? "default"))
+                broadcast(seq: seq)
+            }
 
         case "commands.list":
             send(type: "commands.list.result", id: id,

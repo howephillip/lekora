@@ -19,6 +19,12 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 >
 > **Handoff checked (2026-12-24, new session):** plugin 596 pass, app 306 pass; your instance is up and its plugin files match `main` exactly. Real-Hermes tests: 45 pass. The five approved exceptions that were missing from AGENTS.md (short replies; call model; skills switch; MCP servers; continuing chats) are now in it, at your OK.
 
+## Built, waiting for your phone check: a quicker New Chat (your request, 2026-12-24)
+- **Easy to read:** the New Chat button now shows a list, one wide row per agent with a large name, most recent on top. Under each name: what the agent is for, or your last chat with it.
+- **One tap:** picking an agent opens the fresh chat straight away. Hermes' "/new" approval card no longer comes up after it, except while that agent is working (a new chat would cut its work off).
+- **Checked:** app tests 309 pass; on screen in the simulator in dark, light and very large text. App only: no Hermes update needed.
+- **Known:** a few older app tests can fail when the Mac is busy and running slowly; they passed three out of three on both the old and new version afterwards.
+
 ## Built, waiting for your phone check: Continue Here keeps the conversation (your report, 2026-12-24)
 - **What was wrong:** after Continue Here, a desktop chat showed only "Resumed session". Hermes hands a continued chat over to Lekora, and Lekora then showed only what it had saved itself. Nothing was lost.
 - **Fixed:** the earlier messages show above it, marked "on Desktop". Chats you already continued get theirs back too.

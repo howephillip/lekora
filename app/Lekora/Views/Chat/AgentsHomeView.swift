@@ -566,7 +566,7 @@ public struct AgentsHomeView: View {
         }
     }
 
-    /// Hermes' own New Chat (`/new`, as Chat Settings does), then that agent's chat, fresh.
+    /// Hermes' own New Chat (`/new`), then that agent's chat, fresh. Choosing it is the go-ahead.
     /// From an agent's page, Back returns to the page.
     private func startNewChat(_ key: AgentKey) {
         guard let client = hosts.client(for: key.instanceId) else { return }
@@ -574,7 +574,7 @@ public struct AgentsHomeView: View {
         Task {
             defer { startingNewChat = nil }
             do {
-                try await client.runChatAction("new", in: key.profileId)
+                try await client.startNewChat(in: key.profileId)
                 newChats += 1
                 client.switchToProfile(key.profileId)
                 if path.last == .agent(key) {
@@ -883,41 +883,36 @@ enum HomeFeed {
     }
 }
 
-/// The compose button's question: which agent the new chat is with.
+/// The compose button's question: which agent the new chat is with. One full-width row each, most
+/// recent on top (the same order as Home's circles), in a sheet just tall enough for them.
 private struct NewChatPicker: View {
     let agents: [(key: AgentKey, client: GatewayClient, profile: ProfileData)]
     @ObservedObject var hosts: HostsModel
     let pick: (AgentKey) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var rowsHeight: CGFloat = 0
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 88), spacing: LK.Spacing.lg)], spacing: LK.Spacing.lg) {
+                VStack(spacing: 0) {
                     ForEach(agents, id: \.key) { agent in
                         Button {
                             pick(agent.key)
                         } label: {
-                            VStack(spacing: 2) {
-                                LKAgentCircle(.init(id: agent.profile.profile_id,
-                                                    palette: agent.client.avatarPalettes[agent.profile.profile_id],
-                                                    name: agent.profile.name),
-                                              size: 56)
-                                if hosts.hasSeveral {
-                                    Text(agent.client.savedHost?.instanceName ?? "Hermes")
-                                        .font(LK.Typography.caption2Strong)
-                                        .foregroundStyle(.tertiary)
-                                        .lineLimit(1)
-                                }
-                            }
+                            LKAgentPickRow(row(agent))
                         }
                         .buttonStyle(.lkPressable)
-                        .accessibilityLabel("New chat with \(agent.profile.name)")
+                        .accessibilityLabel(label(agent))
+                        .accessibilityHint("Starts a new chat")
                     }
                 }
-                .padding(LK.Spacing.lg)
+                .padding(.horizontal, LK.Spacing.lg)
+                .padding(.vertical, LK.Spacing.sm)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowsHeight = $0 }
             }
-            .navigationTitle("New Chat With…")
+            .scrollBounceBehavior(.basedOnSize)
+            .navigationTitle("New Chat")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -925,7 +920,26 @@ private struct NewChatPicker: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             }
         }
-        .presentationDetents([.medium, .large])
+        // The rows and the bar above them; more agents than fit: the full height, scrolling.
+        .presentationDetents(rowsHeight > 0 ? [.height(rowsHeight + 72)] : [.medium])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func label(_ agent: (key: AgentKey, client: GatewayClient, profile: ProfileData)) -> String {
+        let content = row(agent)
+        return [content.name, content.computer, content.detail].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    private func row(_ agent: (key: AgentKey, client: GatewayClient, profile: ProfileData)) -> LKAgentPickRow.Content {
+        let id = agent.profile.profile_id
+        let about = agent.profile.description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        // What it's for; without that, the name of the last chat with it (untitled ones say nothing useful).
+        let last = HomeFeed.items(for: agent.key, client: agent.client, profile: agent.profile, agentName: agent.profile.name)
+            .filter { $0.chat.map { agent.client.retitled($0) }?.title?.isEmpty == false }
+            .max { ($0.card.date ?? .distantPast) < ($1.card.date ?? .distantPast) }
+        return .init(id: id, palette: agent.client.avatarPalettes[id], name: agent.profile.name,
+                     detail: !about.isEmpty ? LKChatText.preview(about) : last.map { "Last: " + $0.card.title },
+                     computer: hosts.hasSeveral ? agent.client.savedHost?.instanceName ?? "Hermes" : nil)
     }
 }
 

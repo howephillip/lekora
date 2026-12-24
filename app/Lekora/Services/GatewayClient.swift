@@ -413,6 +413,36 @@ public final class GatewayClient: ObservableObject {
         refreshSettingsSoon(profileId)
     }
 
+    /// New Chat: Hermes' own `/new`. The user already chose it in the app, so Hermes' "Confirm /new"
+    /// card is answered for them, this once (nothing in Hermes' settings changes, and a typed /new still
+    /// asks). The old chat stays in All Chats. While the agent is working the card is left for the user:
+    /// a new chat would cut that work off. Returns once the chat has moved on, or after a few seconds.
+    public func startNewChat(in profileId: String) async throws {
+        let working = agentActivity[profileId] != nil
+        var session = currentChat[profileId]
+        let earlier = Set(newChatQuestions(in: profileId).map(\.id))
+        try await runChatAction("new", in: profileId)
+        guard !working else { return }
+        var answered = false
+        for _ in 0..<60 {
+            if !answered, let card = newChatQuestions(in: profileId).first(where: { !earlier.contains($0.id) }) {
+                answered = true
+                session = currentChat[profileId]
+                _ = try await answerApproval(card, in: profileId, choice: "once")
+            }
+            if currentChat[profileId] != session { return }  // on the fresh one
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
+
+    /// Hermes' open "Confirm /new" cards in an agent's chat.
+    private func newChatQuestions(in profileId: String) -> [PromptCard] {
+        timeline.entries(for: profileId).compactMap(\.card).filter { card in
+            card.kind == .confirm && card.isOpen(now: Date())
+                && ((card.title ?? "") + " " + (card.description ?? "")).contains("/new")
+        }
+    }
+
     private func applyLocally(_ key: String, _ value: SettingValue, in profileId: String) {
         guard var settings = chatSettings[profileId] else { return }
         switch (key, value) {

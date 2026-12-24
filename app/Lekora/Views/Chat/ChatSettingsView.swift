@@ -422,8 +422,12 @@ struct ChatSettingsView: View {
         failure = nil
         Task {
             do {
-                try await gateway.runChatAction(action, in: profileId)
-                dismiss()  // Hermes answers in the chat (New Chat asks to confirm there)
+                if action == "new" {
+                    try await gateway.startNewChat(in: profileId)
+                } else {
+                    try await gateway.runChatAction(action, in: profileId)
+                }
+                dismiss()  // Hermes answers in the chat
             } catch {
                 failure = "Couldn't do that: \(error.localizedDescription)"
             }
