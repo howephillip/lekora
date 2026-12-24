@@ -19,7 +19,7 @@ Following Apple's guidance, **Liquid Glass is for the control layer** that float
 ## Components
 | Component | Use |
 |---|---|
-| `lkScreenBackground()` | Every screen: base surface with a soft accent wash at the top |
+| `LK.Canvas.page` (through `LKPage`) | Every page's background. `lkScreenBackground()` (the teal wash) stays only on setup and the screens not moved yet (look-rollout.md) |
 | `LKCard`, `LKNotice` (progress / warning / info) | Grouped content and connection messages |
 | `LKPrimaryButton` (glass prominent, accent), `LKSecondaryButton` (glass, optional destructive role) | Actions |
 | `LKTextField` (`.surface` in forms, `.glass` in bars) | Text input |
@@ -28,7 +28,29 @@ Following Apple's guidance, **Liquid Glass is for the control layer** that float
 | `LKComposer` | Message bar: glass field + send button in one `GlassEffectContainer`, placed with `safeAreaBar` so messages scroll under it with the system edge blur |
 | `LKBlockingProgress` | "Forgetting host…" style overlays |
 
-Previews of all of the above, plus the setup screen, are in `LKPreviews.swift` (checked in light, dark, and AX3 text size).
+## Pages (`LKPage.swift`, `LKAgentPieces.swift`)
+Every page looks like Home and the Board: soft cards on the plain canvas, what matters first, plain words.
+
+| Piece | Use |
+|---|---|
+| `LKPage` | A scrolling page of cards on the canvas (`bottom: 96` under a floating button) |
+| `LKSearchField` | Search, above the page, always visible (not `.searchable`) |
+| `LKStatGrid`, `LKStatTile` | Numbers at a glance; tap one to show only those |
+| `LKAgentFilter` | Agents as circles; tap one to see only its own |
+| `LKChip` | Choose one of a few (a period, a status, a kind) |
+| `LKSectionTitle`, `LKDayHeader`, `LKSectionNote` | A part of the page, a small group, small words under a card |
+| `.lkSoftCard()`, `LKRowsCard` | One thing; or several rows in one card with a thin line between |
+| `LKFactRow`, `LKMenuRow`, `LKToggleRow`, `LKFactLabel` | Rows in an `LKRowsCard`: say a thing and change it |
+| `LKAgentsLine`, `LKAgentAccessRow`, `LKAgentPicker` | Which agents have it; one agent with a switch or Add; choose agents |
+| `LKTag` | A small word in its colour ("Paused", "Not vetted") |
+| `LKPillButton`, `LKComposeButton`, `.lkBottomBar { }` | An action on a card; the page's floating main button; a main button always in reach |
+| `LKToast` with `.lkToast($toast)` | What just happened, with Undo when there's a way back |
+| `LKLoading`, `LKEmpty` (`.notConnected`, `.failed`) | Waiting, nothing there, something wrong |
+| `LKFlow`, `LKHeadRow` | Small things that wrap; a heading with its button beside or under it |
+
+Rules: no "are you sure" for harmless things, always one before a delete; swipe actions get a visible or press-and-hold twin when a list becomes cards; everything tappable is at least 44 points; nothing is cut off at the largest text; colours come from the icon's family.
+
+Previews of the components above, plus the setup screen, are in `LKPreviews.swift` (checked in light, dark, and AX3 text size).
 
 ## Applied to
 Setup wizard, Reconnecting screen, Chat (profile name as title, host as subtitle, a "…" menu with Forget Host in the toolbar; no connection badge, since any problem switches to the Reconnecting screen). The chat's debug "Seq #" counter is no longer shown.

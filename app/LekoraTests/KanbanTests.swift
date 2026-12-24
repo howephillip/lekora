@@ -488,7 +488,7 @@ final class KanbanTests: XCTestCase {
             let seen = Seen()
             let widths = [120 + CGFloat(step) * 0.137, 101 + CGFloat(step) * 0.071, 60 + CGFloat(step) * 0.213]
             let view = VStack(alignment: .leading) {
-                TaskFlow(spacing: 8, lineSpacing: 2) {
+                LKFlow(spacing: 8, lineSpacing: 2) {
                     ForEach(widths.indices, id: \.self) { i in
                         Color.red.frame(width: widths[i], height: 44)
                             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { seen.items[i] = $0 }
@@ -511,10 +511,10 @@ final class KanbanTests: XCTestCase {
     }
 
     func testItemsGoToTheNextLineOnlyWithoutRoom() {
-        XCTAssertEqual(TaskFlow.lines([100, 92], in: 200, spacing: 8), [[0, 1]])
-        XCTAssertEqual(TaskFlow.lines([100, 92.4], in: 200, spacing: 8), [[0, 1]], "a rounded width is still the same width")
-        XCTAssertEqual(TaskFlow.lines([100, 94], in: 200, spacing: 8), [[0], [1]])
-        XCTAssertEqual(TaskFlow.lines([300, 40, 50], in: 200, spacing: 8), [[0], [1, 2]])
-        XCTAssertEqual(TaskFlow.lines([], in: 200, spacing: 8), [])
+        XCTAssertEqual(LKFlow.lines([100, 92], in: 200, spacing: 8), [[0, 1]])
+        XCTAssertEqual(LKFlow.lines([100, 92.4], in: 200, spacing: 8), [[0, 1]], "a rounded width is still the same width")
+        XCTAssertEqual(LKFlow.lines([100, 94], in: 200, spacing: 8), [[0], [1]])
+        XCTAssertEqual(LKFlow.lines([300, 40, 50], in: 200, spacing: 8), [[0], [1, 2]])
+        XCTAssertEqual(LKFlow.lines([], in: 200, spacing: 8), [])
     }
 }

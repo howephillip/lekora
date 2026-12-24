@@ -116,7 +116,7 @@ public struct LKCard<Content: View>: View {
         content
             .padding(LK.Spacing.lg)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(LK.Surface.raised, in: RoundedRectangle(cornerRadius: LK.Radius.card, style: .continuous))
+            .background(LK.Canvas.card, in: RoundedRectangle(cornerRadius: LK.Radius.card, style: .continuous))
     }
 }
 
@@ -155,7 +155,7 @@ public struct LKNotice: View {
                 .textSelection(.enabled)
         }
         .padding(LK.Spacing.lg)
-        .background(LK.Surface.raised, in: RoundedRectangle(cornerRadius: LK.Radius.card, style: .continuous))
+        .background(LK.Canvas.card, in: RoundedRectangle(cornerRadius: LK.Radius.card, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 }

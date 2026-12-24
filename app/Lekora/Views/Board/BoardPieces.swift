@@ -186,7 +186,7 @@ struct BoardTaskCard: View {
     }
 
     private var facts: some View {
-        TaskFlow(spacing: 8, lineSpacing: 5) {
+        LKFlow(spacing: 8, lineSpacing: 5) {
             if !inColumn { TaskStatusPill(status: task.status, label: statusLabel) }
             if let due = task.due_at, task.status != "done" {
                 let late = KanbanBoard.isOverdue(task)
@@ -231,73 +231,6 @@ struct BoardTaskCard: View {
     }
 }
 
-/// Small things side by side that go to the next line when there's no room.
-struct TaskFlow: SwiftUI.Layout {
-    var spacing: CGFloat = 8
-    var lineSpacing: CGFloat = 6
-
-    /// The width we get back when placing is the one we asked for, rounded to the screen's pixels. Without this
-    /// slack the last item went to a second line that the card had no room for ("Add Files" over the next card).
-    static let slack: CGFloat = 1
-
-    /// Which items go on which line.
-    static func lines(_ widths: [CGFloat], in width: CGFloat, spacing: CGFloat) -> [[Int]] {
-        var lines: [[Int]] = []
-        var x: CGFloat = 0
-        for (index, item) in widths.enumerated() {
-            if lines.isEmpty || x + item > width + slack {
-                lines.append([])
-                x = 0
-            }
-            lines[lines.count - 1].append(index)
-            x += item + spacing
-        }
-        return lines
-    }
-
-    private func rows(_ width: CGFloat, _ subviews: Subviews) -> [(items: [(index: Int, size: CGSize)], height: CGFloat)] {
-        let sizes = subviews.map { view in
-            let size = view.sizeThatFits(.unspecified)
-            return size.width > width + Self.slack ? view.sizeThatFits(ProposedViewSize(width: width, height: nil)) : size
-        }
-        return Self.lines(sizes.map(\.width), in: width, spacing: spacing).map { line in
-            (items: line.map { ($0, sizes[$0]) }, height: line.map { sizes[$0].height }.max() ?? 0)
-        }
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let rows = rows(proposal.width ?? .infinity, subviews)
-        let width = rows.map { $0.items.reduce(0) { $0 + $1.size.width } + spacing * CGFloat(max($0.items.count - 1, 0)) }.max() ?? 0
-        return CGSize(width: width, height: rows.reduce(0) { $0 + $1.height } + lineSpacing * CGFloat(max(rows.count - 1, 0)))
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var y = bounds.minY
-        for row in rows(bounds.width, subviews) {
-            var x = bounds.minX
-            for item in row.items {
-                subviews[item.index].place(at: CGPoint(x: x, y: y + (row.height - item.size.height) / 2), proposal: ProposedViewSize(item.size))
-                x += item.size.width + spacing
-            }
-            y += row.height + lineSpacing
-        }
-    }
-}
-
-/// A heading with its button at the end, or under it when they don't fit side by side.
-struct BoardHeadRow<Heading: View, Action: View>: View {
-    @ViewBuilder let heading: Heading
-    @ViewBuilder let button: Action
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack { heading; Spacer(); button }
-            VStack(alignment: .leading, spacing: LK.Spacing.xs) { heading; button }
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-}
-
 // MARK: - The top of the Board
 
 /// "33 Needs You": one of the four numbers at the top; tapping shows only those.
@@ -309,112 +242,10 @@ struct BoardLaneTile: View {
     let selected: Bool
     let dimmed: Bool
     let action: () -> Void
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 2) {
-                Image(systemName: lane.symbol)
-                    .font(.footnote.weight(.bold))
-                    .foregroundStyle(lane.tint)
-                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)  // stays inside its circle
-                    .frame(width: 28, height: 28)
-                    .background(lane.tint.opacity(0.16), in: Circle())
-                Text("\(count)")
-                    .font(.system(.title, design: .rounded).weight(.bold))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-                    .contentTransition(.numericText())
-                    .foregroundStyle(count == 0 ? .secondary : .primary)
-                Text(title ?? lane.title)
-                    .font(LK.Typography.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-            }
-            .lkSoftCard(padding: 12, tint: selected ? lane.tint : nil)
-            .overlay {
-                RoundedRectangle(cornerRadius: LK.Radius.card, style: .continuous)
-                    .strokeBorder(lane.tint, lineWidth: selected ? 2 : 0)
-            }
-            .opacity(dimmed ? 0.6 : 1)
-        }
-        .buttonStyle(.lkPressable)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(title ?? lane.title), \(count)")
-        .accessibilityHint(selected ? "Shows everything" : "Shows only these")
-        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-    }
-}
-
-/// A capsule to choose with (a board, a status).
-struct BoardChip: View {
-    var icon: String?
-    var symbol: String?
-    var tint: Color = LK.Palette.accent
-    let title: String
-    var count: Int?
-    let selected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                if let icon, !icon.isEmpty {
-                    Text(icon)
-                } else if let symbol {
-                    Image(systemName: symbol).imageScale(.small).foregroundStyle(tint)
-                }
-                Text(title).fontWeight(.semibold).lineLimit(1)
-                if let count {
-                    Text("\(count)").monospacedDigit().foregroundStyle(.secondary)
-                }
-            }
-            .font(LK.Typography.subheadline)
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 14)
-            .frame(minHeight: 38)
-            .background { Capsule().fill(selected ? AnyShapeStyle(tint.opacity(0.2)) : AnyShapeStyle(LK.Canvas.card)) }
-            .overlay { Capsule().strokeBorder(tint, lineWidth: selected ? 1.5 : 0) }
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.lkPressable)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
-/// What just happened, for a few seconds, with Undo when there's a way back.
-struct BoardToast: Equatable {
-    var id = UUID()
-    var text: String
-    var undo: (() -> Void)?
-    static func == (a: BoardToast, b: BoardToast) -> Bool { a.id == b.id }
-}
-
-struct BoardToastView: View {
-    let toast: BoardToast
-
-    var body: some View {
-        HStack(spacing: LK.Spacing.md) {
-            Text(toast.text).font(LK.Typography.subheadline.weight(.medium)).lineLimit(3)
-            if let undo = toast.undo {
-                Button(action: undo) {
-                    Text("Undo").font(LK.Typography.subheadline.weight(.bold)).foregroundStyle(LK.Palette.accent)
-                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                }
-                .padding(.vertical, -13)
-            }
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 13)
-        // Solid enough to read over cards.
-        .background(LK.Canvas.card.opacity(0.92), in: Capsule())
-        .overlay { Capsule().strokeBorder(.quaternary, lineWidth: 0.5) }
-        .shadow(color: .black.opacity(0.18), radius: 14, y: 5)
-        .padding(.horizontal, LK.Spacing.lg)
-        .transition(.move(edge: .bottom).combined(with: .opacity))
+        LKStatTile(lane.symbol, tint: lane.tint, value: "\(count)", title: title ?? lane.title, quiet: count == 0,
+                   selected: selected, dimmed: dimmed, action: action)
     }
 }
 
@@ -664,7 +495,7 @@ struct BoardEditSheet: View {
                     }
                     .lkSoftCard()
                     TextField("What it's for (optional)", text: $about, axis: .vertical).lineLimit(2...5).lkSoftCard()
-                    TaskFlow(spacing: 10, lineSpacing: 10) {
+                    LKFlow(spacing: 10, lineSpacing: 10) {
                         ForEach(Self.colors, id: \.self) { hex in
                             Button { color = color == hex ? nil : hex } label: {
                                 Circle().fill(Color(boardHex: hex) ?? .gray).frame(width: 32, height: 32)

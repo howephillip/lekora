@@ -7,6 +7,10 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		B0A2D91ECE5100000000004A /* McpTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A2D91ECE5100000000004B /* McpTests.swift */; };
+		B0A2D91ECE5100000000003A /* SchedulePieces.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A2D91ECE5100000000003B /* SchedulePieces.swift */; };
+		B0A2D91ECE5100000000002A /* LKAgentPieces.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A2D91ECE5100000000002B /* LKAgentPieces.swift */; };
+		B0A2D91ECE5100000000001A /* LKPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A2D91ECE5100000000001B /* LKPage.swift */; };
 		00B16B742ADD4928CD95DC71 /* DirectVoiceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30340119CD6EC084AB905328 /* DirectVoiceView.swift */; };
 		05AB1DB29EB8104379D719FB /* LKFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD8D84BFDD7B657B250DD3E0 /* LKFiles.swift */; };
 		06F8DC1E150B959E2BB92E88 /* SchedulesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4557323F3DDFDA017577B12 /* SchedulesView.swift */; };
@@ -112,6 +116,10 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		B0A2D91ECE5100000000004B /* McpTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = McpTests.swift; sourceTree = "<group>"; };
+		B0A2D91ECE5100000000003B /* SchedulePieces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SchedulePieces.swift; sourceTree = "<group>"; };
+		B0A2D91ECE5100000000002B /* LKAgentPieces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LKAgentPieces.swift; sourceTree = "<group>"; };
+		B0A2D91ECE5100000000001B /* LKPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LKPage.swift; sourceTree = "<group>"; };
 		00F0CED43AE9F169638D5D29 /* ReconnectingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReconnectingView.swift; sourceTree = "<group>"; };
 		029415CB05BE8C4EC47DCBDE /* SavedHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedHost.swift; sourceTree = "<group>"; };
 		0684A706179CCAB9BF30D05F /* LKModelBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LKModelBrowser.swift; sourceTree = "<group>"; };
@@ -307,6 +315,8 @@
 				73562A915817188C789BD926 /* LKPreviews.swift */,
 				08407DF491E075BA09148236 /* LKPrompts.swift */,
 				98E6C761189D7F9969880583 /* LKSurfaces.swift */,
+				B0A2D91ECE5100000000002B /* LKAgentPieces.swift */,
+				B0A2D91ECE5100000000001B /* LKPage.swift */,
 				LKHF00000000000000000001 /* LKHomeFeed.swift */,
 				9F460D8439ADD0ACFDFE2A0C /* LKTheme.swift */,
 				753AC48F8DA7FC0783EFD2FF /* LKVoice.swift */,
@@ -340,6 +350,7 @@
 				0C993E31E9D8983F019B1347 /* ScheduleDetailView.swift */,
 				E64FCD14D0DD0841FF3CA3BF /* ScheduleEditorView.swift */,
 				C4557323F3DDFDA017577B12 /* SchedulesView.swift */,
+				B0A2D91ECE5100000000003B /* SchedulePieces.swift */,
 			);
 			path = Schedules;
 			sourceTree = "<group>";
@@ -377,6 +388,7 @@
 				CD269D6930B010510012AFBC /* GroupChatTests.swift */,
 				CD269D6E30B1BB090012AFBC /* AnalyticsTests.swift */,
 				CD269D7330B378210012AFBC /* SkillsTests.swift */,
+				B0A2D91ECE5100000000004B /* McpTests.swift */,
 			);
 			path = LekoraTests;
 			sourceTree = "<group>";
@@ -577,6 +589,8 @@
 				22BE641970CDB938F9E67B27 /* LKPreviews.swift in Sources */,
 				21EA61180ECA274F34F6B62C /* LKPrompts.swift in Sources */,
 				B4BE360A187FB1147A43DC0E /* LKSurfaces.swift in Sources */,
+				B0A2D91ECE5100000000002A /* LKAgentPieces.swift in Sources */,
+				B0A2D91ECE5100000000001A /* LKPage.swift in Sources */,
 				LKHF00000000000000000002 /* LKHomeFeed.swift in Sources */,
 				A7FABDA05D86D7F06AF087E5 /* LKTheme.swift in Sources */,
 				D4773F09B9DF24077E513CD3 /* LKVoice.swift in Sources */,
@@ -593,6 +607,7 @@
 				8596F78448E574833D28668C /* ScheduleEditorView.swift in Sources */,
 				F0D9A7954D1C6C83140740E8 /* ScheduleWords.swift in Sources */,
 				06F8DC1E150B959E2BB92E88 /* SchedulesView.swift in Sources */,
+				B0A2D91ECE5100000000003A /* SchedulePieces.swift in Sources */,
 				85721F1A389C4C7C54E14060 /* SetupWizardView.swift in Sources */,
 				CBE1C46ACC7C7FB69C679527 /* SideMenuView.swift in Sources */,
 				C4C0DA3A74408845A5C0A11F /* SoundCues.swift in Sources */,
@@ -618,6 +633,7 @@
 				63D6F2FB67ACF2275D7D12DA /* ChatHistoryTests.swift in Sources */,
 				D9BE1AE3B4D610F942E48436 /* ChatSettingsTests.swift in Sources */,
 				CD269D7430B378210012AFBC /* SkillsTests.swift in Sources */,
+				B0A2D91ECE5100000000004A /* McpTests.swift in Sources */,
 				C40CC13DF8F92D779F8E1154 /* ChatTimelineTests.swift in Sources */,
 				1363F40BBFF1057B9703C171 /* CodeHighlighterTests.swift in Sources */,
 				674B661760762BB5D7C652D8 /* CopyPasteTests.swift in Sources */,

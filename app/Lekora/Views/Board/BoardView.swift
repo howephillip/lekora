@@ -35,7 +35,7 @@ struct BoardView: View {
     @State private var newBoard = false
     @State private var blocking: KanbanCard?
     @State private var reason = ""
-    @State private var toast: BoardToast?
+    @State private var toast: LKToast?
     @State private var changes = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -79,12 +79,7 @@ struct BoardView: View {
                 olderLeft = true
                 if filter == .archived { Task { await loadOlder() } }
             }
-            .task(id: toast) {
-                guard toast != nil else { return }
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-                guard !Task.isCancelled else { return }
-                withAnimation(LK.Motion.snap) { toast = nil }
-            }
+            .lkToast($toast, above: chosen == nil ? 100 : 12)
     }
 
     @ToolbarContentBuilder
@@ -149,12 +144,6 @@ struct BoardView: View {
                         .padding(LK.Spacing.xl)
                 }
             }
-            .overlay(alignment: .bottom) {
-                if let toast {
-                    BoardToastView(toast: toast)
-                        .padding(.bottom, chosen == nil ? 100 : 12)
-                }
-            }
             .safeAreaInset(edge: .bottom) { if chosen != nil { chosenBar(board) } }
         } else if !connected {
             ContentUnavailableView("Not Connected", systemImage: "wifi.slash",
@@ -204,7 +193,7 @@ struct BoardView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: LK.Spacing.sm) {
                     ForEach(board.boards) { one in
-                        BoardChip(icon: one.icon, symbol: "square.stack.3d.up.fill", tint: Color(boardHex: one.color) ?? LK.Palette.accent,
+                        LKChip(icon: one.icon, symbol: "square.stack.3d.up.fill", tint: Color(boardHex: one.color) ?? LK.Palette.accent,
                                   title: one.name, count: one.open, selected: one.slug == board.board) {
                             guard one.slug != board.board else { return }
                             filter = nil
@@ -225,8 +214,7 @@ struct BoardView: View {
     }
 
     private func tiles(_ board: KanbanBoardResult) -> some View {
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: typeSize >= .xxxLarge ? 2 : 4)
-        return LazyVGrid(columns: columns, spacing: 10) {
+        LKStatGrid(columns: 4) {
             ForEach(KanbanBoard.Lane.allCases) { lane in
                 BoardLaneTile(lane: lane, count: count(lane), title: lane == .done ? "Done Today" : nil,
                               selected: filter == .lane(lane), dimmed: filter != nil && filter != .lane(lane)) {
@@ -261,37 +249,11 @@ struct BoardView: View {
         let agent = TaskAgent(id, on: gateway)
         let picked = assignee == id
         let name = id.isEmpty ? "Nobody" : agent.name ?? id
-        return Button {
+        return LKAgentFilterCircle(name: name, count: open.count, unit: "open", picked: picked, dimmed: assignee != nil && !picked) {
+            TaskAgentAvatar(agent: agent, size: 46, working: open.contains { $0.status == "running" })
+        } action: {
             withAnimation(LK.Motion.snap) { assignee = picked ? nil : id }
-        } label: {
-            VStack(spacing: 5) {
-                TaskAgentAvatar(agent: agent, size: 46, working: open.contains { $0.status == "running" })
-                    .padding(5)
-                    .overlay { Circle().strokeBorder(LK.Palette.accent, lineWidth: picked ? 2.5 : 0) }
-                    .overlay(alignment: .topTrailing) {
-                        Text("\(open.count)")
-                            .font(LK.Typography.caption2Strong)
-                            .monospacedDigit()
-                            .foregroundStyle(.primary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(LK.Canvas.card, in: Capsule())
-                            .overlay { Capsule().strokeBorder(LK.Canvas.page, lineWidth: 1.5) }
-                            .dynamicTypeSize(...DynamicTypeSize.xxLarge)  // bigger would cover the face
-                    }
-                Text(name)
-                    .font(LK.Typography.caption.weight(picked ? .semibold : .regular))
-                    .foregroundStyle(picked ? .primary : .secondary)
-                    .lineLimit(1)
-                    .frame(maxWidth: typeSize.isAccessibilitySize ? 180 : 72)
-            }
-            .opacity(assignee == nil || picked ? 1 : 0.45)
         }
-        .buttonStyle(.lkPressable)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(name), \(open.count) open")
-        .accessibilityAddTraits(picked ? [.isButton, .isSelected] : .isButton)
-        .accessibilityHint(picked ? "Shows everyone's" : "Shows only theirs")
     }
 
     // MARK: - Lanes
@@ -388,7 +350,7 @@ struct BoardView: View {
 
     @ViewBuilder
     private func archivedList(_ board: KanbanBoardResult) -> some View {
-        BoardHeadRow {
+        LKHeadRow {
             HStack {
                 Text("Archived").font(LK.Typography.title)
                 Text("\(board.counts?[KanbanBoard.archived] ?? older.count)").font(LK.Typography.title).foregroundStyle(.tertiary)
@@ -488,13 +450,7 @@ struct BoardView: View {
     }
 
     private func empty(_ title: String, _ words: String) -> some View {
-        VStack(spacing: LK.Spacing.sm) {
-            Image(systemName: "checkmark.seal").font(.largeTitle).foregroundStyle(LK.Palette.accent)
-            Text(title).font(LK.Typography.headline)
-            Text(words).font(LK.Typography.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, LK.Spacing.xxl)
+        LKEmpty(title, words)
     }
 
     // MARK: - Cards
@@ -534,7 +490,7 @@ struct BoardView: View {
             case "blocked" where allowed.contains("ready"):
                 LKPillButton("Answer", systemImage: "arrowshape.turn.up.left.fill", filled: true) { answering = task }
             case "review":
-                TaskFlow(spacing: 8, lineSpacing: 2) {
+                LKFlow(spacing: 8, lineSpacing: 2) {
                     if allowed.contains("done") {
                         LKPillButton("Approve", systemImage: "checkmark", filled: true) { move(task, to: "done", board) }
                     }
@@ -582,11 +538,11 @@ struct BoardView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: LK.Spacing.sm) {
                     if let assignee {
-                        BoardChip(symbol: "xmark", title: assignee.isEmpty ? "Nobody" : KanbanBoard.agentName(assignee, among: gateway.profiles) ?? assignee,
+                        LKChip(symbol: "xmark", title: assignee.isEmpty ? "Nobody" : KanbanBoard.agentName(assignee, among: gateway.profiles) ?? assignee,
                                   selected: true) { self.assignee = nil }
                     }
                     ForEach(sections) { section in
-                        BoardChip(symbol: KanbanBoard.symbol(section.key), tint: KanbanBoard.tint(section.key), title: section.label,
+                        LKChip(symbol: KanbanBoard.symbol(section.key), tint: KanbanBoard.tint(section.key), title: section.label,
                                   count: total(section, board), selected: (column ?? sections.first?.key) == section.key) {
                             withAnimation(LK.Motion.respecting(reduceMotion, LK.Motion.panel)) { column = section.key }
                         }
@@ -771,7 +727,7 @@ struct BoardView: View {
 
     private func say(_ text: String, undo: (() -> Void)? = nil) {
         withAnimation(LK.Motion.respecting(reduceMotion, LK.Motion.snap)) {
-            toast = BoardToast(text: text, undo: undo.map { action in { toast = nil; action() } })
+            toast = LKToast(text: text, undo: undo.map { action in { toast = nil; action() } })
         }
     }
 

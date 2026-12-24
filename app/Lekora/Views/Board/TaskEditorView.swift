@@ -147,11 +147,11 @@ struct TaskEditorView: View {
     private var when: some View {
         VStack(alignment: .leading, spacing: LK.Spacing.xs) {
             heading("Due")
-            TaskFlow(spacing: 8, lineSpacing: 2) {
-                BoardChip(title: "No date", selected: due == nil) { due = nil; pickingDay = false }
-                BoardChip(title: "Today", selected: isDue(0)) { due = day(0); pickingDay = false }
-                BoardChip(title: "Tomorrow", selected: isDue(1)) { due = day(1); pickingDay = false }
-                BoardChip(symbol: "calendar", title: customDay ?? "Pick a day", selected: customDay != nil) {
+            LKFlow(spacing: 8, lineSpacing: 2) {
+                LKChip(title: "No date", selected: due == nil) { due = nil; pickingDay = false }
+                LKChip(title: "Today", selected: isDue(0)) { due = day(0); pickingDay = false }
+                LKChip(title: "Tomorrow", selected: isDue(1)) { due = day(1); pickingDay = false }
+                LKChip(symbol: "calendar", title: customDay ?? "Pick a day", selected: customDay != nil) {
                     due = due ?? day(2)
                     withAnimation(LK.Motion.snap) { pickingDay.toggle() }
                 }
@@ -178,9 +178,9 @@ struct TaskEditorView: View {
     private var importance: some View {
         VStack(alignment: .leading, spacing: LK.Spacing.xs) {
             heading("How important?")
-            TaskFlow(spacing: 8, lineSpacing: 2) {
+            LKFlow(spacing: 8, lineSpacing: 2) {
                 ForEach(KanbanBoard.priorities.reversed(), id: \.self) { value in
-                    BoardChip(symbol: value > 0 ? "flag.fill" : nil, tint: value > 0 ? LK.Palette.warning : LK.Palette.accent,
+                    LKChip(symbol: value > 0 ? "flag.fill" : nil, tint: value > 0 ? LK.Palette.warning : LK.Palette.accent,
                               title: KanbanBoard.priorityName(value), selected: priority == value) { priority = value }
                 }
             }
@@ -194,7 +194,7 @@ struct TaskEditorView: View {
                 LKAttachmentStrip(files) { file in files.removeAll { $0.id == file.id } }.padding(.horizontal, -LK.Spacing.lg)
             }
             if fetching > 0 { TaskFetchingRow(count: fetching) }
-            TaskFlow(spacing: 8, lineSpacing: 2) {
+            LKFlow(spacing: 8, lineSpacing: 2) {
                 LKPillButton("Photos", systemImage: "photo") { hideKeyboard(); choosingPhotos = true }
                 LKPillButton("Files", systemImage: "paperclip") { hideKeyboard(); choosingFiles = true }
             }
@@ -216,23 +216,23 @@ struct TaskEditorView: View {
             .buttonStyle(.plain)
             if more {
                 Divider()
-                TaskFactRow("Waits on", "link", value: waitsOn.isEmpty ? "Nothing" : "\(waitsOn.count) task\(waitsOn.count == 1 ? "" : "s")") {
+                LKFactRow("Waits on", "link", value: waitsOn.isEmpty ? "Nothing" : "\(waitsOn.count) task\(waitsOn.count == 1 ? "" : "s")") {
                     choosingWaits = true
                 }
                 Divider()
-                TaskFactRow("Model", "cpu", value: model?.name ?? "The agent's own") { choosingModel = true }
+                LKFactRow("Model", "cpu", value: model?.name ?? "The agent's own") { choosingModel = true }
                 Divider()
-                TaskMenuRow("Thinking", "brain", value: KanbanBoard.effortName(effort)) {
+                LKMenuRow("Thinking", "brain", value: KanbanBoard.effortName(effort)) {
                     Button("As the agent's") { effort = nil }
                     ForEach(KanbanBoard.efforts, id: \.self) { level in Button(KanbanBoard.effortName(level)) { effort = level } }
                 }
                 Divider()
-                TaskFactRow("Skills", "sparkles", value: assignee == nil ? "Choose an agent first" : skills.isEmpty ? "None extra" : "\(skills.count)") {
+                LKFactRow("Skills", "sparkles", value: assignee == nil ? "Choose an agent first" : skills.isEmpty ? "None extra" : "\(skills.count)") {
                     choosingSkills = true
                 }
                 .disabled(assignee == nil)
                 Divider()
-                TaskMenuRow("Time limit", "timer", value: minutes.map { KanbanBoard.duration(Double($0 * 60)) } ?? "None") {
+                LKMenuRow("Time limit", "timer", value: minutes.map { KanbanBoard.duration(Double($0 * 60)) } ?? "None") {
                     Button("None") { minutes = nil }
                     ForEach([15, 30, 60, 120, 240, 480], id: \.self) { m in
                         Button(KanbanBoard.duration(Double(m * 60))) { minutes = m }
@@ -348,86 +348,6 @@ struct TaskFetchingRow: View {
         }
         .frame(minHeight: 36)
         .accessibilityElement(children: .combine)
-    }
-}
-
-// MARK: - Rows that say a thing and change it
-
-/// "Due — Tomorrow ›": what something is; tap to change it.
-struct TaskFactRow: View {
-    let title: String
-    let symbol: String
-    let value: String
-    var tint: Color?
-    let action: () -> Void
-
-    init(_ title: String, _ symbol: String, value: String, tint: Color? = nil, action: @escaping () -> Void) {
-        self.title = title
-        self.symbol = symbol
-        self.value = value
-        self.tint = tint
-        self.action = action
-    }
-
-    var body: some View {
-        Button(action: action) { TaskFactLabel(title: title, symbol: symbol, value: value, tint: tint, glyph: "chevron.right") }
-            .buttonStyle(.plain)
-    }
-}
-
-/// The same with a few fixed choices.
-struct TaskMenuRow<Choices: View>: View {
-    let title: String
-    let symbol: String
-    let value: String
-    var tint: Color?
-    let choices: Choices
-
-    init(_ title: String, _ symbol: String, value: String, tint: Color? = nil, @ViewBuilder choices: () -> Choices) {
-        self.title = title
-        self.symbol = symbol
-        self.value = value
-        self.tint = tint
-        self.choices = choices()
-    }
-
-    var body: some View {
-        Menu { choices } label: { TaskFactLabel(title: title, symbol: symbol, value: value, tint: tint, glyph: "chevron.up.chevron.down") }
-            .buttonStyle(.plain)
-    }
-}
-
-private struct TaskFactLabel: View {
-    let title: String
-    let symbol: String
-    let value: String
-    let tint: Color?
-    let glyph: String
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .body) private var iconWidth: CGFloat = 24
-
-    var body: some View {
-        HStack(spacing: LK.Spacing.md) {
-            Image(systemName: symbol).foregroundStyle(tint ?? LK.Palette.accent).frame(width: iconWidth)
-            if typeSize.isAccessibilitySize {
-                VStack(alignment: .leading) { Text(title); valueText }
-                Spacer(minLength: 0)
-            } else {
-                Text(title)
-                Spacer(minLength: LK.Spacing.sm)
-                valueText
-            }
-            Image(systemName: glyph).font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-        }
-        .foregroundStyle(.primary)
-        .frame(minHeight: 48)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-    }
-
-    private var valueText: some View {
-        Text(value).foregroundStyle(tint.map(AnyShapeStyle.init) ?? AnyShapeStyle(.secondary)).lineLimit(2)
-            .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
     }
 }
 

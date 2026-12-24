@@ -156,7 +156,7 @@ struct TaskDetailView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
                     .accessibilityAddTraits(.isHeader)
-                TaskFlow(spacing: 8, lineSpacing: 6) {
+                LKFlow(spacing: 8, lineSpacing: 6) {
                     TaskStatusPill(status: task.status, label: label(task.status))
                     Text(agent.name ?? "Nobody yet").font(LK.Typography.subheadline).foregroundStyle(.secondary)
                 }
@@ -198,7 +198,7 @@ struct TaskDetailView: View {
     private func nextSteps(_ task: KanbanCard) -> some View {
         let hasAgent = TaskAgent(task.assignee, on: gateway).known
         VStack(alignment: .leading, spacing: 4) {
-            TaskFlow(spacing: 8, lineSpacing: 2) {
+            LKFlow(spacing: 8, lineSpacing: 2) {
                 switch task.status {
                 case "triage":
                     if !hasAgent {
@@ -310,20 +310,20 @@ struct TaskDetailView: View {
         let fixed = task.status == KanbanBoard.archived
         return VStack(spacing: 0) {
             Group {
-                TaskFactRow("Agent", "person.fill", value: agent.name ?? "Nobody yet") { assigning = true }
+                LKFactRow("Agent", "person.fill", value: agent.name ?? "Nobody yet") { assigning = true }
                 Divider()
-                TaskFactRow("Due", "calendar", value: task.due_at.map { dueWords($0) } ?? "No date",
+                LKFactRow("Due", "calendar", value: task.due_at.map { dueWords($0) } ?? "No date",
                             tint: late ? LK.Palette.danger : nil) { pickingDue = true }
                 Divider()
-                TaskMenuRow("Importance", "flag.fill", value: KanbanBoard.priorityName(task.priority)) {
+                LKMenuRow("Importance", "flag.fill", value: KanbanBoard.priorityName(task.priority)) {
                     ForEach(KanbanBoard.priorities, id: \.self) { value in
                         Button(KanbanBoard.priorityName(value)) { edit(KanbanEdit(priority: value)) }
                     }
                 }
                 Divider()
-                TaskFactRow("Model", "cpu", value: task.model.map(short) ?? "The agent's own") { pickingModel = true }
+                LKFactRow("Model", "cpu", value: task.model.map(short) ?? "The agent's own") { pickingModel = true }
                 Divider()
-                TaskMenuRow("Thinking", "brain", value: KanbanBoard.effortName(task.effort)) {
+                LKMenuRow("Thinking", "brain", value: KanbanBoard.effortName(task.effort)) {
                     Button(KanbanBoard.effortName(nil)) { edit(KanbanEdit(effort: .some(nil))) }
                     ForEach(KanbanBoard.efforts, id: \.self) { level in
                         Button(KanbanBoard.effortName(level)) { edit(KanbanEdit(effort: .some(level))) }
@@ -438,7 +438,7 @@ struct TaskDetailView: View {
             }
             if fetching > 0 { TaskFetchingRow(count: fetching) }
             if detail.task.status != KanbanBoard.archived {
-                TaskFlow(spacing: 8, lineSpacing: 2) {
+                LKFlow(spacing: 8, lineSpacing: 2) {
                     LKPillButton("Add Photos", systemImage: "photo") { choosingPhotos = true }
                     LKPillButton("Add Files", systemImage: "paperclip") { choosingFiles = true }
                 }
@@ -504,7 +504,7 @@ struct TaskDetailView: View {
     private func stepsCard(_ detail: KanbanTaskResult) -> some View {
         let done = detail.parents.filter { ["done", KanbanBoard.archived].contains($0.status) }.count
         return VStack(alignment: .leading, spacing: LK.Spacing.sm) {
-            BoardHeadRow {
+            LKHeadRow {
                 heading("Waits On")
             } button: {
                 if known != nil, detail.task.status != KanbanBoard.archived {
@@ -577,7 +577,7 @@ struct TaskDetailView: View {
                 HStack(alignment: .top, spacing: LK.Spacing.sm) {
                     if agent.known && !typeSize.isAccessibilitySize { TaskAgentAvatar(agent: agent, size: 28) }
                     VStack(alignment: .leading, spacing: 3) {
-                        TaskFlow(spacing: 6, lineSpacing: 0) {
+                        LKFlow(spacing: 6, lineSpacing: 0) {
                             Text(author(comment.author)).font(LK.Typography.subheadline.weight(.semibold))
                             Text(ago(comment.created_at)).font(LK.Typography.caption).foregroundStyle(.secondary)
                         }
@@ -615,7 +615,7 @@ struct TaskDetailView: View {
             run.ended_at.map { "\(ago(start)) · \(KanbanBoard.duration($0 - start))" } ?? "started \(ago(start))"
         }
         return VStack(alignment: .leading, spacing: 3) {
-            TaskFlow(spacing: 6, lineSpacing: 0) {
+            LKFlow(spacing: 6, lineSpacing: 0) {
                 Text(KanbanBoard.agentName(run.profile, among: gateway.profiles) ?? "Run \(run.id)")
                     .font(LK.Typography.subheadline.weight(.semibold))
                 Text(outcome.prefix(1).uppercased() + outcome.dropFirst())

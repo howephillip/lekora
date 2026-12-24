@@ -264,30 +264,6 @@ struct SkillsFailure: LocalizedError {
     var errorDescription: String? { reason }
 }
 
-/// Which agents get a skill (all, by default).
-struct LKAgentPicker: View {
-    @ObservedObject var gateway: GatewayClient
-    @Binding var chosen: Set<String>
-
-    var body: some View {
-        ForEach(gateway.profiles) { profile in
-            Button {
-                if chosen.contains(profile.profile_id) { chosen.remove(profile.profile_id) } else { chosen.insert(profile.profile_id) }
-            } label: {
-                HStack(spacing: LK.Spacing.md) {
-                    LKAgentAvatar(id: profile.profile_id, palette: gateway.avatarPalettes[profile.profile_id], size: 26)
-                    Text(profile.name).foregroundStyle(.primary)
-                    Spacer()
-                    Image(systemName: chosen.contains(profile.profile_id) ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(chosen.contains(profile.profile_id) ? AnyShapeStyle(LK.Palette.accent) : AnyShapeStyle(.tertiary))
-                }
-            }
-            .tint(.primary)
-            .accessibilityAddTraits(chosen.contains(profile.profile_id) ? .isSelected : [])
-        }
-    }
-}
-
 /// The skills catalog: search, then Hermes' safety scan, then install for the chosen agents.
 struct SkillCatalogView: View {
     @ObservedObject var gateway: GatewayClient
