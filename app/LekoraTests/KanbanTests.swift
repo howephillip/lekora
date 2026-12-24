@@ -76,7 +76,7 @@ final class KanbanTests: XCTestCase {
         let made = try await gateway.createTask(on: b.board, title: "Write it up", body: "Two pages", assignee: "coder", priority: 2)
         XCTAssertEqual(made.status, "todo")
         XCTAssertEqual(made.assignee, "coder")
-        try await gateway.editTask(made.id, on: b.board, title: "Write it", body: "One page", priority: 3)
+        try await gateway.editTask(made.id, on: b.board, KanbanEdit(title: "Write it", body: "One page", priority: 3))
         try await gateway.commentOnTask(made.id, on: b.board, "Use the new numbers")
         let unassigned = try await gateway.assignTask(made.id, on: b.board, to: nil)
         XCTAssertNil(unassigned.assignee, "nobody")
@@ -132,5 +132,348 @@ final class KanbanTests: XCTestCase {
         }
         XCTAssertEqual(gateway.kanbanChanges, before + 1)
         XCTAssertEqual(gateway.lastKanbanChange, KanbanChangedData(board: "default", task_ids: ["t_9"]))
+    }
+
+    // MARK: - At a glance
+
+    func testLanes() {
+        let agents: Set<String> = ["coder"]
+        func lane(_ status: String, for assignee: String? = nil) -> KanbanBoard.Lane? {
+            KanbanBoard.lane(KanbanCard(id: "x", title: "x", status: status, assignee: assignee), agents: agents)
+        }
+        XCTAssertEqual(lane("blocked", for: "coder"), .needsYou)
+        XCTAssertEqual(lane("triage"), .needsYou)
+        XCTAssertEqual(lane("review", for: "coder"), .working, "an agent here is reviewing it")
+        XCTAssertEqual(lane("review", for: "mobile"), .needsYou, "whoever that is, it isn't an agent here")
+        XCTAssertEqual(lane("review"), .needsYou)
+        XCTAssertEqual(lane("running", for: "coder"), .working)
+        for status in ["todo", "scheduled", "ready", "someday"] { XCTAssertEqual(lane(status), .next, status) }
+        XCTAssertEqual(lane("done"), .done)
+        XCTAssertNil(lane("archived"))
+    }
+
+    func testOrderWithinALane() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let tasks = [
+            KanbanCard(id: "todo", title: "x", status: "todo", priority: 9, created_at: 5),
+            KanbanCard(id: "ready-new", title: "x", status: "ready", created_at: 4),
+            KanbanCard(id: "ready-old", title: "x", status: "ready", created_at: 1),
+            KanbanCard(id: "ready-high", title: "x", status: "ready", priority: 1, created_at: 2),
+            KanbanCard(id: "late", title: "x", status: "scheduled", created_at: 3, due_at: 999_999),
+            KanbanCard(id: "old-done", title: "x", status: "done", completed_at: 10, due_at: 5),
+            KanbanCard(id: "new-done", title: "x", status: "done", completed_at: 20),
+        ]
+        XCTAssertEqual(KanbanBoard.tasks(in: .next, of: tasks, now: now).map(\.id),
+                       ["late", "ready-high", "ready-new", "ready-old", "todo"],
+                       "overdue, then what's ready, then importance, then newest")
+        XCTAssertEqual(KanbanBoard.tasks(in: .done, of: tasks, now: now).map(\.id), ["new-done", "old-done"])
+        XCTAssertTrue(KanbanBoard.isOverdue(tasks[4], now: now))
+        XCTAssertFalse(KanbanBoard.isOverdue(tasks[5], now: now), "finished: never late")
+    }
+
+    private var utc: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        return calendar
+    }
+
+    func testDueWords() {
+        let noon = Date(timeIntervalSince1970: 1_798_113_600)  // 2026-12-24 12:00 UTC
+        func label(_ hours: Double) -> String {
+            KanbanBoard.dueLabel(noon.timeIntervalSince1970 + hours * 3600, now: noon, calendar: utc)
+        }
+        XCTAssertEqual(label(6), "Due today")
+        XCTAssertEqual(label(-2), "Due today, late")
+        XCTAssertEqual(label(24), "Due tomorrow")
+        XCTAssertEqual(label(-24), "1 day late")
+        XCTAssertEqual(label(-72), "3 days late")
+        XCTAssertTrue(label(72).hasPrefix("Due ") && !label(72).contains(where: \.isNumber), "this week: the day's name")
+        XCTAssertTrue(label(24 * 20).contains(where: \.isNumber), "further off: the date")
+    }
+
+    func testFinishedToday() {
+        let noon = Date(timeIntervalSince1970: 1_798_113_600)
+        let seconds = noon.timeIntervalSince1970
+        let tasks = [KanbanCard(id: "a", title: "x", status: "done", completed_at: seconds - 3600),
+                     KanbanCard(id: "b", title: "x", status: "done", completed_at: seconds - 86_400),
+                     KanbanCard(id: "c", title: "x", status: "done"),
+                     KanbanCard(id: "d", title: "x", status: "archived", completed_at: seconds)]
+        XCTAssertEqual(KanbanBoard.finishedToday(tasks, now: noon, calendar: utc), 1)
+    }
+
+    func testMovesSeveralTasksShare() {
+        let b = board([])
+        let todo = KanbanCard(id: "a", title: "x", status: "todo"), done = KanbanCard(id: "b", title: "x", status: "done")
+        XCTAssertEqual(KanbanBoard.sharedMoves(for: [todo], in: b), ["triage", "ready", "archived"])
+        XCTAssertEqual(KanbanBoard.sharedMoves(for: [todo, done], in: b), ["ready", "archived"])
+        XCTAssertEqual(KanbanBoard.sharedMoves(for: [], in: b), [])
+    }
+
+    func testFiltersAndNames() {
+        let tasks = [KanbanCard(id: "a", title: "x", status: "todo", assignee: "coder"), KanbanCard(id: "b", title: "x", status: "todo")]
+        XCTAssertEqual(KanbanBoard.filtered(tasks, assignee: nil).map(\.id), ["a", "b"])
+        XCTAssertEqual(KanbanBoard.filtered(tasks, assignee: "coder").map(\.id), ["a"])
+        XCTAssertEqual(KanbanBoard.filtered(tasks, assignee: "").map(\.id), ["b"])
+        XCTAssertEqual([-5, -1, 0, 1, 2, 3, 50].map(KanbanBoard.priorityName),
+                       ["Low", "Low", "Normal", "High", "High", "Urgent", "Urgent"])
+    }
+
+    // MARK: - What's sent
+
+    private func sent<T: Encodable>(_ value: T) throws -> [String: Any] {
+        try XCTUnwrap(try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])
+    }
+
+    func testAnEditSendsOnlyWhatChanges() throws {
+        let title = try sent(KanbanEditData(board: "default", task_id: "t_1", edit: KanbanEdit(title: "New")))
+        XCTAssertEqual(Set(title.keys), ["board", "task_id", "title"])
+        let cleared = try sent(KanbanEditData(board: nil, task_id: "t_1", edit: KanbanEdit(due: .some(nil), model: .some(nil), effort: .some(nil))))
+        XCTAssertEqual(Set(cleared.keys), ["task_id", "due_at", "model", "effort"])
+        for key in ["due_at", "model", "effort"] { XCTAssertTrue(cleared[key] is NSNull, "\(key): null clears it") }
+        let set = try sent(KanbanEditData(board: nil, task_id: "t_1", edit: KanbanEdit(due: 1_800_000_000, model: "demo/fast", provider: "openrouter")))
+        XCTAssertEqual(set["due_at"] as? Double, 1_800_000_000)
+        XCTAssertEqual(set["model"] as? String, "demo/fast")
+        XCTAssertEqual(set["provider"] as? String, "openrouter")
+        XCTAssertNil(set["effort"])
+    }
+
+    func testSearchSaysNobodyOrLeavesItOut() throws {
+        func search(_ assignee: String??) throws -> [String: Any] {
+            try sent(KanbanSearchData(board: "default", query: "x", status: nil, assignee: assignee, offset: 0, limit: 60))
+        }
+        XCTAssertNil(try search(nil)["assignee"], "everyone's: not sent")
+        XCTAssertTrue(try search(.some(nil))["assignee"] is NSNull, "nobody's: null")
+        XCTAssertEqual(try search("coder")["assignee"] as? String, "coder")
+    }
+
+    // MARK: - Against the instance
+
+    @MainActor
+    private func connected(_ host: FakeHost) async throws -> GatewayClient {
+        host.profiles = [["profile_id": "default", "name": "Default", "avatar": "sparkles"],
+                         ["profile_id": "coder", "name": "Coder", "avatar": "terminal"]]
+        try await host.start()
+        let store = InMemoryCredentialStore()
+        try SavedHost(instanceId: host.instanceId, instanceName: host.instanceName, deviceId: "dev_1",
+                      deviceToken: host.acceptedDeviceToken, endpoints: [host.endpoint],
+                      enabledProfileIds: ["default"], activeProfileId: "default").save(to: store)
+        let gateway = GatewayClient(keychain: store, requireTLS: false)
+        await gateway.resumeSavedSession()
+        return gateway
+    }
+
+    @MainActor
+    private func refusal(_ action: () async throws -> Void) async -> HostError? {
+        do { try await action() } catch { return error as? HostError }
+        return nil
+    }
+
+    @MainActor
+    func testSearchGoesThroughEveryTask() async throws {
+        let host = try FakeHost()
+        host.kanbanTasks = [["id": "t_1", "title": "Fix the porch light", "status": "done", "assignee": "coder", "completed_at": 5],
+                            ["id": "t_2", "title": "Call the bank", "status": "todo", "body": "About the porch loan"],
+                            ["id": "t_3", "title": "Water plants", "status": "todo", "assignee": "coder"],
+                            ["id": "t_4", "title": "Old porch idea", "status": "archived"]]
+        let gateway = try await connected(host)
+        defer { host.stop() }
+        let found = try await gateway.searchTasks("porch", on: "default")
+        XCTAssertEqual(found.tasks.map(\.id), ["t_2", "t_1"], "open first, finished ones too, archived ones not")
+        XCTAssertEqual(found.tasks[0].match, "About the porch loan")
+        XCTAssertNil(found.tasks[1].match, "it's in the title")
+        XCTAssertFalse(found.more)
+        let nobodys = try await gateway.searchTasks("", on: "default", assignee: .some(nil))
+        XCTAssertEqual(nobodys.tasks.map(\.id), ["t_2"])
+        let archived = try await gateway.searchTasks("", on: "default", status: "archived")
+        XCTAssertEqual(archived.tasks.map(\.id), ["t_4"])
+        let page = try await gateway.searchTasks("", on: "default", offset: 1, limit: 1)
+        XCTAssertEqual(page.tasks.count, 1)
+        XCTAssertTrue(page.more)
+        let counts = try await gateway.kanbanBoard().counts
+        XCTAssertEqual(counts, ["done": 1, "todo": 2, "archived": 1])
+    }
+
+    @MainActor
+    func testDetailsAreSetClearedAndLeftAlone() async throws {
+        let host = try FakeHost()
+        let gateway = try await connected(host)
+        defer { host.stop() }
+        let first = try await gateway.createTask(on: "default", title: "One", body: nil, assignee: nil, priority: 0)
+        let made = try await gateway.createTask(on: "default", title: "Two", body: nil, assignee: "coder", priority: 0, waitsOn: [first.id],
+                                                due: Date(timeIntervalSince1970: 1_800_000_000), model: "demo/fast", provider: "openrouter",
+                                                effort: "high", goal: true, maxMinutes: 30, skills: ["notes"])
+        XCTAssertEqual(made.due_at, 1_800_000_000)
+        XCTAssertEqual(made.model, "demo/fast")
+        XCTAssertEqual(made.steps, KanbanSteps(done: 0, total: 1))
+        try await gateway.editTask(made.id, on: "default", KanbanEdit(priority: 3))
+        var task = try await gateway.kanbanTask(made.id, board: "default").task
+        XCTAssertEqual(task.priority, 3)
+        XCTAssertEqual(task.title, "Two", "not sent: left alone")
+        XCTAssertEqual(task.due_at, 1_800_000_000)
+        XCTAssertEqual([task.effort, task.provider, task.created_by], ["high", "openrouter", "Phillip"])
+        XCTAssertEqual(task.goal, true)
+        XCTAssertEqual(task.max_minutes, 30)
+        XCTAssertEqual(task.skills, ["notes"])
+        try await gateway.editTask(made.id, on: "default", KanbanEdit(due: .some(nil), model: .some(nil), effort: .some(nil)))
+        task = try await gateway.kanbanTask(made.id, board: "default").task
+        XCTAssertNil(task.due_at)
+        XCTAssertNil(task.model)
+        XCTAssertNil(task.effort)
+    }
+
+    @MainActor
+    func testAnsweringABlockedTaskSendsItOn() async throws {
+        let host = try FakeHost()
+        host.kanbanTasks = [["id": "t_1", "title": "Pick a venue", "status": "blocked", "needs": "Lakeside or Mill House?",
+                             "block_kind": "needs_input"]]
+        let gateway = try await connected(host)
+        defer { host.stop() }
+        let waiting = try await gateway.kanbanBoard().tasks.first
+        XCTAssertEqual(waiting?.needs, "Lakeside or Mill House?")
+        XCTAssertEqual(waiting?.block_kind, "needs_input")
+        let answered = try await gateway.answerTask("t_1", on: "default", "Lakeside")
+        XCTAssertEqual(answered.status, "ready")
+        XCTAssertNil(answered.needs)
+        let comments = try await gateway.kanbanTask("t_1", board: "default").comments
+        XCTAssertEqual(comments.map(\.body), ["Lakeside"])
+        let again = await refusal { try await gateway.answerTask("t_1", on: "default", "Again") }
+        XCTAssertEqual(again?.code, "MOVE_REFUSED")
+    }
+
+    @MainActor
+    func testFilesGoOnATaskAndComeBack() async throws {
+        let host = try FakeHost()
+        host.kanbanTasks = [["id": "t_1", "title": "x", "status": "todo"]]
+        let gateway = try await connected(host)
+        defer { host.stop() }
+        let words = Data("the plan, longer than one piece".utf8)
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).txt")
+        try words.write(to: source)
+        defer { try? FileManager.default.removeItem(at: source) }
+        let card = try await gateway.attachToTask("t_1", on: "default",
+                                                  LKPendingAttachment(url: source, name: "plan.txt", mime: "text/plain", size: words.count))
+        XCTAssertEqual(card.attachments, 1)
+        let files = try await gateway.kanbanTask("t_1", board: "default").attachments
+        let file = try XCTUnwrap(files?.first)
+        XCTAssertEqual(file.name, "plan.txt")
+        XCTAssertEqual(file.size, words.count)
+        let url = try await gateway.taskFile(file, of: "t_1", on: "default")
+        XCTAssertEqual(try Data(contentsOf: url), words, "all its pieces, in order")
+        XCTAssertEqual(url.lastPathComponent, "plan.txt")
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+        let without = try await gateway.removeTaskFile(file, from: "t_1", on: "default")
+        XCTAssertEqual(without.attachments, 0)
+        let gone = await refusal { _ = try await gateway.taskFile(file, of: "t_1", on: "default") }
+        XCTAssertEqual(gone?.code, "UNKNOWN_FILE")
+    }
+
+    @MainActor
+    func testLogModelsAndHelpers() async throws {
+        let host = try FakeHost()
+        host.kanbanTasks = [["id": "t_1", "title": "x", "status": "running", "assignee": "coder"], ["id": "t_2", "title": "Vague", "status": "triage"]]
+        host.kanbanLogs = ["t_1": "Reading the brief\n"]
+        host.kanbanWarnings = ["t_1": [["title": "Running late", "detail": NSNull(), "severity": "error"]]]
+        let gateway = try await connected(host)
+        defer { host.stop() }
+        let detail = try await gateway.kanbanTask("t_1", board: "default")
+        XCTAssertEqual(detail.has_log, true)
+        XCTAssertEqual(detail.warnings, [KanbanWarning(title: "Running late", detail: nil, severity: "error")])
+        let log = try await gateway.taskLog("t_1", on: "default")
+        XCTAssertEqual(log, KanbanLogResult(text: "Reading the brief\n", truncated: false))
+        let none = await refusal { _ = try await gateway.taskLog("t_2", on: "default") }
+        XCTAssertEqual(none?.code, "NO_LOG")
+        let models = try await gateway.taskModels()
+        XCTAssertEqual(models.first?.models, ["demo/fast", "demo/smart"])
+
+        let size = try await gateway.assistTask("t_1", on: "default", "estimate")
+        XCTAssertEqual(size.tokens, 45_000)
+        XCTAssertEqual(size.size, "S")
+        let split = try await gateway.assistTask("t_2", on: "default", "decompose")
+        XCTAssertEqual(split.made, 2)
+        let late = await refusal { _ = try await gateway.assistTask("t_2", on: "default", "specify") }
+        XCTAssertEqual(late?.code, "MOVE_REFUSED", "only while it's in Triage")
+    }
+
+    @MainActor
+    func testDeletingAndChangingSeveral() async throws {
+        let host = try FakeHost()
+        host.kanbanTasks = [["id": "t_1", "title": "a", "status": "todo"], ["id": "t_2", "title": "b", "status": "blocked"],
+                            ["id": "t_3", "title": "c", "status": "running", "assignee": "coder"]]
+        let gateway = try await connected(host)
+        defer { host.stop() }
+        let moved = try await gateway.moveTasks(["t_1", "t_3", "t_9"], on: "default", to: "ready")
+        XCTAssertEqual(moved.results.map(\.ok), [true, true, false])
+        XCTAssertEqual(moved.results.last?.reason, "That task isn't on this board any more")
+        let assigned = try await gateway.assignTasks(["t_1", "t_2"], on: "default", to: nil)
+        XCTAssertTrue(assigned.results.allSatisfy(\.ok))
+        let fields = (host.received.last { $0["type"] as? String == "kanban.bulk" }?["data"] as? [String: Any])?["fields"] as? [String: Any]
+        XCTAssertTrue(fields?["assignee"] is NSNull, "nobody: said, not left out")
+        try await gateway.deleteTask("t_1", on: "default")
+        XCTAssertEqual(host.kanbanDeleted.count, 1, "a copy is kept")
+        let deleted = try await gateway.deleteTasks(["t_2"], on: "default")
+        XCTAssertEqual(deleted.results.map(\.ok), [true])
+        let left = try await gateway.kanbanBoard().tasks
+        XCTAssertEqual(left.map(\.id), ["t_3"])
+    }
+
+    @MainActor
+    func testARunningTaskIsStoppedBeforeItChangesHands() async throws {
+        let host = try FakeHost()
+        host.kanbanTasks = [["id": "t_1", "title": "x", "status": "running", "assignee": "default"]]
+        let gateway = try await connected(host)
+        defer { host.stop() }
+        let refused = await refusal { try await gateway.assignTask("t_1", on: "default", to: "coder") }
+        XCTAssertEqual(refused?.code, "MOVE_REFUSED")
+        let card = try await gateway.assignTask("t_1", on: "default", to: "coder", stopFirst: true)
+        XCTAssertEqual(card.assignee, "coder")
+        XCTAssertEqual(card.status, "ready")
+    }
+
+    @MainActor
+    func testBoardsAreMadeChangedUsedAndPutAway() async throws {
+        let host = try FakeHost()
+        let gateway = try await connected(host)
+        defer { host.stop() }
+        let made = try await gateway.createBoard(name: "House Work", description: "Jobs at home", icon: "🏠", color: "#22c55e")
+        XCTAssertEqual(made.board, "house-work")
+        try await gateway.createTask(on: made.board, title: "Paint", body: nil, assignee: nil, priority: 0)
+        let edited = try await gateway.editBoard(made.board, name: "House", description: "", icon: "🏠", color: nil)
+        let house = try XCTUnwrap(edited.boards.first { $0.slug == "house-work" })
+        XCTAssertEqual(house.name, "House")
+        XCTAssertNil(house.description)
+        XCTAssertNil(house.color, "cleared")
+        XCTAssertEqual(house.icon, "🏠")
+        XCTAssertEqual(house.open, 1)
+        let used = try await gateway.useBoard(made.board)
+        XCTAssertEqual(used.boards.first { $0.current }?.slug, "house-work")
+        let shown = try await gateway.kanbanBoard()
+        XCTAssertEqual(shown.board, "house-work", "the main board opens first")
+        XCTAssertEqual(shown.tasks.map(\.title), ["Paint"])
+        let left = try await gateway.archiveBoard(made.board)
+        XCTAssertEqual(left.boards.map(\.slug), ["default"])
+        let refused = await refusal { _ = try await gateway.archiveBoard("default") }
+        XCTAssertEqual(refused?.code, "INVALID_BOARD")
+    }
+
+    @MainActor
+    func testAnOlderPluginsBoardStillShows() async throws {
+        let host = try FakeHost()
+        host.olderBoardPlugin = true
+        host.kanbanTasks = [["id": "t_1", "title": "Pick a venue", "status": "blocked", "needs": "not sent"]]
+        let gateway = try await connected(host)
+        defer { host.stop() }
+        let b = try await gateway.kanbanBoard()
+        XCTAssertNil(b.counts)
+        XCTAssertNil(b.boards.first?.open)
+        XCTAssertEqual(b.tasks.map(\.title), ["Pick a venue"])
+        XCTAssertNil(b.tasks.first?.needs)
+        XCTAssertNil(b.tasks.first?.attachments)
+        XCTAssertEqual(KanbanBoard.tasks(in: .needsYou, of: b.tasks).map(\.id), ["t_1"])
+        let detail = try await gateway.kanbanTask("t_1", board: b.board)
+        XCTAssertNil(detail.attachments)
+        XCTAssertNil(detail.warnings)
+        XCTAssertNil(detail.has_log)
+        let search = await refusal { _ = try await gateway.searchTasks("x", on: b.board) }
+        XCTAssertEqual(search?.code, "INVALID_MESSAGE", "how the app knows to look only through what's here")
     }
 }

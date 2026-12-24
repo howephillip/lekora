@@ -405,7 +405,10 @@ class LekoraService:
             self.gateway.kanban = Kanban(
                 self._kanban_boards, gateway.publish_kanban_changed,
                 profiles=lambda: [p["profile_id"] for p in gateway._profiles()],
-                author=lambda: self._store.get_user_name() or "user")
+                author=lambda: self._store.get_user_name() or "user",
+                backups=(Path(self.config.hermes_root) if self.config.hermes_root else _profiles.hermes_root())
+                / "lekora-backups" / "tasks",
+                upload=self._uploaded_file)
             self._kanban_watch = asyncio.create_task(self.gateway.kanban.watch(active=gateway.phones_connected))
         self._schedules_watch = None
         if self._hermes_schedules is not None:
@@ -489,6 +492,19 @@ class LekoraService:
                     await delegations.board_tick()
             except Exception:
                 logging.getLogger(__name__).debug("Lekora: delegation check failed", exc_info=True)
+
+    def _uploaded_file(self, file_id: str) -> dict:
+        """A file the phone sent up, to put on a task (docs/kanban.md)."""
+        from .files import FileError
+        from .kanban import KanbanError
+        files = self.gateway.files if self.gateway is not None else None
+        if files is None:
+            raise KanbanError("KANBAN_UNAVAILABLE", "Files aren't available on this Hermes instance")
+        try:
+            row = files.ready(file_id)
+        except FileError as exc:
+            raise KanbanError(exc.code, exc.reason)
+        return {"path": files.path_of(row), "name": row["name"], "mime": row["mime"]}
 
     def _file_store(self):
         """Files both ways (docs/files.md): kept in ``<Hermes>/lekora-files``."""

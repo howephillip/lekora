@@ -72,6 +72,8 @@ public struct AgentsHomeView: View {
     /// Haptics: a new chat started, a chat deleted.
     @State private var newChats = 0
     @State private var deletedChats = 0
+    /// The top-level page on screen (nil while something is open on top of it).
+    @State private var shownPage: String? = SideMenuView.Place.home.id
     /// The left menu (docs/kanban.md), and the board opened from it.
     @State private var menuOpen = false
     @State private var boardOn: GatewayClient?
@@ -125,15 +127,20 @@ public struct AgentsHomeView: View {
     public var body: some View {
         let home = NavigationStack(path: $path) {
             withSheets(page
+                // A task, skill… opened from a page: there the left edge is Back, not the menu.
+                .onAppear { [id = currentPage.id] in shownPage = id }
+                .onDisappear { [id = currentPage.id] in if shownPage == id { shownPage = nil } }
                 .navigationDestination(for: Route.self) { route in
                     destination(route)
                         .lkZoom(from: reduceMotion ? nil : route.zoomSource, in: zoom)
                 })
         }
+        // A fresh title bar for each page: Home's tall one stayed, unseen, over the next page's top and took its taps.
+        .id(currentPage.id)
         // On a top-level page (Home, Board, Cron Jobs, Analytics, Skills, MCP), a swipe in from the
         // left edge opens the menu (owner, 2026-12-23). Inside a chat the same swipe stays Back.
         .overlay(alignment: .leading) {
-            if path.isEmpty && !menuOpen {
+            if path.isEmpty && !menuOpen && shownPage != nil {
                 Color.clear
                     .frame(width: 20)
                     .frame(maxHeight: .infinity)

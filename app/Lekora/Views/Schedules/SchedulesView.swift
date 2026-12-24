@@ -12,6 +12,7 @@ struct SchedulesView: View {
     @State private var creating = false
     @State private var problem: String?
     @State private var notice: String?
+    @State private var deleting: ScheduleJob?
 
     private var connected: Bool {
         if case .connected = gateway.state { return true }
@@ -58,6 +59,12 @@ struct SchedulesView: View {
                 Button("OK", role: .cancel) {}
             } message: {
                 Text(problem ?? "")
+            }
+            .confirmationDialog("Delete this cron job?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                                titleVisibility: .visible, presenting: deleting) { job in
+                Button("Delete", role: .destructive) { delete(job) }
+            } message: { job in
+                Text("Hermes stops running “\(job.title)”. Results it already sent stay where they are.")
             }
             .overlay(alignment: .bottom) {
                 if let notice {
@@ -122,11 +129,13 @@ struct SchedulesView: View {
                                 } label: {
                                     ScheduleRow(job: job)
                                 }
-                                // Like Messages: swipe left for Delete and Run Now; all the way deletes.
+                                // Like Messages: swipe left for Delete (asked first) and Run Now.
                                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                    Button(role: .destructive) { delete(job) } label: {
+                                    // Not `.destructive`: that takes the row away before the question is answered.
+                                    Button { deleting = job } label: {
                                         Label("Delete", systemImage: "trash")
                                     }
+                                    .tint(LK.Palette.danger)
                                     if !job.isPaused && job.state != "completed" {
                                         Button { run(job) } label: {
                                             Label("Run Now", systemImage: "play.fill")

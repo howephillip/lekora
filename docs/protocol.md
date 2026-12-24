@@ -441,19 +441,39 @@ Requests with `profile_id` set, answered with `<type>.result`:
 - `chat.resume` `{session_id}` → `chat.resume.result` `{session_id}`: the plugin sends Hermes' own `/resume <id>`. Error `UNKNOWN_CHAT` for a conversation that isn't this agent's.
 
 ## 20. Board (spec: `kanban.md`)
-No `profile_id`: boards are shared by every agent on the instance. `board` is a board slug; omitted means Hermes' current board.
-- `kanban.board` `{board?, archived?: bool}` → `kanban.board.result` `{board, boards: [{slug, name, icon?, current}], columns: [{key, label}], moves: {status: [status…]}, tasks: [card]}`. A card: `{id, title, status, assignee?, priority, created_at, started_at?, completed_at?, running_since?, summary? (up to 200 characters), waits_on (unfinished tasks it waits on), comments}`. `moves` is Hermes' allowed manual moves (plus `archived` always, and `archived` → restore).
-- `kanban.task` `{board?, task_id}` → `kanban.task.result` `{board, task: card + {body?, result?, failures, last_error?}, comments: [{id, author, body, created_at}], runs: [{id, profile?, status, outcome?, started_at, ended_at?, summary?, error?}], parents: [{id, title, status}], children: [{id, title, status}], events: [{id, kind, created_at, summary}]}` (newest 100 events; heartbeats left out).
-- Changes, each → `<type>.result` `{board, task: card}`:
-  - `kanban.create` `{board?, title, body?, assignee?, priority?, parents?: [id], triage?: bool}`
-  - `kanban.edit` `{board?, task_id, title?, body?, priority?}`
-  - `kanban.move` `{board?, task_id, status}` (`archived` archives; from archived, restores)
-  - `kanban.assign` `{board?, task_id, assignee}` (null unassigns)
-  - `kanban.comment` `{board?, task_id, body}` (signed with the user's name)
-  - `kanban.link` `{board?, task_id, parent_id, remove?: bool}` (the task waits on `parent_id`)
-  - `kanban.stop` `{board?, task_id}` (a running task: its worker is stopped, it waits as blocked)
-- `kanban.changed` (plugin → phones, not stored): `{board, task_ids}` after anything changes on a board (a heartbeat doesn't count).
-- Errors: `KANBAN_UNAVAILABLE` (Hermes without a board), `UNKNOWN_BOARD`, `UNKNOWN_TASK`, `INVALID_TASK`, `MOVE_REFUSED` (Hermes' reason as text), `UNKNOWN_PROFILE` (assignee).
+No `profile_id`: boards are shared by every agent on the instance. `board` is a board slug; omitted or empty means Hermes' current (main) board. Times are seconds since 1970. Fields marked † are new with the rebuilt Board: an older plugin leaves them out, and answers the message types marked † with `INVALID_MESSAGE`.
+
+**Reading**
+- `kanban.board` `{board?, archived?: bool}` → `{board, boards: [board info], columns: [{key, label}], moves: {status: [status…]}, counts†: {status: number}, tasks: [card]}`. `tasks`: every open one and the newest 100 done (with `archived`, also the newest 100 archived); `counts` is every task. `moves` is Hermes' allowed manual moves (plus `archived` always, and `archived` → restore).
+  - Board info: `{slug, name, icon?, color?† ("#22c55e"), description?†, current, open?† (tasks not done or archived)}`.
+  - Card: `{id, title, status, assignee?, priority, created_at, started_at?, completed_at?, running_since? (only while running), summary? (up to 200 characters), waits_on (unfinished tasks it waits on), comments, attachments† (how many files), steps?†: {done, total} (of the tasks it waits on), due_at?†, needs?† (blocked only: what it needs, up to 1,200 characters), block_kind?† (needs_input, capability, dependency, transient), model?† (its own model), failures†}`.
+- `kanban.search`† `{board?, query, status?, assignee?, offset?, limit? (1–200, default 60)}` → `{board, tasks: [card + {match?}], more: bool}`. Every word (the first 8, of up to 200 characters) must be in the title, description, result, a comment or, for words of 6 letters or more, the id. Open ones first, then the newest. Without `status`: everything but archived. `assignee` left out: everyone's; null: nobody's. An empty `query` gives that status's tasks, newest first (older pages). `match`: the words around what was found, when it isn't all in the title.
+- `kanban.task` `{board?, task_id}` → `{board, task: card + {body?, result?, last_error?, provider?†, effort?†, skills?†: [name], goal†: bool, max_minutes?†, created_by?†} (summary whole), comments: [{id, author, body, created_at}], runs: [{id, profile?, status, outcome?, started_at, ended_at?, summary?, error?}], parents: [{id, title, status}], children: [{id, title, status}], attachments†: [{id, name, size, mime, by?, created_at}], warnings†: [{title, detail?, severity: warning|error|critical}], has_log†: bool, events: [{id, kind, created_at, summary}]}` (newest 100 events; heartbeats and Hermes' bookkeeping left out).
+- `kanban.log`† `{board?, task_id}` → `{board, text, truncated}`: the last 60,000 bytes of what the worker printed, without terminal colours.
+- `kanban.file`† `{board?, task_id, attachment_id, offset?}` → `{offset, data (base64, up to 384 KiB), size, done}`: a file on the task, in pieces.
+- `kanban.models`† `{}` → `{providers: [{slug, name, models: [id]}]}`: what a task can be run on.
+
+**Changes to a task**, each → `<type>.result` `{board, task: card}`:
+- `kanban.create` `{board?, title (up to 300 characters), body? (up to 20,000), assignee?, priority? (−100 to 100), parents?: [id] (the first 50 count), triage?: bool, due_at?†, model?†, provider?†, effort?†, goal?†: bool, max_minutes?† (1–10,080), skills?†: [name] (up to 30)}`. `effort`: none, minimal, low, medium, high, xhigh, max or ultra.
+- `kanban.edit` `{board?, task_id, title?, body?, priority?, due_at?†, model?† (with provider?), effort?†}`: only what is sent changes; null clears `due_at`, `model` and `effort` (back to the agent's own).
+- `kanban.move` `{board?, task_id, status, note? (up to 10,000), reviewer?† (for review)}` (`archived` archives; from archived, restores). `note`: why it's blocked, or what was done.
+- `kanban.assign` `{board?, task_id, assignee, stop?†: bool}` (null unassigns; a running task is refused unless `stop`, which stops it first).
+- `kanban.answer`† `{board?, task_id, text (up to 10,000)}`: a comment signed with the user's name, then on to Ready. Only blocked, review or scheduled tasks.
+- `kanban.comment` `{board?, task_id, body (up to 10,000)}` (signed with the user's name).
+- `kanban.link` `{board?, task_id, parent_id, remove?: bool}` (the task waits on `parent_id`).
+- `kanban.attach`† `{board?, task_id, file_id}`: a file the phone uploaded (`file.upload.*`), copied to the task. Hermes' own limit applies (25 MB unless it says otherwise).
+- `kanban.detach`† `{board?, task_id, attachment_id}`: Hermes deletes the file.
+- `kanban.stop` `{board?, task_id}` (a running task: its worker is stopped, it waits as blocked).
+
+**Other changes**
+- `kanban.delete`† `{board?, task_id}` → `{board, task_id}`. For good; a copy is written on the instance first (`<Hermes>/lekora-backups/tasks/<board>/`), without which nothing is deleted.
+- `kanban.bulk`† `{board?, task_ids: [id] (1–200), change: kanban.move|kanban.assign|kanban.edit|kanban.delete, fields: {…}}` → `{board, results: [{task_id, ok, reason?}]}`: that change with the same fields to each, one refusal not stopping the others.
+- `kanban.assist`† `{board?, task_id, action: specify|decompose|estimate}` → `{board, task_id, action, ok, reason?, made? (decompose: new tasks), tokens?, size? (S, M, L), why? (estimate)}`. Asks a model on the instance, so only when the user taps it; can take a minute or two. `ok: false` with a reason isn't an error. `specify` and `decompose` only in Triage.
+- `kanban.board.create`† `{name (up to 60), description? (up to 500), icon? (up to 8), color?}`, `kanban.board.edit`† `{board, name?, description?, icon?, color?}` (only what is sent; "" clears), `kanban.board.archive`† `{board}`, `kanban.board.use`† `{board}` (makes it the current one), each → `{board, boards: [board info]}`.
+
+`kanban.changed` (plugin → phones, not stored): `{board, task_ids}` after anything changes on a board (a heartbeat doesn't count; `task_ids` is empty when the board itself changed).
+
+Errors: `KANBAN_UNAVAILABLE` (Hermes without a board, or without that feature), `UNKNOWN_BOARD`, `INVALID_BOARD`† (name, colour, or a board that can't be archived), `UNKNOWN_TASK`, `INVALID_TASK` (a field that isn't right, or that this Hermes version doesn't have), `MOVE_REFUSED` (Hermes' reason as text), `UNKNOWN_PROFILE` (assignee), `UNKNOWN_FILE`† and `FILE_TOO_LARGE`† (task files), `NO_LOG`† (never worked on).
 
 ## 21. Schedules (spec: `scheduler.md`)
 `profile_id` is the agent the schedule belongs to (every request but `schedules.list` without one and `schedule.preview` needs it).

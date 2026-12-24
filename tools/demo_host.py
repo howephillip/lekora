@@ -598,21 +598,44 @@ def demo_board():
 
     b = DemoBoards()
     now = time.time()
-    for title, status, who, pri, summary in [
-            ("Book the venue for the launch party", "running", "scout", 2, "Called three places; waiting on one quote."),
-            ("Draft the beta announcement", "ready", "juniper", 1, None),
-            ("Review the Q3 invoices", "blocked", "default", 3, "Needs the October statement."),
-            ("Plan the coast weekend", "todo", "atlas", 0, None),
-            ("Sort the inbox newsletters", "triage", None, 0, None),
-            ("Summarise the meeting notes", "done", "juniper", 0, "Ship beta Friday; review moved to Tuesday."),
-            ("Find a quiet cafe near the office", "done", "scout", 0, "Fernwood Coffee, 8 min walk.")]:
+    day = 86400
+    for title, status, who, pri, summary, more in [
+            ("Book the venue for the launch party", "running", "scout", 2, "Called three places; waiting on one quote.",
+             {"due_at": now + day, "body": "Somewhere for 40 people, near the river. Under $2,000."}),
+            ("Draft the beta announcement", "ready", "juniper", 1, None, {"due_at": now + 3 * day}),
+            ("Review the Q3 invoices", "blocked", "default", 3, None,
+             {"needs": "The October statement is missing. Can you send it, or should I go ahead without it?",
+              "block_kind": "needs_input", "due_at": now - day}),
+            ("Plan the coast weekend", "todo", "atlas", 0, None, {}),
+            ("Sort the inbox newsletters", "triage", None, 0, None, {}),
+            ("Summarise the meeting notes", "done", "juniper", 0, "Ship beta Friday; review moved to Tuesday.", {}),
+            ("Find a quiet cafe near the office", "done", "scout", 0, "Fernwood Coffee, 8 min walk.", {}),
+            ("Pick the photo for the invite", "blocked", "juniper", 0, None,
+             {"needs": "I narrowed it to two: the bridge at dusk or the garden table. Which one?", "block_kind": "needs_input"}),
+            ("Check the new pricing page", "review", "atlas", 2, "All three tiers updated; ready for your eyes.", {}),
+            ("Compare flights to Lisbon", "running", "atlas", 0, "Looking at Thursday departures.", {}),
+            ("Renew the domain", "scheduled", "default", 1, None, {"due_at": now + 9 * day}),
+            ("Write the thank-you notes", "todo", "juniper", 0, None, {})]:
         card = b.create("default", title=title, body=None, assignee=who, priority=pri, parents=[], triage=False, author="demo")
         t = b.tasks_[card["id"]]
-        t.update(status=status, summary=summary, created_at=now - 86400)
+        t.update(status=status, summary=summary, created_at=now - day, **more)
         if status == "running":
-            t["running_since"] = now - 1500
+            t["running_since"] = now - (1500 if who == "scout" else 200)
         if status == "done":
             t["completed_at"] = now - 3600
+    for i in range(40):  # older finished work, for search
+        card = b.create("default", title=f"Weekly report {40 - i}", body=None, assignee="default", priority=0, parents=[],
+                        triage=False, author="demo")
+        b.tasks_[card["id"]].update(status="done", completed_at=now - (i + 2) * day, created_at=now - (i + 3) * day,
+                                    summary="Sent to the team.")
+    plan = b"Launch party\n\n- 40 guests\n- River side\n- Budget: $2,000\n"
+    b.files["t_1"] = [{"id": 1, "name": "Party brief.txt", "mime": "text/plain", "size": len(plan), "by": "Phillip",
+                       "created_at": now - 7000, "data": plan}]
+    b.n_files = 1
+    b.logs["t_1"] = "Reading the brief…\nSearching venues near the river\nCalled Mill House: free on the 12th\n" * 6
+    b.comments["t_1"] = [{"id": 1, "author": "scout", "body": "Mill House is **free on the 12th**. Waiting for their quote.",
+                          "created_at": now - 900}]
+    b.links.add(("t_4", "t_12"))
     b.links.add(("t_3", "t_2"))
     return b
 

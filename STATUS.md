@@ -19,6 +19,16 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 >
 > **Handoff checked (2026-12-24, new session):** plugin 596 pass, app 306 pass; your instance is up and its plugin files match `main` exactly. Real-Hermes tests: 45 pass. The five approved exceptions that were missing from AGENTS.md (short replies; call model; skills switch; MCP servers; continuing chats) are now in it, at your OK.
 
+## Built, waiting for your phone check: the Board, rebuilt (your request, 2026-12-24; spec: `docs/kanban.md`)
+- **At a glance:** four numbers at the top (Needs You, Working, Up Next, Done Today), your agents' faces with how much each has, then cards in Home's look. A blocked card says what the agent needs, with an **Answer** button right on it; answering lets the task go on.
+- **Search** finds any task, finished ones too, by title, description, result or comment.
+- **Everything Hermes' board does:** due dates, importance, files, steps, a model and thinking level per task, skills, time limits, "keep going until it's done", worker log, history, several boards (make, edit, archive), archived tasks, many tasks at once, columns with drag and drop, Undo. Writing up, splitting and sizing a task use a little AI and run only when tapped.
+- **Deleting** always asks, and a copy of the task is kept on the instance first.
+- **Also fixed:** the top row of pages opened from the menu didn't react to taps when Home was at its top; swiping a Cron Job all the way deleted it without asking (it asks now).
+- **Left out:** Hermes' settings for automatic work (they'd write to Hermes' config: needs your OK, rule 8), board export/import, workspace folders.
+- **Checked:** plugin 607 pass, app 326 pass, real Hermes on your instance 53 pass; on screen in the simulator against a stand-in Hermes (light, dark, very large text): list, search, columns and dragging, answering, choosing several, a new task, the task page. Not tried on screen: adding a file, the AI helpers, making a board (covered by tests only; the AI helpers were never run against a real model).
+- **Next:** the same look on every other screen, one at a time: `docs/look-rollout.md`.
+
 ## Built, waiting for your phone check: a quicker New Chat (your request, 2026-12-24)
 - **Easy to read:** the New Chat button now shows a list, one wide row per agent with a large name, most recent on top. Under each name: what the agent is for, or your last chat with it.
 - **One tap:** picking an agent opens the fresh chat straight away. Hermes' "/new" approval card no longer comes up after it, except while that agent is working (a new chat would cut its work off).

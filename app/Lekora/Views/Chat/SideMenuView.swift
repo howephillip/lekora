@@ -22,6 +22,8 @@ struct SideMenuView: View {
         case analytics(String?)
         case skills(String?)
         case mcp(String?)
+
+        var id: String { "\(self)" }
     }
 
     let openYourName: () -> Void

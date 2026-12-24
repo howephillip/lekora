@@ -44,7 +44,7 @@ System prominent buttons use `.lkProminent` so their text is `onAccent` (white o
 **Agents' colours** (`LKAgentLook.palette`, top to bottom of the gradient; order and count fixed, agents keep their index):
 0 teal (0.45, 0.80, 0.78) → (0.16, 0.58, 0.64) · 1 apricot (0.99, 0.76, 0.48) → (0.93, 0.55, 0.30) · 2 ocean (0.47, 0.67, 0.86) → (0.24, 0.41, 0.66) · 3 sage (0.64, 0.80, 0.56) → (0.33, 0.58, 0.42) · 4 terracotta (0.96, 0.60, 0.50) → (0.78, 0.36, 0.33) · 5 sand (0.96, 0.84, 0.54) → (0.83, 0.63, 0.29) · 6 dusk plum (0.71, 0.62, 0.83) → (0.45, 0.37, 0.62) · 7 slate sky (0.56, 0.79, 0.90) → (0.27, 0.55, 0.73). Eye glows are soft lights of the same hues.
 
-Board statuses follow the family: running teal (accent), review dusk plum, ready ocean. Semantic colours stay: success green, warning orange, danger red; personality voice keeps the owner's burnt orange.
+Board statuses follow the family: running teal (accent), review dusk plum, ready ocean, scheduled slate sky, Triage sand (`KanbanBoard.tint`). Semantic colours stay: success green, warning orange, danger red; personality voice keeps the owner's burnt orange.
 
 ## Tests
 - App: `AgentsHomeTests` (feed newest first and by day, app glyphs, eight colours, model name), `ContinuityTests.testHomeFeedCardsMarkTheChatContinueOpens` (fake Hermes: overview chats become cards, only the chat Continue opens is "Current", an agent with nothing has no card).

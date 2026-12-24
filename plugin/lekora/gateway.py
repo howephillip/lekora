@@ -1495,8 +1495,27 @@ class Gateway:
                 result = await self.kanban.board(data)
             elif type_ == "kanban.task":
                 result = await self.kanban.task(data)
-            elif type_ in ("kanban.create", "kanban.edit", "kanban.move", "kanban.assign",
-                           "kanban.comment", "kanban.link", "kanban.stop"):
+            elif type_ == "kanban.search":
+                result = await self.kanban.search(data)
+            elif type_ == "kanban.log":
+                result = await self.kanban.log(data)
+            elif type_ == "kanban.file":
+                result = await self.kanban.file(data)
+            elif type_ == "kanban.models":
+                result = await self.kanban.models()
+            elif type_ == "kanban.assist":
+                # Waits for a model (up to a minute or two): in the background, so this phone's other
+                # messages keep flowing meanwhile.
+                self._spawn(self._kanban_assist(conn, msg_id, data))
+                return
+            elif type_ == "kanban.delete":
+                result = await self.kanban.delete(data)
+            elif type_ == "kanban.bulk":
+                result = await self.kanban.bulk(data)
+            elif type_ in ("kanban.board.create", "kanban.board.edit", "kanban.board.archive", "kanban.board.use"):
+                result = await self.kanban.board_change(type_, data)
+            elif type_ in ("kanban.create", "kanban.edit", "kanban.move", "kanban.assign", "kanban.comment",
+                           "kanban.link", "kanban.stop", "kanban.answer", "kanban.attach", "kanban.detach"):
                 result = await self.kanban.change(type_, data)
             else:
                 raise _Reject("INVALID_MESSAGE", f"Unknown message type: {type_}", True, False, msg_id)
@@ -1508,6 +1527,19 @@ class Gateway:
             log.exception("Lekora: %s failed", type_)
             raise _Reject("KANBAN_UNAVAILABLE", "Couldn't reach the board on this Hermes instance", True, False, msg_id)
         await self._send(conn, self._envelope(type_ + ".result", result, msg_id=msg_id))
+
+    async def _kanban_assist(self, conn: _Conn, msg_id: Optional[str], data: dict) -> None:
+        from .kanban import KanbanError
+        try:
+            reply = self._envelope("kanban.assist.result", await self.kanban.assist(data), msg_id=msg_id)
+        except KanbanError as exc:
+            reply = self._envelope("error", {"code": exc.code, "reason": exc.reason, "recoverable": True}, msg_id=msg_id)
+        except Exception:
+            log.exception("Lekora: kanban.assist failed")
+            reply = self._envelope("error", {"code": "KANBAN_UNAVAILABLE", "recoverable": True,
+                                             "reason": "Hermes couldn't do that just now"}, msg_id=msg_id)
+        with contextlib.suppress(ConnectionClosed):
+            await self._send(conn, reply)
 
     async def _tools_request(self, conn: _Conn, msg_id: Optional[str], type_: str,
                              profile_id: Any, data: dict) -> None:

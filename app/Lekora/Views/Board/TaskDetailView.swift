@@ -1,33 +1,64 @@
+import PhotosUI
+import QuickLook
 import SwiftUI
 
-/// One task (docs/kanban.md): what it is, how it's going (summary, runs, history), comments, and
-/// what it waits on. Every change goes to Hermes' board, whose rules decide.
+/// One task (docs/kanban.md): what it is and how it's going, what to do next, what it needs from you, its
+/// files, steps, comments and work so far. Every change goes to Hermes' board, whose rules decide.
 struct TaskDetailView: View {
     @ObservedObject var gateway: GatewayClient
     let boardSlug: String
     let taskId: String
-    /// The board it was opened from (its statuses and allowed moves).
+    /// The board it was opened from (its statuses and allowed moves); nil: loaded here.
     let board: KanbanBoardResult?
 
+    @State private var ownBoard: KanbanBoardResult?
     @State private var detail: KanbanTaskResult?
     @State private var failure: String?
     @State private var problem: String?
+    /// Something worth knowing after an action ("Split into 3 tasks").
+    @State private var notice: String?
+    /// What's going on now ("specify", "stop", …): its button is busy, the others wait.
+    @State private var busy: String?
+    @State private var changes = 0
+    @State private var leaving = false
+
     @State private var comment = ""
     @State private var sending = false
-    @State private var editing = false
-    @State private var addingWait = false
-    /// A move that asks for a few words first (why it's blocked, what was done).
-    @State private var asking: String?
-    @State private var note = ""
-    @State private var confirmingStop = false
-    @State private var assigning = false
+    @State private var continues = true
     @FocusState private var composing: Bool
 
-    private var agents: [ProfileData] { gateway.profiles }
+    @State private var editing = false
+    @State private var assigning = false
+    @State private var pickingDue = false
+    @State private var pickingModel = false
+    @State private var pickingWaits = false
+    @State private var showingLog = false
+    @State private var blocking = false
+    @State private var reason = ""
+    @State private var confirmingStop = false
+    @State private var confirmingDelete = false
+
+    @State private var photos: [PhotosPickerItem] = []
+    @State private var choosingPhotos = false
+    @State private var choosingFiles = false
+    /// Files on their way up, by name.
+    @State private var uploading: [LKPendingAttachment] = []
+    @State private var opening: Int?
+    @State private var preview: URL?
+    @State private var removing: KanbanFile?
+
+    @State private var allRuns = false
+    @State private var historyOpen = false
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var known: KanbanBoardResult? { ownBoard ?? board }
 
     var body: some View {
-        content
-            .navigationTitle(detail?.task.title ?? "Task")
+        sheets(dialogs(page))
+            .navigationTitle("Task")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -37,51 +68,10 @@ struct TaskDetailView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) { composer }
-            .sheet(isPresented: $editing) {
-                if let board, let task = detail?.task {
-                    TaskEditorView(gateway: gateway, board: board, task: task) { _ in Task { await load() } }
-                }
-            }
-            .sheet(isPresented: $addingWait) {
-                if let board, let task = detail?.task {
-                    WaitPickerView(board: board, task: task, already: Set(detail?.parents.map(\.id) ?? [])) { parent in
-                        change { try await gateway.linkTask(task.id, on: boardSlug, waitsOn: parent) }
-                    }
-                }
-            }
-            .alert(asking.map { $0 == "done" ? "What Was Done?" : "Why Is It Blocked?" } ?? "",
-                   isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } })) {
-                TextField(asking == "done" ? "A short note (optional)" : "A reason (optional)", text: $note)
-                Button("Cancel", role: .cancel) { note = "" }
-                Button(asking == "done" ? "Mark Done" : "Block") {
-                    let status = asking ?? "", words = note.trimmingCharacters(in: .whitespacesAndNewlines)
-                    note = ""
-                    change { try await gateway.moveTask(taskId, on: boardSlug, to: status, note: words.isEmpty ? nil : words) }
-                }
-            } message: {
-                Text(asking == "done" ? "Hermes keeps it with the task." : "The agent sees this when it picks the task up again.")
-            }
-            .sheet(isPresented: $assigning) {
-                NavigationStack {
-                    List {
-                        assignRow(nil, name: "Nobody")
-                        ForEach(agents) { agent in assignRow(agent.profile_id, name: agent.name) }
-                    }
-                    .navigationTitle("Assign To")
-                    #if os(iOS)
-                    .navigationBarTitleDisplayMode(.inline)
-                    #endif
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { assigning = false } }
-                    }
-                }
-                .presentationDetents([.medium, .large])
-            }
-            .alert("Couldn't Do That", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(problem ?? "")
-            }
+            .sensoryFeedback(.success, trigger: changes)
+            .quickLookPreview($preview)
+            .modifier(TaskFilePicking(photos: $photos, choosingPhotos: $choosingPhotos, choosingFiles: $choosingFiles,
+                                      add: attach, failed: { problem = $0 }))
             .task { await load() }
             .task(id: gateway.kanbanChanges) {
                 guard detail != nil, let change = gateway.lastKanbanChange, change.board == boardSlug,
@@ -90,17 +80,40 @@ struct TaskDetailView: View {
                 guard !Task.isCancelled else { return }
                 await load()
             }
-            .refreshable { await load() }
     }
 
     private var linked: Set<String> {
         Set((detail?.parents ?? []).map(\.id) + (detail?.children ?? []).map(\.id))
     }
 
+    // MARK: - The page
+
     @ViewBuilder
-    private var content: some View {
+    private var page: some View {
         if let detail {
-            details(detail)
+            ScrollView {
+                VStack(alignment: .leading, spacing: LK.Spacing.md) {
+                    header(detail.task)
+                    nextSteps(detail.task)
+                    if let notice { LKNotice(.info, notice).transition(.opacity) }
+                    needsCard(detail.task)
+                    troubleCard(detail)
+                    factsCard(detail.task)
+                    wordsCards(detail.task)
+                    filesCard(detail)
+                    stepsCard(detail)
+                    childrenCard(detail)
+                    commentsCard(detail)
+                    workCard(detail)
+                    historyCard(detail)
+                }
+                .padding(.horizontal, LK.Spacing.lg)
+                .padding(.bottom, LK.Spacing.xl)
+                .animation(LK.Motion.respecting(reduceMotion, LK.Motion.appear), value: detail)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .refreshable { await load() }
+            .background { wash(detail.task.status) }
         } else if let failure {
             ContentUnavailableView {
                 Label("Couldn't Load It", systemImage: "exclamationmark.triangle")
@@ -109,338 +122,971 @@ struct TaskDetailView: View {
             } actions: {
                 Button("Try Again") { Task { await load() } }
             }
+            .background(LK.Canvas.page.ignoresSafeArea())
         } else {
             ProgressView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(LK.Canvas.page.ignoresSafeArea())
         }
     }
 
-    private func details(_ detail: KanbanTaskResult) -> some View {
-        let task = detail.task
-        return List {
-            Section {
-                VStack(alignment: .leading, spacing: LK.Spacing.sm) {
-                    Text(task.title).font(LK.Typography.title)
+    private func wash(_ status: String) -> some View {
+        ZStack {
+            LK.Canvas.page
+            LinearGradient(colors: [KanbanBoard.tint(status).opacity(0.18), .clear],
+                           startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.4))
+        }
+        .ignoresSafeArea()
+    }
+
+    private func header(_ task: KanbanCard) -> some View {
+        let agent = TaskAgent(task.assignee, on: gateway)
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: LK.Spacing.md))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: LK.Spacing.lg))
+        return layout {
+            TaskAgentAvatar(agent: agent, size: 64, working: task.status == "running")
+            VStack(alignment: .leading, spacing: 6) {
+                Text(task.title)
+                    .font(LK.Typography.title)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .accessibilityAddTraits(.isHeader)
+                TaskFlow(spacing: 8, lineSpacing: 6) {
+                    TaskStatusPill(status: task.status, label: label(task.status))
+                    Text(agent.name ?? "Nobody yet").font(LK.Typography.subheadline).foregroundStyle(.secondary)
+                }
+                if task.status == "running" {
                     HStack(spacing: LK.Spacing.sm) {
-                        Label(KanbanBoard.label(task.status, in: board), systemImage: KanbanBoard.symbol(task.status))
-                            .font(LK.Typography.captionStrong)
-                            .foregroundStyle(KanbanBoard.tint(task.status))
-                            .padding(.horizontal, LK.Spacing.sm)
-                            .padding(.vertical, LK.Spacing.xxs)
-                            .background(LK.Surface.inset, in: Capsule())
-                        if let priority = KanbanBoard.priorityLabel(task.priority) {
-                            Text(priority).font(LK.Typography.captionStrong).foregroundStyle(.orange)
-                        }
-                        if task.status == "running", let since = task.running_since {
+                        LKTypingDots()
+                        if let since = task.running_since {
                             TimelineView(.periodic(from: .now, by: 30)) { context in
-                                Text("Running for \(KanbanBoard.duration(context.date.timeIntervalSince1970 - since))")
-                                    .font(LK.Typography.caption).foregroundStyle(.secondary)
+                                Text("Working for \(KanbanBoard.duration(context.date.timeIntervalSince1970 - since))")
                             }
+                        } else {
+                            Text("Working")
                         }
                     }
-                }
-                .listRowSeparator(.hidden, edges: .bottom)
-                LabeledContent("Agent", value: KanbanBoard.agentName(task.assignee, among: agents) ?? "Nobody")
-                if let created = KanbanBoard.date(task.created_at) {
-                    LabeledContent("Added", value: created.formatted(.relative(presentation: .named)))
-                }
-                if let failures = task.failures, failures > 0 {
-                    LabeledContent("Failed attempts", value: "\(failures)")
+                    .font(LK.Typography.subheadline)
+                    .foregroundStyle(.secondary)
+                    .accessibilityElement(children: .combine)
                 }
             }
-            if task.status == "running" {
-                Section {
-                    Button(role: .destructive) { confirmingStop = true } label: {
-                        Label("Stop This Task", systemImage: "stop.circle").foregroundStyle(.red)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 4)
+        .padding(.top, LK.Spacing.sm)
+    }
+
+    private func heading(_ text: String) -> some View {
+        Text(text).font(LK.Typography.headline).accessibilityAddTraits(.isHeader)
+    }
+
+    private func label(_ status: String) -> String { KanbanBoard.label(status, in: known) }
+
+    private func allows(_ status: String, _ task: KanbanCard) -> Bool {
+        known.map { KanbanBoard.moves(for: task, in: $0).contains(status) } ?? false
+    }
+
+    // MARK: - What's next
+
+    @ViewBuilder
+    private func nextSteps(_ task: KanbanCard) -> some View {
+        let hasAgent = TaskAgent(task.assignee, on: gateway).known
+        VStack(alignment: .leading, spacing: 4) {
+            TaskFlow(spacing: 8, lineSpacing: 2) {
+                switch task.status {
+                case "triage":
+                    if !hasAgent {
+                        LKPillButton("Choose Agent", systemImage: "person.fill", filled: true) { assigning = true }
+                    } else if allows("ready", task) {
+                        LKPillButton("Start", systemImage: "play.fill", filled: true) { move(to: "ready") }
                     }
-                    .confirmationDialog("Stop this task?", isPresented: $confirmingStop, titleVisibility: .visible) {
-                        Button("Stop", role: .destructive) {
-                            change { try await gateway.stopTask(taskId, on: boardSlug) }
+                    LKPillButton(busy == "specify" ? "Writing…" : "Write It Up", systemImage: "text.badge.plus") { assist("specify") }
+                    LKPillButton(busy == "decompose" ? "Splitting…" : "Split Into Tasks", systemImage: "arrow.triangle.branch") { assist("decompose") }
+                case "todo", "scheduled":
+                    if allows("ready", task) { LKPillButton("Start Now", systemImage: "play.fill", filled: true) { move(to: "ready") } }
+                    if !hasAgent { LKPillButton("Choose Agent", systemImage: "person.fill") { assigning = true } }
+                case "ready":
+                    if !hasAgent { LKPillButton("Choose Agent", systemImage: "person.fill", filled: true) { assigning = true } }
+                    if allows("done", task) { LKPillButton("Mark Done", systemImage: "checkmark") { move(to: "done") } }
+                case "running":
+                    LKPillButton(busy == "stop" ? "Stopping…" : "Stop", systemImage: "stop.fill", tint: LK.Palette.danger) { confirmingStop = true }
+                case "blocked":
+                    if allows("ready", task) { LKPillButton("Try Again", systemImage: "arrow.clockwise") { move(to: "ready") } }
+                    if allows("done", task) { LKPillButton("Mark Done", systemImage: "checkmark") { move(to: "done") } }
+                case "review":
+                    if allows("done", task) { LKPillButton("Approve", systemImage: "checkmark", filled: true) { move(to: "done") } }
+                    if allows("ready", task) {
+                        LKPillButton("Send Back", systemImage: "arrowshape.turn.up.left") {
+                            continues = true
+                            composing = true
                         }
-                    } message: {
-                        Text("Hermes stops the agent working on it. The task waits as Blocked until you move it again.")
+                    }
+                case "done":
+                    if allows("ready", task) { LKPillButton("Reopen", systemImage: "arrow.uturn.backward") { move(to: "ready") } }
+                case KanbanBoard.archived:
+                    if let back = ["todo", "triage", "ready"].first(where: { allows($0, task) }) {
+                        LKPillButton("Restore", systemImage: "tray.and.arrow.up", filled: true) { move(to: back) }
+                    }
+                default:
+                    EmptyView()
+                }
+            }
+            .disabled(busy != nil)
+            if task.status == "triage" {
+                Text("Writing it up or splitting it uses a little AI.").font(LK.Typography.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 4)
+    }
+
+    @ViewBuilder
+    private func needsCard(_ task: KanbanCard) -> some View {
+        if task.status == "blocked" {
+            VStack(alignment: .leading, spacing: LK.Spacing.sm) {
+                Label("Needs Your Answer", systemImage: "hand.raised.fill")
+                    .font(LK.Typography.headline)
+                    .foregroundStyle(LK.Palette.warning)
+                    .accessibilityAddTraits(.isHeader)
+                if let needs = task.needs, !needs.isEmpty {
+                    Text(LKMessageBubble.markdown(needs)).textSelection(.enabled)
+                } else {
+                    Text("It's waiting, without saying what for.").foregroundStyle(.secondary)
+                }
+                if !TaskAgent(task.assignee, on: gateway).known {
+                    Divider()
+                    Text("No agent here has this task, so nobody picks it up after you answer.")
+                        .font(LK.Typography.subheadline).foregroundStyle(.secondary)
+                    LKPillButton("Choose Agent", systemImage: "person.fill") { assigning = true }
+                }
+            }
+            .lkSoftCard(padding: 16, tint: LK.Palette.warning)
+        }
+    }
+
+    @ViewBuilder
+    private func troubleCard(_ detail: KanbanTaskResult) -> some View {
+        let warnings = detail.warnings ?? []
+        let error = detail.task.last_error ?? ""
+        let failures = detail.task.failures ?? 0
+        let over = ["done", KanbanBoard.archived].contains(detail.task.status)
+        if !warnings.isEmpty || (!over && (!error.isEmpty || failures > 0)) {
+            VStack(alignment: .leading, spacing: LK.Spacing.md) {
+                ForEach(Array(warnings.enumerated()), id: \.offset) { _, warning in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Label(warning.title, systemImage: "exclamationmark.triangle.fill")
+                            .font(LK.Typography.subheadline.weight(.semibold))
+                            .foregroundStyle(warning.severity == "warning" ? LK.Palette.warning : LK.Palette.danger)
+                        if let text = warning.detail, !text.isEmpty {
+                            Text(text).font(LK.Typography.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
                     }
                 }
+                if !over, !error.isEmpty || failures > 0 {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Label(failures > 1 ? "Failed \(failures) times" : "Last problem", systemImage: "xmark.octagon.fill")
+                            .font(LK.Typography.subheadline.weight(.semibold))
+                            .foregroundStyle(LK.Palette.danger)
+                        if !error.isEmpty {
+                            Text(error).font(LK.Typography.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+            .lkSoftCard(padding: 16)
+        }
+    }
+
+    // MARK: - Facts
+
+    private func factsCard(_ task: KanbanCard) -> some View {
+        let agent = TaskAgent(task.assignee, on: gateway)
+        let late = KanbanBoard.isOverdue(task)
+        let fixed = task.status == KanbanBoard.archived
+        return VStack(spacing: 0) {
+            Group {
+                TaskFactRow("Agent", "person.fill", value: agent.name ?? "Nobody yet") { assigning = true }
+                Divider()
+                TaskFactRow("Due", "calendar", value: task.due_at.map { dueWords($0) } ?? "No date",
+                            tint: late ? LK.Palette.danger : nil) { pickingDue = true }
+                Divider()
+                TaskMenuRow("Importance", "flag.fill", value: KanbanBoard.priorityName(task.priority)) {
+                    ForEach(KanbanBoard.priorities, id: \.self) { value in
+                        Button(KanbanBoard.priorityName(value)) { edit(KanbanEdit(priority: value)) }
+                    }
+                }
+                Divider()
+                TaskFactRow("Model", "cpu", value: task.model.map(short) ?? "The agent's own") { pickingModel = true }
+                Divider()
+                TaskMenuRow("Thinking", "brain", value: KanbanBoard.effortName(task.effort)) {
+                    Button(KanbanBoard.effortName(nil)) { edit(KanbanEdit(effort: .some(nil))) }
+                    ForEach(KanbanBoard.efforts, id: \.self) { level in
+                        Button(KanbanBoard.effortName(level)) { edit(KanbanEdit(effort: .some(level))) }
+                    }
+                }
+            }
+            .disabled(fixed)
+            quietFacts(task)
+        }
+        .lkSoftCard(padding: 14)
+    }
+
+    /// "Tomorrow", not "Due: Due tomorrow".
+    private func dueWords(_ due: Double) -> String {
+        let words = KanbanBoard.dueLabel(due)
+        guard words.hasPrefix("Due ") else { return words }
+        let rest = words.dropFirst(4)
+        return rest.prefix(1).uppercased() + rest.dropFirst()
+    }
+
+    private func short(_ model: String) -> String { model.split(separator: "/").last.map(String.init) ?? model }
+
+    @ViewBuilder
+    private func quietFacts(_ task: KanbanCard) -> some View {
+        let lines = [
+            (task.skills ?? []).isEmpty ? nil : "Skills: \((task.skills ?? []).joined(separator: ", "))",
+            task.goal == true ? "Keeps going until it's done" : nil,
+            task.max_minutes.map { "Stops after \(KanbanBoard.duration(Double($0 * 60)))" },
+            added(task),
+        ].compactMap { $0 }
+        if !lines.isEmpty {
+            Divider()
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(lines, id: \.self) { Text($0) }
+            }
+            .font(LK.Typography.footnote)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 10)
+        }
+    }
+
+    private func added(_ task: KanbanCard) -> String? {
+        let who = task.created_by.map { author($0) }
+        guard let when = KanbanBoard.date(task.created_at) else { return who.map { "Added by \($0)" } }
+        let ago = when.formatted(.relative(presentation: .named))
+        return who.map { "Added \(ago) by \($0 == "You" ? "you" : $0)" } ?? "Added \(ago)"
+    }
+
+    // MARK: - Words
+
+    @ViewBuilder
+    private func wordsCards(_ task: KanbanCard) -> some View {
+        VStack(alignment: .leading, spacing: LK.Spacing.sm) {
+            HStack {
+                heading("Description")
+                Spacer()
+                Button { editing = true } label: {
+                    Image(systemName: "pencil").font(.body.weight(.semibold)).foregroundStyle(LK.Palette.accent)
+                        .frame(width: 44, height: 30).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(known == nil)
+                .accessibilityLabel("Edit Title and Description")
             }
             if let body = task.body, !body.isEmpty {
-                Section("Description") { Text(LocalizedStringKey(body)).textSelection(.enabled) }
+                TaskLongText(text: body)
+            } else {
+                Text("No details yet.").foregroundStyle(.secondary)
             }
-            if let summary = task.summary {
-                Section("Latest Summary") { Text(LocalizedStringKey(summary)).textSelection(.enabled) }
+        }
+        .lkSoftCard(padding: 16)
+        if let summary = task.summary, !summary.isEmpty {
+            VStack(alignment: .leading, spacing: LK.Spacing.sm) {
+                heading(task.status == "done" ? "What Came Out" : "Latest Update")
+                TaskLongText(text: summary)
             }
-            if let result = task.result, result != task.summary {
-                Section("Result") { Text(LocalizedStringKey(result)).textSelection(.enabled) }
+            .lkSoftCard(padding: 16, tint: task.status == "done" ? LK.Palette.success : nil)
+        }
+        if let result = task.result, !result.isEmpty, result != task.summary {
+            VStack(alignment: .leading, spacing: LK.Spacing.sm) {
+                heading("Result")
+                TaskLongText(text: result)
             }
-            if let error = task.last_error {
-                Section("Last Problem") { Text(error).font(LK.Typography.callout).foregroundStyle(.red).textSelection(.enabled) }
-            }
-            Section {
-                ForEach(detail.parents) { parent in
-                    linkedRow(parent)
-                        .swipeActions {
-                            Button("Remove", role: .destructive) {
-                                change { try await gateway.linkTask(task.id, on: boardSlug, waitsOn: parent.id, remove: true) }
-                            }
-                        }
+            .lkSoftCard(padding: 16)
+        }
+    }
+
+    // MARK: - Files
+
+    private func filesCard(_ detail: KanbanTaskResult) -> some View {
+        let files = detail.attachments ?? []
+        return VStack(alignment: .leading, spacing: LK.Spacing.sm) {
+            heading(files.isEmpty ? "Files" : "Files · \(files.count)")
+            ForEach(files) { file in
+                Button { open(file) } label: {
+                    fileRow(file.name, file.mime,
+                            detail: [LKFileText.size(file.size), file.by.map { author($0) }].compactMap { $0 }.joined(separator: " · "),
+                            busy: opening == file.id)
                 }
-                Button("Add a Task It Waits On…", systemImage: "link.badge.plus") { addingWait = true }
-                    .disabled(board == nil || task.status == KanbanBoard.archived)
-            } header: {
-                Text("Waits On")
-            } footer: {
-                Text("Hermes starts it only when these are done.")
-            }
-            if !detail.children.isEmpty {
-                Section("Waiting on This") {
-                    ForEach(detail.children) { linkedRow($0) }
+                .buttonStyle(.lkPressable)
+                .contextMenu {
+                    Button("Open", systemImage: "eye") { open(file) }
+                    Button("Remove…", systemImage: "trash", role: .destructive) { removing = file }
                 }
+                .accessibilityHint("Opens it")
+                .accessibilityAction(named: "Remove") { removing = file }
             }
-            Section("Comments") {
-                if detail.comments.isEmpty {
-                    Text("No comments yet. Agents read them when they work on the task.")
-                        .font(LK.Typography.callout).foregroundStyle(.secondary)
-                }
-                ForEach(detail.comments) { comment in
-                    VStack(alignment: .leading, spacing: LK.Spacing.xxs) {
-                        HStack {
-                            Text(author(comment.author))
-                                .font(LK.Typography.captionStrong)
-                            Spacer()
-                            Text(Date(timeIntervalSince1970: comment.created_at).formatted(.relative(presentation: .named)))
-                                .font(LK.Typography.caption).foregroundStyle(.secondary)
-                        }
-                        Text(LocalizedStringKey(comment.body)).font(LK.Typography.callout).textSelection(.enabled)
-                    }
-                }
+            ForEach(uploading) { file in
+                fileRow(file.name, file.mime, detail: "Sending…", busy: true)
             }
-            if !detail.runs.isEmpty {
-                Section("Runs") {
-                    ForEach(detail.runs.reversed()) { run in runRow(run) }
-                }
-            }
-            if !detail.events.isEmpty {
-                Section("History") {
-                    ForEach(detail.events.reversed()) { event in
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(event.summary).font(LK.Typography.callout).lineLimit(3)
-                            Spacer()
-                            Text(Date(timeIntervalSince1970: event.created_at).formatted(.relative(presentation: .named)))
-                                .font(LK.Typography.caption).foregroundStyle(.secondary)
-                        }
-                    }
+            if detail.task.status != KanbanBoard.archived {
+                TaskFlow(spacing: 8, lineSpacing: 2) {
+                    LKPillButton("Add Photos", systemImage: "photo") { choosingPhotos = true }
+                    LKPillButton("Add Files", systemImage: "paperclip") { choosingFiles = true }
                 }
             }
         }
-        .listStyle(.insetGrouped)
-        .scrollDismissesKeyboard(.interactively)
+        .lkSoftCard(padding: 16)
     }
 
-    /// You (your name, or "user" before you chose one), an agent's name, or as Hermes has it.
-    private func author(_ who: String) -> String {
-        if who == "user" || (gateway.userName?.isEmpty == false && who == gateway.userName) { return "You" }
-        return KanbanBoard.agentName(who, among: agents) ?? who
+    private func fileRow(_ name: String, _ mime: String, detail: String, busy: Bool) -> some View {
+        HStack(spacing: LK.Spacing.md) {
+            ZStack {
+                RoundedRectangle(cornerRadius: LK.Radius.small, style: .continuous).fill(LK.Palette.accent.opacity(0.14))
+                if busy {
+                    ProgressView()
+                } else {
+                    Image(systemName: LKFileText.symbol(name: name, mime: mime)).foregroundStyle(LK.Palette.accent)
+                }
+            }
+            .frame(width: 42, height: 42)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(name).font(LK.Typography.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(2)
+                    .truncationMode(.middle).multilineTextAlignment(.leading)
+                Text(detail).font(LK.Typography.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(minHeight: 48)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    private func open(_ file: KanbanFile) {
+        guard opening == nil else { return }
+        opening = file.id
+        Task {
+            defer { opening = nil }
+            do { preview = try await gateway.taskFile(file, of: taskId, on: boardSlug) } catch { problem = plain(error) }
+        }
+    }
+
+    private func attach(_ file: LKPendingAttachment) {
+        uploading.append(file)
+        Task {
+            defer { uploading.removeAll { $0.id == file.id } }
+            do {
+                try await gateway.attachToTask(taskId, on: boardSlug, file)
+                changes += 1
+                await load()
+            } catch {
+                problem = plain(error)
+            }
+        }
+    }
+
+    // MARK: - Steps
+
+    private func stepsCard(_ detail: KanbanTaskResult) -> some View {
+        let done = detail.parents.filter { ["done", KanbanBoard.archived].contains($0.status) }.count
+        return VStack(alignment: .leading, spacing: LK.Spacing.sm) {
+            HStack {
+                heading("Waits On")
+                Spacer()
+                if known != nil, detail.task.status != KanbanBoard.archived {
+                    LKPillButton(detail.parents.isEmpty ? "Add" : "Change", systemImage: "link") { pickingWaits = true }
+                }
+            }
+            if detail.parents.isEmpty {
+                Text("Nothing. It can start as soon as it's ready.").font(LK.Typography.subheadline).foregroundStyle(.secondary)
+            } else {
+                ProgressView(value: Double(done), total: Double(detail.parents.count)) {
+                    Text("\(done) of \(detail.parents.count) done").font(LK.Typography.subheadline).foregroundStyle(.secondary)
+                }
+                .tint(LK.Palette.success)
+                ForEach(detail.parents) { linkedRow($0) }
+            }
+        }
+        .lkSoftCard(padding: 16)
+    }
+
+    @ViewBuilder
+    private func childrenCard(_ detail: KanbanTaskResult) -> some View {
+        if !detail.children.isEmpty {
+            VStack(alignment: .leading, spacing: LK.Spacing.sm) {
+                heading("Waiting on This")
+                ForEach(detail.children) { linkedRow($0) }
+            }
+            .lkSoftCard(padding: 16)
+        }
     }
 
     private func linkedRow(_ other: KanbanLinked) -> some View {
         NavigationLink {
-            TaskDetailView(gateway: gateway, boardSlug: boardSlug, taskId: other.id, board: board)
+            TaskDetailView(gateway: gateway, boardSlug: boardSlug, taskId: other.id, board: known)
         } label: {
-            HStack {
-                Image(systemName: KanbanBoard.symbol(other.status)).foregroundStyle(.secondary)
-                Text(other.title).lineLimit(2)
-                Spacer()
-                Text(KanbanBoard.label(other.status, in: board)).font(LK.Typography.caption).foregroundStyle(.secondary)
+            HStack(spacing: LK.Spacing.md) {
+                Image(systemName: KanbanBoard.symbol(other.status)).foregroundStyle(KanbanBoard.tint(other.status)).frame(width: 24)
+                Text(other.title).foregroundStyle(.primary).lineLimit(2).multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
             }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(other.title), \(label(other.status))")
+        }
+        .buttonStyle(.lkPressable)
+    }
+
+    // MARK: - Comments, work, history
+
+    /// You (your name, or "user" before you chose one), an agent's name, or as Hermes has it.
+    private func author(_ who: String) -> String {
+        if who == "user" || (gateway.userName?.isEmpty == false && who == gateway.userName) { return "You" }
+        return KanbanBoard.agentName(who, among: gateway.profiles) ?? who
+    }
+
+    private func ago(_ seconds: Double) -> String {
+        Date(timeIntervalSince1970: seconds).formatted(.relative(presentation: .named))
+    }
+
+    private func commentsCard(_ detail: KanbanTaskResult) -> some View {
+        VStack(alignment: .leading, spacing: LK.Spacing.md) {
+            heading(detail.comments.isEmpty ? "Comments" : "Comments · \(detail.comments.count)")
+            if detail.comments.isEmpty {
+                Text("None yet. Agents read them when they work on the task.")
+                    .font(LK.Typography.subheadline).foregroundStyle(.secondary)
+            }
+            ForEach(detail.comments) { comment in
+                let agent = TaskAgent(comment.author, on: gateway)
+                HStack(alignment: .top, spacing: LK.Spacing.sm) {
+                    if agent.known && !typeSize.isAccessibilitySize { TaskAgentAvatar(agent: agent, size: 28) }
+                    VStack(alignment: .leading, spacing: 3) {
+                        TaskFlow(spacing: 6, lineSpacing: 0) {
+                            Text(author(comment.author)).font(LK.Typography.subheadline.weight(.semibold))
+                            Text(ago(comment.created_at)).font(LK.Typography.caption).foregroundStyle(.secondary)
+                        }
+                        TaskLongText(text: comment.body, font: LK.Typography.callout)
+                    }
+                }
+            }
+        }
+        .lkSoftCard(padding: 16)
+    }
+
+    @ViewBuilder
+    private func workCard(_ detail: KanbanTaskResult) -> some View {
+        let runs = Array(detail.runs.reversed())
+        if !runs.isEmpty || detail.has_log == true {
+            VStack(alignment: .leading, spacing: LK.Spacing.md) {
+                heading("Work So Far")
+                ForEach(allRuns ? runs : Array(runs.prefix(3))) { runRow($0) }
+                if runs.count > 3 {
+                    Button(allRuns ? "Show fewer" : "Show all \(runs.count)") {
+                        withAnimation(LK.Motion.respecting(reduceMotion, LK.Motion.snap)) { allRuns.toggle() }
+                    }
+                    .font(LK.Typography.subheadline.weight(.semibold))
+                    .foregroundStyle(LK.Palette.accent)
+                }
+                if detail.has_log == true {
+                    LKPillButton("Worker Log", systemImage: "text.alignleft") { showingLog = true }
+                }
+            }
+            .lkSoftCard(padding: 16)
         }
     }
 
     private func runRow(_ run: KanbanRun) -> some View {
-        VStack(alignment: .leading, spacing: LK.Spacing.xxs) {
-            HStack {
-                Text(KanbanBoard.agentName(run.profile, among: agents) ?? "Run \(run.id)")
-                    .font(LK.Typography.captionStrong)
-                Text((run.outcome ?? run.status).replacingOccurrences(of: "_", with: " ").capitalized)
-                    .font(LK.Typography.caption)
-                    .foregroundStyle(run.ended_at == nil ? LK.Palette.accent : .secondary)
-                Spacer()
-                if let start = run.started_at {
-                    Text(runTime(start: start, end: run.ended_at)).font(LK.Typography.caption).foregroundStyle(.secondary)
-                }
+        let outcome = (run.outcome ?? run.status).replacingOccurrences(of: "_", with: " ")
+        let time = run.started_at.map { start in
+            run.ended_at.map { "\(ago(start)) · \(KanbanBoard.duration($0 - start))" } ?? "started \(ago(start))"
+        }
+        return VStack(alignment: .leading, spacing: 3) {
+            TaskFlow(spacing: 6, lineSpacing: 0) {
+                Text(KanbanBoard.agentName(run.profile, among: gateway.profiles) ?? "Run \(run.id)")
+                    .font(LK.Typography.subheadline.weight(.semibold))
+                Text(outcome.prefix(1).uppercased() + outcome.dropFirst())
+                    .font(LK.Typography.caption.weight(.semibold))
+                    .foregroundStyle(run.ended_at == nil ? AnyShapeStyle(LK.Palette.accent) : AnyShapeStyle(.secondary))
+                if let time { Text(time).font(LK.Typography.caption).foregroundStyle(.secondary) }
             }
-            if let summary = run.summary {
-                Text(LocalizedStringKey(summary)).font(LK.Typography.callout).lineLimit(6).textSelection(.enabled)
-            }
-            if let error = run.error {
-                Text(error).font(LK.Typography.caption).foregroundStyle(.red).lineLimit(4)
+            if let summary = run.summary, !summary.isEmpty { TaskLongText(text: summary, font: LK.Typography.callout, lines: 5) }
+            if let error = run.error, !error.isEmpty {
+                Text(error).font(LK.Typography.caption).foregroundStyle(LK.Palette.danger).lineLimit(4).textSelection(.enabled)
             }
         }
     }
 
-    private func runTime(start: Double, end: Double?) -> String {
-        let when = Date(timeIntervalSince1970: start).formatted(.relative(presentation: .named))
-        guard let end else { return "started \(when)" }
-        return "\(when) · \(KanbanBoard.duration(end - start))"
+    @ViewBuilder
+    private func historyCard(_ detail: KanbanTaskResult) -> some View {
+        if !detail.events.isEmpty {
+            DisclosureGroup(isExpanded: $historyOpen) {
+                VStack(alignment: .leading, spacing: LK.Spacing.sm) {
+                    ForEach(detail.events.reversed()) { event in
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(event.summary).font(LK.Typography.callout).lineLimit(3)
+                            Text(ago(event.created_at)).font(LK.Typography.caption).foregroundStyle(.secondary)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, LK.Spacing.sm)
+            } label: {
+                heading("History").foregroundStyle(.primary)
+            }
+            .tint(.secondary)
+            .lkSoftCard(padding: 16)
+        }
     }
 
-    // MARK: - Actions
+    // MARK: - Writing to it
+
+    @ViewBuilder
+    private var composer: some View {
+        if let task = detail?.task, task.status != KanbanBoard.archived {
+            let answers = waitsForYou(task)
+            VStack(alignment: .leading, spacing: 0) {
+                if answers {
+                    Button {
+                        withAnimation(LK.Motion.respecting(reduceMotion, LK.Motion.snap)) { continues.toggle() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: continues ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(continues ? AnyShapeStyle(LK.Palette.accent) : AnyShapeStyle(.secondary))
+                            Text("Continue after this").foregroundStyle(.primary)
+                        }
+                        .font(LK.Typography.subheadline.weight(.medium))
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 34)
+                        .glassEffect(LK.Glass.control, in: Capsule())
+                        .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(continues ? .isSelected : [])
+                    .accessibilityHint("On: the task goes on once you've sent this. Off: it's only a comment.")
+                }
+                LKTextField(prompt(task, answers), text: $comment, style: .glass, axis: .vertical,
+                            trailing: AnyView(sendButton(answers && continues)), focus: $composing)
+            }
+            .padding(.horizontal, LK.Spacing.lg)
+            .padding(.top, LK.Spacing.lg)
+            .padding(.bottom, LK.Spacing.sm)
+            // The cards fade out behind it, so their words don't show through.
+            .background {
+                LinearGradient(stops: [.init(color: LK.Canvas.page.opacity(0), location: 0), .init(color: LK.Canvas.page.opacity(0.94), location: 0.35)],
+                               startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea(edges: .bottom)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private func waitsForYou(_ task: KanbanCard) -> Bool {
+        ["blocked", "review"].contains(task.status) && allows("ready", task)
+    }
+
+    private func prompt(_ task: KanbanCard, _ answers: Bool) -> String {
+        guard answers, continues else { return "Add a comment" }
+        return task.status == "review" ? "What should change?" : "Your answer"
+    }
+
+    private func sendButton(_ answers: Bool) -> some View {
+        Button { send(answering: answers) } label: {
+            Group {
+                if sending { ProgressView() } else { Image(systemName: "arrow.up.circle.fill").font(.system(size: 30)) }
+            }
+            .frame(width: 32, height: 32)
+            .foregroundStyle(LK.Palette.accent)
+        }
+        .buttonStyle(.plain)
+        .disabled(sending || clean(comment).isEmpty)
+        .opacity(clean(comment).isEmpty ? 0.4 : 1)
+        .accessibilityLabel(answers ? "Send and Continue" : "Send Comment")
+    }
+
+    private func clean(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func send(answering: Bool) {
+        let text = clean(comment)
+        guard !text.isEmpty, !sending else { return }
+        sending = true
+        Task {
+            defer { sending = false }
+            do {
+                if answering {
+                    try await gateway.answerTask(taskId, on: boardSlug, text)
+                } else {
+                    try await gateway.commentOnTask(taskId, on: boardSlug, text)
+                }
+                comment = ""
+                composing = false
+                changes += 1
+                await load()
+            } catch {
+                problem = plain(error)
+            }
+        }
+    }
+
+    // MARK: - Changes
+
+    private func move(to status: String, note: String? = nil) {
+        change("move") { try await gateway.moveTask(taskId, on: boardSlug, to: status, note: note) }
+    }
+
+    private func edit(_ edit: KanbanEdit) {
+        change("edit") { try await gateway.editTask(taskId, on: boardSlug, edit) }
+    }
+
+    private func change(_ name: String, _ action: @escaping () async throws -> Void) {
+        guard busy == nil else { return }
+        busy = name
+        notice = nil
+        Task {
+            defer { busy = nil }
+            do {
+                try await action()
+                changes += 1
+            } catch {
+                problem = plain(error)
+            }
+            await load()
+        }
+    }
+
+    /// The tasks it waits on, as picked: the new ones linked, the others let go.
+    private func waits(on picked: Set<String>) {
+        let now = Set(detail?.parents.map(\.id) ?? [])
+        guard picked != now else { return }
+        change("waits") {
+            for id in picked.subtracting(now).sorted() { try await gateway.linkTask(taskId, on: boardSlug, waitsOn: id) }
+            for id in now.subtracting(picked).sorted() { try await gateway.linkTask(taskId, on: boardSlug, waitsOn: id, remove: true) }
+        }
+    }
+
+    private func assist(_ action: String) {
+        guard busy == nil else { return }
+        busy = action
+        notice = action == "estimate" ? "Working out the size…" : nil
+        Task {
+            defer { busy = nil }
+            do {
+                let got = try await gateway.assistTask(taskId, on: boardSlug, action)
+                if !got.ok {
+                    notice = got.reason.map { "That didn't work: \($0)" } ?? "Hermes couldn't do that just now."
+                } else if action == "estimate" {
+                    notice = estimate(got)
+                } else {
+                    changes += 1
+                    let made = got.made ?? 0
+                    notice = action == "specify" ? "Written up. Have a look at the description."
+                        : made > 0 ? "Split into \(made) task\(made == 1 ? "" : "s")." : "Hermes kept it as one task."
+                }
+            } catch {
+                notice = nil
+                problem = plain(error)
+            }
+            if action != "estimate" { await load() }
+        }
+    }
+
+    private func estimate(_ got: KanbanAssistResult) -> String {
+        let size = ["S": "Small", "M": "Medium", "L": "Large"][got.size ?? ""]
+        let tokens = got.tokens.flatMap { $0 > 0 ? "about \(LKModelText.context($0) ?? "\($0)") tokens" : nil }
+        let first = [size, tokens].compactMap { $0 }.joined(separator: ", ")
+        return [first.isEmpty ? "No estimate" : first.prefix(1).uppercased() + first.dropFirst(), got.why]
+            .compactMap { $0 }.joined(separator: ". ") + (got.why == nil ? "." : "")
+    }
+
+    private func delete() {
+        busy = "delete"
+        leaving = true
+        Task {
+            defer { busy = nil }
+            do {
+                try await gateway.deleteTask(taskId, on: boardSlug)
+                dismiss()
+            } catch {
+                leaving = false
+                problem = plain(error)
+            }
+        }
+    }
+
+    /// Something this plugin version doesn't know yet reads as that.
+    private func plain(_ error: Error) -> String {
+        if (error as? HostError)?.code == "INVALID_MESSAGE" { return "Update the Lekora plugin on your Hermes instance to do that." }
+        return error.localizedDescription
+    }
+
+    private func load() async {
+        guard !leaving else { return }
+        do {
+            if known == nil { ownBoard = try? await gateway.kanbanBoard(boardSlug) }
+            let got = try await gateway.kanbanTask(taskId, board: boardSlug)
+            guard !leaving else { return }
+            detail = got
+            failure = nil
+        } catch is CancellationError {
+        } catch {
+            guard !leaving else { return }
+            failure = error.localizedDescription
+            if (error as? HostError)?.code == "UNKNOWN_TASK" { detail = nil }  // deleted elsewhere
+        }
+    }
+
+    // MARK: - Menu and sheets
 
     // Flat: choices in a submenu of a toolbar menu didn't run (seen in the simulator).
     private func actionsMenu(_ task: KanbanCard) -> some View {
         Menu {
-            Button("Edit", systemImage: "pencil") { editing = true }.disabled(board == nil)
-            Button("Assign To…", systemImage: "person") { assigning = true }
-            if task.status == "running" {
-                Button("Stop", systemImage: "stop.circle", role: .destructive) { confirmingStop = true }
+            Section {
+                Button("Edit", systemImage: "pencil") { editing = true }.disabled(known == nil)
+                if task.status != KanbanBoard.archived {
+                    Button("Assign To…", systemImage: "person") { assigning = true }
+                }
+                if task.status == "running" {
+                    Button("Stop…", systemImage: "stop.circle") { confirmingStop = true }
+                }
             }
-            if let board {
+            if let known {
                 Section {
-                    ForEach(KanbanBoard.moves(for: task, in: board).filter { $0 != KanbanBoard.archived }, id: \.self) { status in
-                        Button(KanbanBoard.moveTitle(status, from: task.status, in: board), systemImage: KanbanBoard.symbol(status)) {
-                            move(to: status)
+                    ForEach(KanbanBoard.moves(for: task, in: known).filter { $0 != KanbanBoard.archived }, id: \.self) { status in
+                        Button(KanbanBoard.moveTitle(status, from: task.status, in: known), systemImage: KanbanBoard.symbol(status)) {
+                            if status == "blocked" { blocking = true } else { move(to: status) }
                         }
                     }
                 }
             }
-            if task.status != KanbanBoard.archived {
-                Section {
+            Section {
+                Button("Estimate Size (Uses a Little AI)", systemImage: "ruler") { assist("estimate") }
+            }
+            Section {
+                if task.status != KanbanBoard.archived {
                     Button("Archive", systemImage: "archivebox") { move(to: KanbanBoard.archived) }
+                }
+                if task.status != "running" {
+                    Button("Delete…", systemImage: "trash", role: .destructive) { confirmingDelete = true }
                 }
             }
         } label: {
             Label("Actions", systemImage: "ellipsis")
         }
+        .disabled(busy != nil)
     }
 
-    private func assignRow(_ profileId: String?, name: String) -> some View {
-        Button {
-            assigning = false
-            if profileId != detail?.task.assignee { assign(profileId) }
-        } label: {
-            HStack {
-                Text(name).foregroundStyle(.primary)
-                Spacer()
-                if profileId == detail?.task.assignee {
-                    Image(systemName: "checkmark").foregroundStyle(LK.Palette.accent)
+    private func dialogs<V: View>(_ content: V) -> some View {
+        content
+            .confirmationDialog("Stop this task?", isPresented: $confirmingStop, titleVisibility: .visible) {
+                Button("Stop", role: .destructive) {
+                    change("stop") { try await gateway.stopTask(taskId, on: boardSlug) }
+                }
+            } message: {
+                Text("Hermes stops the agent working on it. The task waits as Blocked until you move it again.")
+            }
+            .confirmationDialog("Delete this task?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+                Button("Delete", role: .destructive) { delete() }
+            } message: {
+                Text("It and its comments leave the board for good. Archive keeps it out of the way instead.")
+            }
+            .confirmationDialog("Remove this file?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                                titleVisibility: .visible, presenting: removing) { file in
+                Button("Remove", role: .destructive) {
+                    change("file") { try await gateway.removeTaskFile(file, from: taskId, on: boardSlug) }
+                }
+            } message: { file in
+                Text("“\(file.name)” is deleted from the task on the Hermes instance.")
+            }
+            .alert("Why Is It Blocked?", isPresented: $blocking) {
+                TextField("A reason (optional)", text: $reason)
+                Button("Cancel", role: .cancel) { reason = "" }
+                Button("Block") {
+                    let words = clean(reason)
+                    reason = ""
+                    move(to: "blocked", note: words.isEmpty ? nil : words)
+                }
+            } message: {
+                Text("It waits until you answer it or move it on.")
+            }
+            .alert("Couldn't Do That", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(problem ?? "")
+            }
+    }
+
+    private func sheets<V: View>(_ content: V) -> some View {
+        content
+            .sheet(isPresented: $editing) {
+                if let known, let task = detail?.task {
+                    TaskEditorView(gateway: gateway, board: known, task: task) { _ in
+                        changes += 1
+                        Task { await load() }
+                    }
                 }
             }
-        }
-    }
-
-    private func assign(_ assignee: String?) {
-        change { try await gateway.assignTask(taskId, on: boardSlug, to: assignee) }
-    }
-
-    private func move(to status: String) {
-        if status == "done" || status == "blocked" {
-            asking = status
-            return
-        }
-        change { try await gateway.moveTask(taskId, on: boardSlug, to: status) }
-    }
-
-    @ViewBuilder
-    private var composer: some View {
-        if detail != nil {
-            HStack(alignment: .bottom, spacing: LK.Spacing.sm) {
-                TextField("Add a comment", text: $comment, axis: .vertical)
-                    .lineLimit(1...5)
-                    .focused($composing)
-                    .padding(.horizontal, LK.Spacing.md)
-                    .padding(.vertical, LK.Spacing.sm)
-                    .background(LK.Surface.inset, in: RoundedRectangle(cornerRadius: LK.Radius.bubble))
-                Button {
-                    send()
-                } label: {
-                    Image(systemName: "arrow.up.circle.fill").font(.title)
+            .sheet(isPresented: $assigning) {
+                TaskAgentSheet(gateway: gateway, current: detail?.task.assignee) { agent in
+                    guard let task = detail?.task, agent != task.assignee else { return }
+                    change("assign") {
+                        try await gateway.assignTask(taskId, on: boardSlug, to: agent, stopFirst: task.status == "running")
+                    }
                 }
-                .disabled(sending || comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .accessibilityLabel("Send Comment")
             }
-            .padding(.horizontal, LK.Spacing.lg)
-            .padding(.vertical, LK.Spacing.sm)
-            .background(.bar)
-        }
+            .sheet(isPresented: $pickingDue) {
+                TaskDueSheet(current: detail?.task.due_at) { due in edit(KanbanEdit(due: .some(due))) }
+            }
+            .sheet(isPresented: $pickingModel) {
+                TaskModelSheet(gateway: gateway, current: detail?.task.model) { choice in
+                    edit(KanbanEdit(model: .some(choice?.model), provider: choice?.provider))
+                }
+            }
+            .sheet(isPresented: $pickingWaits) {
+                if let known {
+                    TaskPickSheet(gateway: gateway, board: known, excluding: taskId,
+                                  chosen: Set(detail?.parents.map(\.id) ?? [])) { waits(on: $0) }
+                }
+            }
+            .sheet(isPresented: $showingLog) {
+                TaskLogSheet(gateway: gateway, board: boardSlug, taskId: taskId)
+            }
+    }
+}
+
+/// Words an agent or a person wrote, as Markdown; long ones are folded.
+private struct TaskLongText: View {
+    let text: String
+    var font = LK.Typography.body
+    var lines = 10
+    @State private var open = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var long: Bool {
+        text.count > lines * 55 || text.split(separator: "\n", omittingEmptySubsequences: false).count > lines
     }
 
-    private func send() {
-        let text = comment.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        sending = true
-        Task {
-            defer { sending = false }
-            do {
-                try await gateway.commentOnTask(taskId, on: boardSlug, text)
-                comment = ""
-                composing = false
-                await load()
-            } catch {
-                problem = error.localizedDescription
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(LKMessageBubble.markdown(text.trimmingCharacters(in: .whitespacesAndNewlines)))
+                .font(font)
+                .lineLimit(long && !open ? lines : nil)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if long {
+                Button(open ? "Show less" : "Show more") {
+                    withAnimation(LK.Motion.respecting(reduceMotion, LK.Motion.snap)) { open.toggle() }
+                }
+                .font(LK.Typography.subheadline.weight(.semibold))
+                .foregroundStyle(LK.Palette.accent)
+                .buttonStyle(.plain)
             }
-        }
-    }
-
-    private func change(_ action: @escaping () async throws -> KanbanCard) {
-        Task {
-            do {
-                _ = try await action()
-                await load()
-            } catch {
-                problem = error.localizedDescription
-            }
-        }
-    }
-
-    private func load() async {
-        do {
-            detail = try await gateway.kanbanTask(taskId, board: boardSlug)
-            failure = nil
-        } catch {
-            failure = error.localizedDescription
         }
     }
 }
 
-/// Choosing a task this one waits on.
-struct WaitPickerView: View {
-    let board: KanbanBoardResult
-    let task: KanbanCard
-    let already: Set<String>
-    let chosen: (String) -> Void
+/// When it's due: a day, or none.
+private struct TaskDueSheet: View {
+    let current: Double?
+    let pick: (Double?) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var query = ""
-
-    private var candidates: [KanbanCard] {
-        let words = query.trimmingCharacters(in: .whitespaces).lowercased()
-        return board.tasks.filter { other in
-            other.id != task.id && !already.contains(other.id) && other.status != KanbanBoard.archived
-                && (words.isEmpty || other.title.lowercased().contains(words))
-        }
-    }
+    @State private var day = Date()
 
     var body: some View {
         NavigationStack {
-            List(candidates) { other in
-                Button {
-                    chosen(other.id)
-                    dismiss()
-                } label: {
-                    HStack {
-                        Image(systemName: KanbanBoard.symbol(other.status)).foregroundStyle(.secondary)
-                        Text(other.title).foregroundStyle(.primary).lineLimit(2)
-                        Spacer()
-                        Text(KanbanBoard.label(other.status, in: board)).font(LK.Typography.caption).foregroundStyle(.secondary)
+            ScrollView {
+                VStack(spacing: LK.Spacing.lg) {
+                    DatePicker("Due", selection: $day, displayedComponents: .date)
+                        .datePickerStyle(.graphical)
+                        .tint(LK.Palette.accent)
+                        .lkSoftCard()
+                    LKPrimaryButton("Set Due Date") {
+                        dismiss()
+                        pick(KanbanBoard.endOfDay(day).timeIntervalSince1970.rounded())
+                    }
+                    if current != nil {
+                        LKSecondaryButton("Remove Due Date", systemImage: "calendar.badge.minus") {
+                            dismiss()
+                            pick(nil)
+                        }
                     }
                 }
+                .padding(LK.Spacing.lg)
             }
-            .overlay {
-                if candidates.isEmpty { ContentUnavailableView.search(text: query) }
+            .background(LK.Canvas.page.ignoresSafeArea())
+            .navigationTitle("Due")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .onAppear { if let date = KanbanBoard.date(current) { day = date } }
+        }
+        .presentationDetents([.large])
+    }
+}
+
+/// The end of what the worker printed.
+private struct TaskLogSheet: View {
+    let gateway: GatewayClient
+    let board: String
+    let taskId: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var log: KanbanLogResult?
+    @State private var problem: String?
+    @State private var loading = false
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let log {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: LK.Spacing.md) {
+                            if log.truncated {
+                                Text("Only the end is shown.").font(LK.Typography.footnote).foregroundStyle(.secondary)
+                            }
+                            Text(log.text.isEmpty ? "Nothing yet." : log.text)
+                                .font(.footnote.monospaced())
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(LK.Spacing.lg)
+                    }
+                    .defaultScrollAnchor(.bottom)
+                } else if let problem {
+                    ContentUnavailableView("No Log", systemImage: "text.alignleft", description: Text(problem))
+                } else {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
-            .searchable(text: $query, prompt: "Search tasks")
-            .navigationTitle("Waits On")
+            .background(LK.Canvas.page.ignoresSafeArea())
+            .navigationTitle("Worker Log")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .primaryAction) {
+                    Button { Task { await load() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }.disabled(loading)
+                }
+            }
+            .task { await load() }
+        }
+    }
+
+    private func load() async {
+        loading = true
+        defer { loading = false }
+        do {
+            log = try await gateway.taskLog(taskId, on: board)
+            problem = nil
+        } catch is CancellationError {
+        } catch {
+            if log == nil {
+                problem = (error as? HostError)?.code == "INVALID_MESSAGE"
+                    ? "Update the Lekora plugin on your Hermes instance to do that." : error.localizedDescription
             }
         }
     }

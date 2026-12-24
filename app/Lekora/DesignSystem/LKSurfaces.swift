@@ -19,6 +19,89 @@ extension View {
     }
 }
 
+extension View {
+    /// Home's soft card (docs/home-feed.md), for any content: white (ink in the dark), round, a light
+    /// shadow. `tint` washes it very lightly, for a card that wants attention.
+    public func lkSoftCard(padding: CGFloat = 14, tint: Color? = nil) -> some View {
+        modifier(LKSoftCardModifier(padding: padding, tint: tint))
+    }
+}
+
+private struct LKSoftCardModifier: ViewModifier {
+    let padding: CGFloat
+    let tint: Color?
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: LK.Radius.card, style: .continuous)
+        content
+            .padding(padding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                ZStack {
+                    shape.fill(LK.Canvas.card)
+                    if let tint { shape.fill(tint.opacity(colorScheme == .dark ? 0.12 : 0.08)) }
+                }
+            }
+            .shadow(color: .black.opacity(colorScheme == .dark ? 0 : 0.06), radius: 10, y: 3)
+            .contentShape(shape)
+    }
+}
+
+/// A small rounded button in a card ("Answer", "Approve"): filled for the main one, washed for others.
+public struct LKPillButton: View {
+    private let title: String
+    private let systemImage: String?
+    private let filled: Bool
+    private let tint: Color
+    private let action: () -> Void
+
+    public init(_ title: String, systemImage: String? = nil, filled: Bool = false, tint: Color = LK.Palette.accent,
+                action: @escaping () -> Void) {
+        self.title = title
+        self.systemImage = systemImage
+        self.filled = filled
+        self.tint = tint
+        self.action = action
+    }
+
+    public var body: some View {
+        Button(action: action) {
+            LKPillLabel(title, systemImage: systemImage, filled: filled, tint: tint)
+        }
+        .buttonStyle(.lkPressable)
+    }
+}
+
+/// The look of `LKPillButton`, for menus.
+public struct LKPillLabel: View {
+    private let title: String
+    private let systemImage: String?
+    private let filled: Bool
+    private let tint: Color
+
+    public init(_ title: String, systemImage: String? = nil, filled: Bool = false, tint: Color = LK.Palette.accent) {
+        self.title = title
+        self.systemImage = systemImage
+        self.filled = filled
+        self.tint = tint
+    }
+
+    public var body: some View {
+        HStack(spacing: 6) {
+            if let systemImage { Image(systemName: systemImage).imageScale(.small) }
+            Text(title).lineLimit(1)
+        }
+        .font(LK.Typography.subheadline.weight(.semibold))
+        .foregroundStyle(filled ? LK.Palette.onAccent : tint)
+        .padding(.horizontal, 14)
+        .frame(minHeight: 36)
+        .background(filled ? tint : tint.opacity(0.13), in: Capsule())
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+    }
+}
+
 /// Grouped content on a raised surface.
 public struct LKCard<Content: View>: View {
     private let content: Content

@@ -400,15 +400,19 @@ public struct LKAgentCircle: View {
 
 /// The floating New Chat button: glass, in the brand teal.
 public struct LKComposeButton: View {
+    private let symbol: String
+    private let label: String
     private let action: () -> Void
 
-    public init(action: @escaping () -> Void) {
+    public init(_ label: String = "New Chat", symbol: String = "square.and.pencil", action: @escaping () -> Void) {
+        self.label = label
+        self.symbol = symbol
         self.action = action
     }
 
     public var body: some View {
         Button(action: action) {
-            Image(systemName: "square.and.pencil")
+            Image(systemName: symbol)
                 .font(.title2.weight(.semibold))
                 .foregroundStyle(LK.Palette.onAccent)
                 .frame(width: 60, height: 60)
@@ -417,7 +421,7 @@ public struct LKComposeButton: View {
         .buttonStyle(.plain)
         .glassEffect(.regular.tint(LK.Palette.accent).interactive(), in: Circle())
         .shadow(color: LK.Palette.accent.opacity(0.3), radius: 12, y: 6)
-        .accessibilityLabel("New Chat")
+        .accessibilityLabel(label)
     }
 }
 

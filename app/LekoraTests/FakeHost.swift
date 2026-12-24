@@ -144,11 +144,25 @@ final class FakeHost: @unchecked Sendable {
                 "skills": fields["skills"] ?? [], "script": false]
     }
 
-    /// The board (docs/kanban.md): its tasks (card fields), and comments per task.
+    /// The board (docs/kanban.md): its tasks (card fields, plus the ones only an opened task has; `board`
+    /// when it isn't the default one), and comments per task.
     var kanbanTasks: [[String: Any]] = []
     var kanbanComments: [String: [[String: Any]]] = [:]
-    var kanbanMoves: [String: [String]] = ["todo": ["ready", "archived"], "ready": ["todo", "blocked", "done", "archived"],
+    /// (the task waited on, the task that waits)
+    var kanbanLinks: [(parent: String, child: String)] = []
+    var kanbanFiles: [String: [(meta: [String: Any], data: Data)]] = [:]
+    var kanbanLogs: [String: String] = [:]
+    var kanbanWarnings: [String: [[String: Any]]] = [:]
+    var kanbanBoards: [[String: Any]] = [["slug": "default", "name": "Default"]]
+    var kanbanCurrent = "default"
+    /// Copies of deleted tasks (the plugin keeps one before deleting).
+    var kanbanDeleted: [[String: Any]] = []
+    /// An instance whose plugin is from before the new board: no new messages, no new fields.
+    var olderBoardPlugin = false
+    var kanbanMoves: [String: [String]] = ["triage": ["todo", "ready", "archived"], "todo": ["ready", "archived"],
+                                           "ready": ["todo", "blocked", "done", "archived"],
                                            "running": ["ready", "blocked", "archived"], "blocked": ["ready", "archived"],
+                                           "review": ["ready", "done", "archived"],
                                            "done": ["ready", "archived"], "archived": ["todo"]]
 
     /// Something changed on the board elsewhere (an agent, Hermes).
@@ -157,18 +171,349 @@ final class FakeHost: @unchecked Sendable {
         for connection in open { send(type: "kanban.changed", data: ["board": "default", "task_ids": taskIds], on: connection) }
     }
 
-    private func kanbanCard(_ id: String) -> [String: Any]? {
-        guard var card = kanbanTasks.first(where: { $0["id"] as? String == id }) else { return nil }
+    private struct KanbanRefusal: Error { let code: String; let reason: String }
+    private static let unknownTask = KanbanRefusal(code: "UNKNOWN_TASK", reason: "That task isn't on this board any more")
+
+    private func kanbanTask(_ id: Any?) throws -> [String: Any] {
+        guard let id = id as? String, let task = kanbanTasks.first(where: { $0["id"] as? String == id }) else { throw Self.unknownTask }
+        return task
+    }
+
+    /// The fields a card has, as the plugin sends them (null where there's nothing).
+    private func kanbanCard(_ id: String) throws -> [String: Any] {
+        let task = try kanbanTask(id)
+        let status = task["status"] as? String ?? "todo"
+        var card: [String: Any] = [:]
+        for key in ["id", "title", "status", "assignee", "created_at", "started_at", "completed_at", "summary"] {
+            card[key] = task[key] ?? NSNull()
+        }
+        card["running_since"] = status == "running" ? task["running_since"] ?? NSNull() : NSNull()
+        card["priority"] = task["priority"] ?? 0
         card["comments"] = kanbanComments[id]?.count ?? 0
-        card["waits_on"] = card["waits_on"] ?? 0
-        card["priority"] = card["priority"] ?? 0
+        let parents = kanbanLinks.filter { $0.child == id }.compactMap { link in kanbanTasks.first { $0["id"] as? String == link.parent } }
+        let open = parents.filter { !["done", "archived"].contains($0["status"] as? String ?? "") }.count
+        card["waits_on"] = open
+        guard !olderBoardPlugin else { return card }
+        for key in ["due_at", "block_kind", "model"] { card[key] = task[key] ?? NSNull() }
+        card["failures"] = task["failures"] ?? 0
+        card["attachments"] = kanbanFiles[id]?.count ?? 0
+        card["steps"] = parents.isEmpty ? NSNull() : ["done": parents.count - open, "total": parents.count] as [String: Any]
+        card["needs"] = status == "blocked" ? task["needs"] ?? task["body"] ?? NSNull() : NSNull()
         return card
     }
 
-    private func updateKanban(_ id: String, _ change: (inout [String: Any]) -> Void) -> [String: Any]? {
-        guard let index = kanbanTasks.firstIndex(where: { $0["id"] as? String == id }) else { return nil }
+    private func updateKanban(_ id: String, _ change: (inout [String: Any]) -> Void) throws -> [String: Any] {
+        guard let index = kanbanTasks.firstIndex(where: { $0["id"] as? String == id }) else { throw Self.unknownTask }
         change(&kanbanTasks[index])
-        return kanbanCard(id)
+        return try kanbanCard(id)
+    }
+
+    private func kanbanBoard(_ slug: Any?) throws -> String {
+        guard let slug = slug as? String, !slug.isEmpty else { return kanbanCurrent }
+        guard kanbanBoards.contains(where: { $0["slug"] as? String == slug }) else {
+            throw KanbanRefusal(code: "UNKNOWN_BOARD", reason: "There's no such board")
+        }
+        return slug
+    }
+
+    private func kanbanIds(on board: String) -> [String] {
+        kanbanTasks.filter { ($0["board"] as? String ?? "default") == board }.compactMap { $0["id"] as? String }
+    }
+
+    private func kanbanCounts(_ board: String) -> [String: Int] {
+        kanbanTasks.filter { ($0["board"] as? String ?? "default") == board }
+            .reduce(into: [:]) { $0[$1["status"] as? String ?? "todo", default: 0] += 1 }
+    }
+
+    private func kanbanBoardList() -> [[String: Any]] {
+        kanbanBoards.map { board in
+            let slug = board["slug"] as? String ?? ""
+            var row: [String: Any] = ["slug": slug, "name": board["name"] ?? slug, "icon": board["icon"] ?? NSNull(),
+                                      "current": slug == kanbanCurrent]
+            guard !olderBoardPlugin else { return row }
+            row["color"] = board["color"] ?? NSNull()
+            row["description"] = board["description"] ?? NSNull()
+            row["open"] = kanbanCounts(slug).filter { !["done", "archived"].contains($0.key) }.values.reduce(0, +)
+            return row
+        }
+    }
+
+    private static let olderBoardMessages: Set<String> = ["kanban.board", "kanban.task", "kanban.create", "kanban.edit", "kanban.move",
+                                                          "kanban.assign", "kanban.comment", "kanban.link", "kanban.stop"]
+
+    private func answerKanban(_ type: String, _ data: [String: Any], id: String?, on connection: NWConnection) {
+        do {
+            guard !olderBoardPlugin || Self.olderBoardMessages.contains(type) else {
+                throw KanbanRefusal(code: "INVALID_MESSAGE", reason: "Unknown message type: \(type)")
+            }
+            send(type: type + ".result", id: id, data: try kanbanResult(type, data), on: connection)
+        } catch let refusal as KanbanRefusal {
+            send(error: refusal.code, reason: refusal.reason, id: id, on: connection, close: false)
+        } catch {
+            send(error: "KANBAN_UNAVAILABLE", reason: "\(error)", id: id, on: connection, close: false)
+        }
+    }
+
+    private func kanbanResult(_ type: String, _ data: [String: Any]) throws -> [String: Any] {
+        if type == "kanban.models" {
+            return ["providers": [["slug": "openrouter", "name": "OpenRouter", "models": ["demo/fast", "demo/smart"]]]]
+        }
+        if type == "kanban.board.create" {
+            guard let name = data["name"] as? String, !name.trimmingCharacters(in: .whitespaces).isEmpty else {
+                throw KanbanRefusal(code: "INVALID_BOARD", reason: "Give the board a name")
+            }
+            let slug = name.lowercased().replacingOccurrences(of: " ", with: "-")
+            var board: [String: Any] = ["slug": slug, "name": name]
+            for key in ["description", "icon", "color"] {
+                if let text = data[key] as? String, !text.isEmpty { board[key] = text }
+            }
+            kanbanBoards.append(board)
+            return ["board": slug, "boards": kanbanBoardList()]
+        }
+        let board = try kanbanBoard(data["board"])
+        switch type {
+        case "kanban.board":
+            let archived = data["archived"] as? Bool ?? false
+            let tasks = try kanbanIds(on: board).map(kanbanCard).filter { archived || $0["status"] as? String != "archived" }
+            let columns = ["triage", "todo", "ready", "running", "blocked", "review", "done"].map { ["key": $0, "label": $0.capitalized] }
+            var result: [String: Any] = ["board": board, "boards": kanbanBoardList(), "columns": columns, "moves": kanbanMoves, "tasks": tasks]
+            if !olderBoardPlugin { result["counts"] = kanbanCounts(board) }
+            return result
+        case "kanban.board.edit", "kanban.board.archive", "kanban.board.use":
+            if type == "kanban.board.edit", let index = kanbanBoards.firstIndex(where: { $0["slug"] as? String == board }) {
+                for key in ["name", "description", "icon", "color"] {
+                    guard let text = data[key] as? String else { continue }  // not sent: left alone
+                    kanbanBoards[index][key] = text.isEmpty ? nil : text
+                }
+            } else if type == "kanban.board.archive" {
+                guard board != "default" else {
+                    throw KanbanRefusal(code: "INVALID_BOARD", reason: "the 'default' board cannot be removed")
+                }
+                kanbanBoards.removeAll { $0["slug"] as? String == board }
+                if kanbanCurrent == board { kanbanCurrent = "default" }
+            } else if type == "kanban.board.use" {
+                kanbanCurrent = board
+            }
+            return ["board": board, "boards": kanbanBoardList()]
+        case "kanban.search":
+            return try searchKanban(board, data)
+        case "kanban.bulk":
+            let results = (data["task_ids"] as? [String] ?? []).map { taskId -> [String: Any] in
+                var one = data["fields"] as? [String: Any] ?? [:]
+                one["board"] = board
+                one["task_id"] = taskId
+                do {
+                    _ = try kanbanResult(data["change"] as? String ?? "", one)
+                    return ["task_id": taskId, "ok": true]
+                } catch {
+                    return ["task_id": taskId, "ok": false, "reason": (error as? KanbanRefusal)?.reason ?? "\(error)"]
+                }
+            }
+            return ["board": board, "results": results]
+        case "kanban.create":
+            return ["board": board, "task": try createKanban(board, data)]
+        default:
+            break
+        }
+
+        let task = try kanbanTask(data["task_id"])
+        let taskId = task["id"] as? String ?? ""
+        let status = task["status"] as? String ?? "todo"
+        switch type {
+        case "kanban.task":
+            return ["board": board].merging(try kanbanDetail(task)) { $1 }
+        case "kanban.log":
+            guard let text = kanbanLogs[taskId] else {
+                throw KanbanRefusal(code: "NO_LOG", reason: "This task hasn't been worked on yet, so there's no log.")
+            }
+            return ["board": board, "text": text, "truncated": false]
+        case "kanban.file":
+            let file = try kanbanFile(data["attachment_id"], on: taskId)
+            let offset = data["offset"] as? Int ?? 0
+            let end = min(offset + fileChunk, file.data.count)
+            return ["offset": offset, "data": file.data.subdata(in: offset..<end).base64EncodedString(), "size": file.data.count,
+                    "done": end >= file.data.count]
+        case "kanban.assist":
+            let action = data["action"] as? String ?? ""
+            var result: [String: Any] = ["board": board, "task_id": taskId, "action": action, "ok": true, "reason": NSNull()]
+            if action == "estimate" {
+                result.merge(["tokens": 45_000, "size": "S", "why": "One small change."]) { $1 }
+                return result
+            }
+            guard status == "triage" else {
+                throw KanbanRefusal(code: "MOVE_REFUSED", reason: "Hermes does that only while a task is in Triage")
+            }
+            _ = try updateKanban(taskId) { $0["status"] = "todo" }
+            if action == "decompose" { result["made"] = 2 }
+            return result
+        case "kanban.delete":
+            guard status != "running" else {
+                throw KanbanRefusal(code: "MOVE_REFUSED", reason: "It's running now; stop it first, then delete it")
+            }
+            kanbanDeleted.append(try kanbanDetail(task))
+            kanbanTasks.removeAll { $0["id"] as? String == taskId }
+            kanbanLinks.removeAll { $0.parent == taskId || $0.child == taskId }
+            return ["board": board, "task_id": taskId]
+        default:
+            return ["board": board, "task": try changeKanban(type, taskId, status, data)]
+        }
+    }
+
+    private func changeKanban(_ type: String, _ taskId: String, _ status: String, _ data: [String: Any]) throws -> [String: Any] {
+        switch type {
+        case "kanban.move":
+            let to = data["status"] as? String ?? ""
+            if to == status { return try kanbanCard(taskId) }
+            guard kanbanMoves[status]?.contains(to) == true else {
+                throw KanbanRefusal(code: "MOVE_REFUSED", reason: "It waits on tasks that aren't done")
+            }
+            return try updateKanban(taskId) {
+                $0["status"] = to
+                $0["note"] = data["note"] ?? NSNull()
+                if to == "blocked" { $0["needs"] = data["note"] ?? NSNull() }
+            }
+        case "kanban.edit":
+            // Only what was sent changes; null clears a due date, model or thinking level.
+            return try updateKanban(taskId) { task in
+                if let title = data["title"] as? String { task["title"] = title }
+                if let body = data["body"] as? String { task["body"] = body }
+                if let priority = data["priority"] as? Int { task["priority"] = priority }
+                for key in ["due_at", "model", "effort"] where data[key] != nil { task[key] = data[key] }
+                if data["model"] != nil { task["provider"] = data["provider"] ?? NSNull() }
+            }
+        case "kanban.assign":
+            if status == "running", data["stop"] as? Bool != true {
+                throw KanbanRefusal(code: "MOVE_REFUSED", reason: "It's running now; stop it first, then assign it")
+            }
+            let assignee = try kanbanAssignee(data["assignee"])
+            return try updateKanban(taskId) {
+                $0["assignee"] = assignee
+                if status == "running" { $0["status"] = "ready" }
+            }
+        case "kanban.comment":
+            comment(on: taskId, data["body"])
+            return try kanbanCard(taskId)
+        case "kanban.answer":
+            guard ["blocked", "review", "scheduled"].contains(status) else {
+                throw KanbanRefusal(code: "MOVE_REFUSED", reason: "It isn't waiting for an answer any more")
+            }
+            comment(on: taskId, data["text"])
+            return try updateKanban(taskId) { $0["status"] = "ready" }
+        case "kanban.attach":
+            guard let stored = storedFiles[data["file_id"] as? String ?? ""] else {
+                throw KanbanRefusal(code: "UNKNOWN_FILE", reason: "That file isn't here")
+            }
+            let next = kanbanFiles.values.flatMap { $0 }.count + 1
+            kanbanFiles[taskId, default: []].append((meta: [
+                "id": next, "name": stored.meta["name"] ?? "file", "mime": stored.meta["mime"] ?? "application/octet-stream",
+                "size": stored.data.count, "by": "Phillip", "created_at": 1_794_800_000], data: stored.data))
+            return try kanbanCard(taskId)
+        case "kanban.detach":
+            let file = try kanbanFile(data["attachment_id"], on: taskId)
+            kanbanFiles[taskId]?.removeAll { $0.meta["id"] as? Int == file.meta["id"] as? Int }
+            return try kanbanCard(taskId)
+        case "kanban.link":
+            let parent = try kanbanTask(data["parent_id"])["id"] as? String ?? ""
+            kanbanLinks.removeAll { $0.parent == parent && $0.child == taskId }
+            if data["remove"] as? Bool != true { kanbanLinks.append((parent: parent, child: taskId)) }
+            return try kanbanCard(taskId)
+        case "kanban.stop":
+            guard status == "running" else { throw KanbanRefusal(code: "MOVE_REFUSED", reason: "It isn't running") }
+            return try updateKanban(taskId) { $0["status"] = "blocked"; $0["needs"] = "Stopped from Lekora" }
+        default:
+            throw KanbanRefusal(code: "INVALID_MESSAGE", reason: "Unknown message type: \(type)")
+        }
+    }
+
+    private func createKanban(_ board: String, _ data: [String: Any]) throws -> [String: Any] {
+        guard let title = data["title"] as? String, !title.isEmpty else {
+            throw KanbanRefusal(code: "INVALID_TASK", reason: "A task needs a title")
+        }
+        let newId = "t_\(kanbanTasks.count + 1)"
+        var task: [String: Any] = ["id": newId, "title": title, "status": data["triage"] as? Bool == true ? "triage" : "todo", "board": board,
+                                   "assignee": try kanbanAssignee(data["assignee"]), "priority": data["priority"] ?? 0,
+                                   "created_at": 1_794_800_000 + kanbanTasks.count, "created_by": "Phillip"]
+        for key in ["body", "due_at", "model", "provider", "effort", "goal", "max_minutes", "skills"] { task[key] = data[key] }
+        for parent in data["parents"] as? [String] ?? [] {
+            _ = try kanbanTask(parent)
+            kanbanLinks.append((parent: parent, child: newId))
+        }
+        kanbanTasks.append(task)
+        return try kanbanCard(newId)
+    }
+
+    private func searchKanban(_ board: String, _ data: [String: Any]) throws -> [String: Any] {
+        let words = (data["query"] as? String ?? "").lowercased().split(separator: " ").map(String.init)
+        let wanted = data["status"] as? String
+        let offset = data["offset"] as? Int ?? 0, limit = data["limit"] as? Int ?? 60
+        var found: [[String: Any]] = []
+        for taskId in kanbanIds(on: board) {
+            let task = try kanbanTask(taskId)
+            let status = task["status"] as? String ?? "todo"
+            guard wanted.map({ $0 == status }) ?? (status != "archived") else { continue }
+            // Sent: only that agent's (null: nobody's). Not sent: everyone's.
+            if data["assignee"] != nil, task["assignee"] as? String != data["assignee"] as? String { continue }
+            let title = (task["title"] as? String ?? "").lowercased()
+            let texts = [task["body"] as? String, task["result"] as? String].compactMap { $0 }
+                + (kanbanComments[taskId] ?? []).compactMap { $0["body"] as? String }
+            let everything = ([title, taskId] + texts).joined(separator: " ").lowercased()
+            guard words.allSatisfy(everything.contains) else { continue }
+            var card = try kanbanCard(taskId)
+            if !words.allSatisfy(title.contains) {
+                card["match"] = texts.first { text in words.contains { text.lowercased().contains($0) } } ?? NSNull()
+            }
+            found.append(card)
+        }
+        func done(_ card: [String: Any]) -> Bool { card["status"] as? String == "done" }
+        found = found.filter { !done($0) } + found.filter(done)  // open ones first
+        return ["board": board, "tasks": Array(found.dropFirst(offset).prefix(limit)), "more": found.count > offset + limit]
+    }
+
+    private func kanbanDetail(_ task: [String: Any]) throws -> [String: Any] {
+        let taskId = task["id"] as? String ?? ""
+        var card = try kanbanCard(taskId)
+        for key in ["body", "result", "last_error"] { card[key] = task[key] ?? NSNull() }
+        card["failures"] = task["failures"] ?? 0
+        func brief(_ ids: [String]) -> [[String: Any]] {
+            ids.compactMap { other in kanbanTasks.first { $0["id"] as? String == other } }
+                .map { ["id": $0["id"] ?? "", "title": $0["title"] ?? "", "status": $0["status"] ?? ""] }
+        }
+        var detail: [String: Any] = [
+            "comments": kanbanComments[taskId] ?? [],
+            "runs": [["id": 1, "profile": "default", "status": "done", "outcome": "completed", "started_at": 1_794_700_000,
+                      "ended_at": 1_794_700_600, "summary": "Did the thing", "error": NSNull()]],
+            "parents": brief(kanbanLinks.filter { $0.child == taskId }.map(\.parent)),
+            "children": brief(kanbanLinks.filter { $0.parent == taskId }.map(\.child)),
+            "events": [["id": 1, "kind": "created", "created_at": 1_794_700_000, "summary": "Created"]]]
+        if !olderBoardPlugin {
+            for key in ["provider", "effort", "skills", "max_minutes", "created_by"] { card[key] = task[key] ?? NSNull() }
+            card["goal"] = task["goal"] as? Bool ?? false
+            detail["attachments"] = (kanbanFiles[taskId] ?? []).map(\.meta)
+            detail["warnings"] = kanbanWarnings[taskId] ?? []
+            detail["has_log"] = kanbanLogs[taskId] != nil
+        }
+        detail["task"] = card
+        return detail
+    }
+
+    private func kanbanFile(_ attachmentId: Any?, on taskId: String) throws -> (meta: [String: Any], data: Data) {
+        guard let file = kanbanFiles[taskId]?.first(where: { $0.meta["id"] as? Int == attachmentId as? Int }) else {
+            throw KanbanRefusal(code: "UNKNOWN_FILE", reason: "That file isn't on this task any more")
+        }
+        return file
+    }
+
+    private func kanbanAssignee(_ value: Any?) throws -> Any {
+        guard let who = value as? String, !who.isEmpty else { return NSNull() }
+        guard profiles.contains(where: { $0["profile_id"] == who }) else {
+            throw KanbanRefusal(code: "UNKNOWN_PROFILE", reason: "There's no such agent on this Hermes instance")
+        }
+        return who
+    }
+
+    private func comment(on taskId: String, _ body: Any?) {
+        kanbanComments[taskId, default: []].append(["id": (kanbanComments[taskId]?.count ?? 0) + 1, "author": "Phillip",
+                                                    "body": body ?? "", "created_at": 1_794_800_000])
     }
 
     /// Artifacts (docs/artifacts.md): id, title, kind, versions (contents, oldest first).
@@ -1201,63 +1546,9 @@ final class FakeHost: @unchecked Sendable {
                 return
             }
             send(type: type + ".result", id: id, data: ["job": scheduleJobs[index]], profileId: profile, on: connection)
-        case "kanban.board":
-            let archived = data["archived"] as? Bool ?? false
-            let tasks = kanbanTasks.compactMap { $0["id"] as? String }.compactMap(kanbanCard)
-                .filter { archived || $0["status"] as? String != "archived" }
-            let columns = ["triage", "todo", "ready", "running", "blocked", "review", "done"].map { ["key": $0, "label": $0.capitalized] }
-            send(type: "kanban.board.result", id: id, data: [
-                "board": "default", "boards": [["slug": "default", "name": "Default", "current": true]],
-                "columns": columns, "moves": kanbanMoves, "tasks": tasks], on: connection)
-        case "kanban.task":
-            guard let taskId = data["task_id"] as? String, let card = kanbanCard(taskId) else {
-                send(error: "UNKNOWN_TASK", reason: "That task isn't on this board any more", id: id, on: connection, close: false)
-                return
-            }
-            send(type: "kanban.task.result", id: id, data: [
-                "board": "default", "task": card, "comments": kanbanComments[taskId] ?? [],
-                "runs": [["id": 1, "profile": "default", "status": "done", "outcome": "completed", "started_at": 1_794_700_000.0,
-                          "ended_at": 1_794_700_600.0, "summary": "Did the thing"]],
-                "parents": [], "children": [],
-                "events": [["id": 1, "kind": "created", "created_at": 1_794_700_000.0, "summary": "Created"]]], on: connection)
-        case "kanban.create", "kanban.edit", "kanban.move", "kanban.assign", "kanban.comment", "kanban.link", "kanban.stop":
-            let type = message["type"] as? String ?? ""
-            var card: [String: Any]?
-            if type == "kanban.create" {
-                let newId = "t_\(kanbanTasks.count + 1)"
-                kanbanTasks.append(["id": newId, "title": data["title"] ?? "", "status": (data["triage"] as? Bool ?? false) ? "triage" : "todo",
-                                    "assignee": data["assignee"] ?? NSNull(), "priority": data["priority"] ?? 0,
-                                    "created_at": 1_794_800_000.0 + Double(kanbanTasks.count), "body": data["body"] ?? NSNull()])
-                card = kanbanCard(newId)
-            } else if let taskId = data["task_id"] as? String {
-                switch type {
-                case "kanban.move":
-                    let status = data["status"] as? String ?? ""
-                    let from = kanbanTasks.first { $0["id"] as? String == taskId }?["status"] as? String ?? ""
-                    guard kanbanMoves[from]?.contains(status) == true else {
-                        send(error: "MOVE_REFUSED", reason: "It waits on tasks that aren't done", id: id, on: connection, close: false)
-                        return
-                    }
-                    card = updateKanban(taskId) { $0["status"] = status; $0["note"] = data["note"] ?? NSNull() }
-                case "kanban.edit":
-                    card = updateKanban(taskId) { $0["title"] = data["title"]; $0["body"] = data["body"]; $0["priority"] = data["priority"] }
-                case "kanban.assign":
-                    card = updateKanban(taskId) { $0["assignee"] = data["assignee"] ?? NSNull() }
-                case "kanban.comment":
-                    kanbanComments[taskId, default: []].append(["id": (kanbanComments[taskId]?.count ?? 0) + 1, "author": "Phillip",
-                                                                 "body": data["body"] ?? "", "created_at": 1_794_800_000.0])
-                    card = kanbanCard(taskId)
-                case "kanban.stop":
-                    card = updateKanban(taskId) { $0["status"] = "blocked" }
-                default:
-                    card = updateKanban(taskId) { $0["waits_on"] = (data["remove"] as? Bool ?? false) ? 0 : 1 }
-                }
-            }
-            guard let card else {
-                send(error: "UNKNOWN_TASK", reason: "That task isn't on this board any more", id: id, on: connection, close: false)
-                return
-            }
-            send(type: type + ".result", id: id, data: ["board": "default", "task": card], on: connection)
+        case let type? where type.hasPrefix("kanban."):
+            answerKanban(type, data, id: id, on: connection)
+
         case "artifacts.list":
             send(type: "artifacts.list.result", id: id, data: ["artifacts": artifacts.map(artifactCard)],
                  profileId: message["profile_id"] as? String, on: connection)

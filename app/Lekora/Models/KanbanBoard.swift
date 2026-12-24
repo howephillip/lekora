@@ -10,6 +10,94 @@ public enum KanbanBoard {
         public var id: String { key }
     }
 
+    /// The board at a glance: what needs you, what's being worked on, what's next, what's finished.
+    public enum Lane: String, CaseIterable, Identifiable {
+        case needsYou, working, next, done
+        public var id: String { rawValue }
+        public var title: String {
+            switch self {
+            case .needsYou: return "Needs You"
+            case .working: return "Working"
+            case .next: return "Up Next"
+            case .done: return "Done"
+            }
+        }
+        public var symbol: String {
+            switch self {
+            case .needsYou: return "hand.raised.fill"
+            case .working: return "bolt.fill"
+            case .next: return "list.bullet"
+            case .done: return "checkmark"
+            }
+        }
+    }
+
+    /// `agents`: this instance's agents (a review one of them is assigned to is being worked on).
+    public static func lane(_ task: KanbanCard, agents: Set<String> = []) -> Lane? {
+        switch task.status {
+        case "blocked", "triage": return .needsYou
+        case "review": return task.assignee.map(agents.contains) == true ? .working : .needsYou
+        case "running": return .working
+        case "done": return .done
+        case archived: return nil
+        default: return .next
+        }
+    }
+
+    /// A lane's tasks: overdue first, then the most important, then (Needs You, Working) the newest;
+    /// up next in the order Hermes takes them (ready ones first); finished ones newest first.
+    public static func tasks(in lane: Lane, of tasks: [KanbanCard], agents: Set<String> = [], now: Date = Date()) -> [KanbanCard] {
+        let mine = tasks.filter { self.lane($0, agents: agents) == lane }
+        if lane == .done { return sorted(mine, status: "done") }
+        let order = ["running": 0, "blocked": 0, "review": 1, "triage": 2, "ready": 0, "todo": 1, "scheduled": 2]
+        return mine.sorted { a, b in
+            let late = (isOverdue(a, now: now), isOverdue(b, now: now))
+            if late.0 != late.1 { return late.0 }
+            let rank = (order[a.status] ?? 3, order[b.status] ?? 3)
+            if rank.0 != rank.1 { return rank.0 < rank.1 }
+            if a.priority != b.priority { return a.priority > b.priority }
+            return (a.created_at ?? 0) > (b.created_at ?? 0)
+        }
+    }
+
+    public static func isOverdue(_ task: KanbanCard, now: Date = Date()) -> Bool {
+        guard let due = task.due_at, task.status != "done", task.status != archived else { return false }
+        return due < now.timeIntervalSince1970
+    }
+
+    /// Finished today.
+    public static func finishedToday(_ tasks: [KanbanCard], now: Date = Date(), calendar: Calendar = .current) -> Int {
+        tasks.filter { $0.status == "done" && $0.completed_at.map { calendar.isDate(Date(timeIntervalSince1970: $0), inSameDayAs: now) } == true }.count
+    }
+
+    /// "Due today", "Due tomorrow", "Due Fri", "Due Oct 3"; late: "2 days late".
+    public static func dueLabel(_ due: Double, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let date = Date(timeIntervalSince1970: due)
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 0
+        if date < now { return days == 0 ? "Due today, late" : "\(-days) day\(days == -1 ? "" : "s") late" }
+        if days == 0 { return "Due today" }
+        if days == 1 { return "Due tomorrow" }
+        if days < 7 { return "Due \(date.formatted(.dateTime.weekday(.wide)))" }
+        return "Due \(date.formatted(.dateTime.month(.abbreviated).day()))"
+    }
+
+    /// The end of a day (what "due Friday" means).
+    public static func endOfDay(_ date: Date, calendar: Calendar = .current) -> Date {
+        calendar.date(bySettingHour: 23, minute: 59, second: 0, of: date) ?? date
+    }
+
+    /// Only this agent's tasks ("" nobody's, nil everyone's).
+    public static func filtered(_ tasks: [KanbanCard], assignee: String?) -> [KanbanCard] {
+        guard let assignee else { return tasks }
+        return tasks.filter { assignee.isEmpty ? $0.assignee == nil : $0.assignee == assignee }
+    }
+
+    /// The moves every one of these tasks allows.
+    public static func sharedMoves(for tasks: [KanbanCard], in board: KanbanBoardResult) -> [String] {
+        guard let first = tasks.first else { return [] }
+        return moves(for: first, in: board).filter { status in tasks.allSatisfy { moves(for: $0, in: board).contains(status) } }
+    }
+
     /// Statuses Hermes alone sets (a person can't move a task there).
     static let systemOnly: Set<String> = ["running"]
     public static let archived = "archived"
@@ -82,6 +170,29 @@ public enum KanbanBoard {
     public static func priorityLabel(_ priority: Int) -> String? {
         priority == 0 ? nil : "P\(priority)"
     }
+
+    /// Low, Normal, High, Urgent for Hermes' number.
+    public static func priorityName(_ priority: Int) -> String {
+        switch priority {
+        case ..<0: return "Low"
+        case 0: return "Normal"
+        case 1...2: return "High"
+        default: return "Urgent"
+        }
+    }
+
+    public static let priorities: [Int] = [3, 1, 0, -1]
+
+    public static func effortName(_ effort: String?) -> String {
+        switch effort {
+        case nil: return "As the agent's"
+        case "none": return "Off"
+        case "xhigh": return "Extra high"
+        case let effort?: return effort.prefix(1).uppercased() + effort.dropFirst()
+        }
+    }
+
+    public static let efforts = ["none", "low", "medium", "high", "xhigh"]
 
     /// "5 min", "2 h 10 min", "3 days".
     public static func duration(_ seconds: Double) -> String {

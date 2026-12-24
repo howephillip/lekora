@@ -1424,6 +1424,7 @@ public final class GatewayClient: ObservableObject {
 
     /// Owner's decision: up to 100 MB per file, 10 per message.
     public nonisolated static let maxFileBytes = 100 * 1024 * 1024
+    public nonisolated static let maxTaskFileBytes = 25 * 1024 * 1024
     public nonisolated static let maxFilesPerMessage = 10
 
     /// Where downloaded and sent files are kept on the phone (iOS may clear it; they're
@@ -1903,14 +1904,139 @@ public final class GatewayClient: ObservableObject {
 
     @discardableResult
     public func createTask(on board: String?, title: String, body: String?, assignee: String?, priority: Int,
-                           waitsOn: [String] = [], triage: Bool = false) async throws -> KanbanCard {
-        try await kanbanChange("kanban.create", KanbanCreateData(board: board, title: title, body: body, assignee: assignee,
-                                                                priority: priority, parents: waitsOn, triage: triage))
+                           waitsOn: [String] = [], triage: Bool = false, due: Date? = nil, model: String? = nil,
+                           provider: String? = nil, effort: String? = nil, goal: Bool = false, maxMinutes: Int? = nil,
+                           skills: [String] = []) async throws -> KanbanCard {
+        try await kanbanChange("kanban.create", KanbanCreateData(
+            board: board, title: title, body: body, assignee: assignee, priority: priority, parents: waitsOn, triage: triage,
+            due_at: due?.timeIntervalSince1970.rounded(), model: model, provider: provider, effort: effort,
+            goal: goal ? true : nil, max_minutes: maxMinutes, skills: skills.isEmpty ? nil : skills))
+    }
+
+    /// Changes only what's set in `edit`.
+    @discardableResult
+    public func editTask(_ taskId: String, on board: String?, _ edit: KanbanEdit) async throws -> KanbanCard {
+        try await kanbanChange("kanban.edit", KanbanEditData(board: board, task_id: taskId, edit: edit))
+    }
+
+    /// Every task with these words, finished ones too; or, without words, one status's tasks (older pages).
+    /// `assignee`: nil everyone's, `.some(nil)` nobody's.
+    public func searchTasks(_ query: String, on board: String?, status: String? = nil, assignee: String?? = nil,
+                            offset: Int = 0, limit: Int = 60) async throws -> KanbanSearchResult {
+        try await request(type: "kanban.search", data: KanbanSearchData(board: board, query: query, status: status, assignee: assignee,
+                                                                        offset: offset, limit: limit),
+                          reply: KanbanSearchResult.self, timeout: 30)
+    }
+
+    /// The answer a blocked (or reviewed) task waits for; then it goes on.
+    @discardableResult
+    public func answerTask(_ taskId: String, on board: String?, _ text: String) async throws -> KanbanCard {
+        try await kanbanChange("kanban.answer", KanbanAnswerData(board: board, task_id: taskId, text: text))
+    }
+
+    /// Sends a file on the phone up and puts it on the task.
+    @discardableResult
+    public func attachToTask(_ taskId: String, on board: String?, _ file: LKPendingAttachment) async throws -> KanbanCard {
+        // Hermes' own limit for a task's file: said before sending, not after.
+        let size = (try FileManager.default.attributesOfItem(atPath: file.url.path)[.size] as? NSNumber)?.intValue ?? 0
+        guard size <= Self.maxTaskFileBytes else {
+            throw HostError(code: "FILE_TOO_LARGE", reason: "Hermes keeps files up to 25 MB with a task.")
+        }
+        let sent = try await uploadFile(at: file.url, name: file.name, mime: file.mime, to: profiles.first?.profile_id ?? activeProfileId)
+        return try await kanbanChange("kanban.attach", KanbanAttachData(board: board, task_id: taskId, file_id: sent.file_id))
     }
 
     @discardableResult
-    public func editTask(_ taskId: String, on board: String?, title: String, body: String, priority: Int) async throws -> KanbanCard {
-        try await kanbanChange("kanban.edit", KanbanEditData(board: board, task_id: taskId, title: title, body: body, priority: priority))
+    public func removeTaskFile(_ file: KanbanFile, from taskId: String, on board: String?) async throws -> KanbanCard {
+        try await kanbanChange("kanban.detach", KanbanFileData(board: board, task_id: taskId, attachment_id: file.id))
+    }
+
+    /// Brings a task's file to the phone (kept until iOS clears its temporary files).
+    public func taskFile(_ file: KanbanFile, of taskId: String, on board: String?) async throws -> URL {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TaskFiles/\(savedHost?.instanceId ?? "host")-\(board ?? "board")-\(taskId)-\(file.id)", isDirectory: true)
+        let target = folder.appendingPathComponent((file.name as NSString).lastPathComponent)
+        if FileManager.default.fileExists(atPath: target.path) { return target }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var bytes = Data()
+        while true {
+            let piece = try await request(type: "kanban.file",
+                                          data: KanbanFileData(board: board, task_id: taskId, attachment_id: file.id, offset: bytes.count),
+                                          reply: KanbanFilePiece.self, timeout: 30)
+            guard let part = Data(base64Encoded: piece.data) else {
+                throw HostError(code: "INVALID_FILE", reason: "The file arrived damaged.")
+            }
+            bytes.append(part)
+            if piece.done || part.isEmpty { break }
+        }
+        try bytes.write(to: target, options: .atomic)
+        return target
+    }
+
+    /// The end of what the worker printed.
+    public func taskLog(_ taskId: String, on board: String?) async throws -> KanbanLogResult {
+        try await request(type: "kanban.log", data: KanbanTaskRequest(board: board, task_id: taskId),
+                          reply: KanbanLogResult.self, timeout: 30)
+    }
+
+    /// The models a task can be given.
+    public func taskModels() async throws -> [KanbanModelProvider] {
+        try await request(type: "kanban.models", data: EmptyData(), reply: KanbanModelsResult.self, timeout: 45).providers
+    }
+
+    /// Hermes' AI helpers: "specify" (write it up), "decompose" (split it), "estimate". Each uses a little AI.
+    public func assistTask(_ taskId: String, on board: String?, _ action: String) async throws -> KanbanAssistResult {
+        try await request(type: "kanban.assist", data: KanbanAssistData(board: board, task_id: taskId, action: action),
+                          reply: KanbanAssistResult.self, timeout: 180)
+    }
+
+    /// For good; the plugin keeps a copy on the Hermes instance first.
+    public func deleteTask(_ taskId: String, on board: String?) async throws {
+        _ = try await request(type: "kanban.delete", data: KanbanTaskRequest(board: board, task_id: taskId),
+                              reply: KanbanDeleted.self, timeout: 30)
+    }
+
+    public func moveTasks(_ ids: [String], on board: String?, to status: String) async throws -> KanbanBulkResult {
+        try await bulk(ids, board, "kanban.move", KanbanBulkFields(status: status))
+    }
+
+    /// `stopFirst`: running ones are stopped, and the new agent picks them up.
+    public func assignTasks(_ ids: [String], on board: String?, to assignee: String?, stopFirst: Bool = false) async throws -> KanbanBulkResult {
+        try await bulk(ids, board, "kanban.assign", KanbanBulkFields(assignee: .some(assignee), stop: stopFirst ? true : nil))
+    }
+
+    public func deleteTasks(_ ids: [String], on board: String?) async throws -> KanbanBulkResult {
+        try await bulk(ids, board, "kanban.delete", KanbanBulkFields())
+    }
+
+    private func bulk(_ ids: [String], _ board: String?, _ change: String, _ fields: KanbanBulkFields) async throws -> KanbanBulkResult {
+        try await request(type: "kanban.bulk", data: KanbanBulkData(board: board, task_ids: ids, change: change, fields: fields),
+                          reply: KanbanBulkResult.self, timeout: 120)
+    }
+
+    /// A new board; answers its id with every board.
+    public func createBoard(name: String, description: String, icon: String, color: String?) async throws -> KanbanBoardsResult {
+        try await request(type: "kanban.board.create",
+                          data: KanbanBoardEditData(name: name, description: description, icon: icon, color: color),
+                          reply: KanbanBoardsResult.self, timeout: 30)
+    }
+
+    public func editBoard(_ slug: String, name: String, description: String, icon: String, color: String?) async throws -> KanbanBoardsResult {
+        try await request(type: "kanban.board.edit",
+                          data: KanbanBoardEditData(board: slug, name: name, description: description, icon: icon, color: color ?? ""),
+                          reply: KanbanBoardsResult.self, timeout: 30)
+    }
+
+    /// Put away with its tasks (Hermes keeps it in its archive).
+    public func archiveBoard(_ slug: String) async throws -> KanbanBoardsResult {
+        try await request(type: "kanban.board.archive", data: KanbanBoardEditData(board: slug),
+                          reply: KanbanBoardsResult.self, timeout: 30)
+    }
+
+    /// The board agents add to when nobody says which.
+    public func useBoard(_ slug: String) async throws -> KanbanBoardsResult {
+        try await request(type: "kanban.board.use", data: KanbanBoardEditData(board: slug),
+                          reply: KanbanBoardsResult.self, timeout: 30)
     }
 
     /// To another status (Hermes' rules decide; a refusal says why). `note`: why it's blocked, or what was done.
@@ -1920,8 +2046,9 @@ public final class GatewayClient: ObservableObject {
     }
 
     @discardableResult
-    public func assignTask(_ taskId: String, on board: String?, to assignee: String?) async throws -> KanbanCard {
-        try await kanbanChange("kanban.assign", KanbanAssignData(board: board, task_id: taskId, assignee: assignee))
+    public func assignTask(_ taskId: String, on board: String?, to assignee: String?, stopFirst: Bool = false) async throws -> KanbanCard {
+        try await kanbanChange("kanban.assign", KanbanAssignData(board: board, task_id: taskId, assignee: assignee,
+                                                                stop: stopFirst ? true : nil))
     }
 
     @discardableResult

@@ -1770,15 +1770,38 @@ public struct KanbanCard: Codable, Equatable, Identifiable, Sendable {
     /// Unfinished tasks it waits on.
     public var waits_on: Int
     public var comments: Int
+    public var due_at: Double?
+    /// Blocked: what it needs from a person, in the words of whoever blocked it.
+    public var needs: String?
+    /// needs_input | capability | dependency | transient (why it's blocked), when known.
+    public var block_kind: String?
+    public var attachments: Int?
+    /// Of the tasks it's made of (waits on): how many are done.
+    public var steps: KanbanSteps?
+    /// Its own model, when it doesn't use the agent's.
+    public var model: String?
+    /// Searching: the words around what matched, when it isn't in the title.
+    public var match: String?
     // Opened only:
     public var body: String?
     public var result: String?
     public var failures: Int?
     public var last_error: String?
+    public var provider: String?
+    public var effort: String?
+    public var skills: [String]?
+    public var goal: Bool?
+    public var max_minutes: Int?
+    public var created_by: String?
 
     public init(id: String, title: String, status: String, assignee: String? = nil, priority: Int = 0,
                 created_at: Double? = nil, started_at: Double? = nil, completed_at: Double? = nil,
-                running_since: Double? = nil, summary: String? = nil, waits_on: Int = 0, comments: Int = 0) {
+                running_since: Double? = nil, summary: String? = nil, waits_on: Int = 0, comments: Int = 0,
+                due_at: Double? = nil, needs: String? = nil, attachments: Int? = nil, steps: KanbanSteps? = nil) {
+        self.due_at = due_at
+        self.needs = needs
+        self.attachments = attachments
+        self.steps = steps
         self.id = id
         self.title = title
         self.status = status
@@ -1794,11 +1817,20 @@ public struct KanbanCard: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+public struct KanbanSteps: Codable, Equatable, Sendable {
+    public let done: Int
+    public let total: Int
+}
+
 public struct KanbanBoardInfo: Codable, Equatable, Identifiable, Sendable {
     public let slug: String
     public let name: String
     public let icon: String?
     public let current: Bool
+    public var color: String?
+    public var description: String?
+    /// Tasks not finished yet.
+    public var open: Int?
     public var id: String { slug }
 }
 
@@ -1813,7 +1845,69 @@ public struct KanbanBoardResult: Codable, Equatable, Sendable {
     public let columns: [KanbanColumn]
     /// Where a task may be moved from each status (Hermes' rules).
     public let moves: [String: [String]]
+    /// Every task by status (`tasks` holds only the newest finished ones). nil: an older plugin.
+    public var counts: [String: Int]?
     public var tasks: [KanbanCard]
+}
+
+public struct KanbanSearchResult: Codable, Equatable, Sendable {
+    public let board: String
+    public let tasks: [KanbanCard]
+    public let more: Bool
+}
+
+/// A file on a task, kept by Hermes with it.
+public struct KanbanFile: Codable, Equatable, Identifiable, Sendable {
+    public let id: Int
+    public let name: String
+    public let size: Int
+    public let mime: String
+    public let by: String?
+    public let created_at: Double?
+}
+
+/// Hermes' own diagnosis of a task in trouble.
+public struct KanbanWarning: Codable, Equatable, Sendable {
+    public let title: String
+    public let detail: String?
+    /// warning | error | critical
+    public let severity: String
+}
+
+public struct KanbanLogResult: Codable, Equatable, Sendable {
+    public let text: String
+    public let truncated: Bool
+}
+
+public struct KanbanModelProvider: Codable, Equatable, Identifiable, Sendable {
+    public let slug: String
+    public let name: String
+    public let models: [String]
+    public var id: String { slug }
+}
+
+/// What Hermes' helper did (or guessed) for a task.
+public struct KanbanAssistResult: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let reason: String?
+    public let made: Int?
+    public let tokens: Int?
+    public let size: String?
+    public let why: String?
+}
+
+public struct KanbanBulkResult: Codable, Equatable, Sendable {
+    public struct One: Codable, Equatable, Sendable {
+        public let task_id: String
+        public let ok: Bool
+        public let reason: String?
+    }
+    public let results: [One]
+}
+
+public struct KanbanBoardsResult: Codable, Equatable, Sendable {
+    public let board: String
+    public let boards: [KanbanBoardInfo]
 }
 
 public struct KanbanComment: Codable, Equatable, Identifiable, Sendable {
@@ -1855,6 +1949,9 @@ public struct KanbanTaskResult: Codable, Equatable, Sendable {
     public let parents: [KanbanLinked]
     public let children: [KanbanLinked]
     public let events: [KanbanEvent]
+    public var attachments: [KanbanFile]?
+    public var warnings: [KanbanWarning]?
+    public var has_log: Bool?
 }
 
 public struct KanbanChangeResult: Codable, Equatable, Sendable {
@@ -1872,17 +1969,106 @@ struct KanbanTaskRequest: Codable { let board: String?; let task_id: String }
 struct KanbanCreateData: Codable {
     let board: String?; let title: String; let body: String?; let assignee: String?
     let priority: Int; let parents: [String]; let triage: Bool
+    var due_at: Double?; var model: String?; var provider: String?; var effort: String?
+    var goal: Bool?; var max_minutes: Int?; var skills: [String]?
 }
-struct KanbanEditData: Codable { let board: String?; let task_id: String; let title: String; let body: String; let priority: Int }
+
+/// What to change about a task: only what's set is sent; `.some(nil)` clears it.
+public struct KanbanEdit: Equatable {
+    public var title: String?
+    public var body: String?
+    public var priority: Int?
+    public var due: Double??
+    public var model: String??
+    public var provider: String?
+    public var effort: String??
+
+    public init(title: String? = nil, body: String? = nil, priority: Int? = nil, due: Double?? = nil,
+                model: String?? = nil, provider: String? = nil, effort: String?? = nil) {
+        self.title = title
+        self.body = body
+        self.priority = priority
+        self.due = due
+        self.model = model
+        self.provider = provider
+        self.effort = effort
+    }
+}
+
+/// Sent only, never read back (the envelope wants both).
+protocol KanbanSendOnly: Codable {}
+extension KanbanSendOnly {
+    init(from decoder: Decoder) throws {
+        throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Only sent"))
+    }
+}
+
+struct KanbanEditData: KanbanSendOnly {
+    let board: String?; let task_id: String; let edit: KanbanEdit
+    enum CodingKeys: String, CodingKey { case board, task_id, title, body, priority, due_at, model, provider, effort }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(board, forKey: .board)
+        try c.encode(task_id, forKey: .task_id)
+        try c.encodeIfPresent(edit.title, forKey: .title)
+        try c.encodeIfPresent(edit.body, forKey: .body)
+        try c.encodeIfPresent(edit.priority, forKey: .priority)
+        if let due = edit.due { try c.encode(due, forKey: .due_at) }
+        if let model = edit.model {
+            try c.encode(model, forKey: .model)
+            try c.encodeIfPresent(edit.provider, forKey: .provider)
+        }
+        if let effort = edit.effort { try c.encode(effort, forKey: .effort) }
+    }
+}
+
+struct KanbanSearchData: KanbanSendOnly {
+    let board: String?; let query: String; let status: String?; let assignee: String??; let offset: Int; let limit: Int
+    enum CodingKeys: String, CodingKey { case board, query, status, assignee, offset, limit }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(board, forKey: .board)
+        try c.encode(query, forKey: .query)
+        try c.encodeIfPresent(status, forKey: .status)
+        if let assignee { try c.encode(assignee, forKey: .assignee) }  // null: nobody's
+        try c.encode(offset, forKey: .offset)
+        try c.encode(limit, forKey: .limit)
+    }
+}
+struct KanbanAnswerData: Codable { let board: String?; let task_id: String; let text: String }
+struct KanbanAttachData: Codable { let board: String?; let task_id: String; let file_id: String }
+struct KanbanFileData: Codable { let board: String?; let task_id: String; let attachment_id: Int; var offset: Int? }
+struct KanbanFilePiece: Codable { let data: String; let size: Int; let done: Bool }
+struct KanbanAssistData: Codable { let board: String?; let task_id: String; let action: String }
+struct KanbanModelsResult: Codable { let providers: [KanbanModelProvider] }
+struct KanbanDeleted: Codable { let task_id: String }
+struct KanbanBulkFields: KanbanSendOnly {
+    var status: String?; var priority: Int?; var assignee: String??; var stop: Bool?
+    enum CodingKeys: String, CodingKey { case status, priority, assignee, stop }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(status, forKey: .status)
+        try c.encodeIfPresent(priority, forKey: .priority)
+        if let assignee { try c.encode(assignee, forKey: .assignee) }
+        try c.encodeIfPresent(stop, forKey: .stop)
+    }
+}
+struct KanbanBulkData: KanbanSendOnly { let board: String?; let task_ids: [String]; let change: String; let fields: KanbanBulkFields }
+struct KanbanBoardEditData: Codable {
+    var board: String?; var name: String?; var description: String?; var icon: String?; var color: String?
+}
 struct KanbanMoveData: Codable { let board: String?; let task_id: String; let status: String; let note: String? }
 struct KanbanAssignData: Codable {
     let board: String?; let task_id: String; let assignee: String?
+    /// Running now: stop it first.
+    var stop: Bool?
     // `assignee: null` means nobody: sent even when empty.
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encodeIfPresent(board, forKey: .board)
         try c.encode(task_id, forKey: .task_id)
         try c.encode(assignee, forKey: .assignee)
+        try c.encodeIfPresent(stop, forKey: .stop)
     }
 }
 struct KanbanCommentData: Codable { let board: String?; let task_id: String; let body: String }
