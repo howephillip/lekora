@@ -66,6 +66,156 @@ final class ScheduleTests: XCTestCase {
         XCTAssertEqual(ScheduleWords.upcoming(first, now: first.addingTimeInterval(600)), "due now", "never “Next 10 minutes ago”")
     }
 
+    // MARK: - The list by what matters
+
+    /// Thursday, Dec 24, 2026, 10:00 UTC.
+    private var thursday: Date { utc.date(from: DateComponents(year: 2026, month: 12, day: 24, hour: 10))! }
+
+    private func job(_ id: String, _ fields: [String: Any] = [:], agent: String = "carl") throws -> ScheduleJob {
+        var json: [String: Any] = ["id": id, "profile_id": agent, "name": id, "prompt": "Do it",
+                                   "schedule": ["kind": "cron", "display": "0 9 * * *", "expr": "0 9 * * *"],
+                                   "state": "scheduled", "enabled": true, "deliver": "lekora:carl",
+                                   "repeat": ["times": NSNull(), "completed": 0], "skills": [String](), "script": false]
+        json.merge(fields) { $1 }
+        return try JSONDecoder().decode(ScheduleJob.self, from: JSONSerialization.data(withJSONObject: json))
+    }
+
+    func testTheListIsByWhatMatters() throws {
+        let jobs = [
+            try job("later", ["next_run_at": "2027-01-05T09:00:00Z"]),
+            try job("tomorrow", ["next_run_at": "2026-12-25T09:00:00Z", "last_status": "ok"]),
+            try job("evening", ["next_run_at": "2026-12-24T18:00:00Z"]),
+            try job("due", ["next_run_at": "2026-12-23T23:59:00Z"]),
+            try job("saturday", ["next_run_at": "2026-12-26T09:00:00Z"]),
+            try job("no time"),
+            try job("failed", ["last_status": "error", "last_error": "No key", "next_run_at": "2026-12-25T09:00:00Z", "last_run_at": "2026-12-24T09:00:00Z"]),
+            try job("undelivered", ["last_status": "ok", "last_error": "Telegram said no", "last_run_at": "2026-12-23T09:00:00Z"]),
+            try job("paused", ["state": "paused", "enabled": false, "last_status": "error"]),
+            try job("done", ["state": "completed", "enabled": false, "last_status": "ok"]),
+            try job("failed once", ["state": "completed", "enabled": false, "last_status": "error"]),
+        ]
+        let s = ScheduleList.sections(jobs, now: thursday, calendar: utc, locale: en)
+        XCTAssertEqual(s.needsLook.map(\.id), ["failed", "undelivered", "failed once"], "newest trouble first")
+        XCTAssertEqual(s.comingUp.map(\.title), ["Today", "Tomorrow", "Saturday", "Tue, Jan 5", ScheduleList.unplanned])
+        XCTAssertEqual(s.comingUp.first?.jobs.map(\.id), ["due", "evening"], "one that's due is today's, soonest first")
+        XCTAssertEqual(s.comingUpCount, 6)
+        XCTAssertEqual(s.paused.map(\.id), ["paused"], "paused on purpose isn't trouble")
+        XCTAssertEqual(s.finished.map(\.id), ["done"], "Hermes switches a finished job off: that isn't paused")
+        XCTAssertTrue(ScheduleList.sections([], now: thursday).isEmpty)
+    }
+
+    func testTheSameJobOnTwoAgentsIsTwoJobs() throws {
+        XCTAssertNotEqual(try job("a", agent: "carl").key, try job("a", agent: "default").key)
+    }
+
+    func testOnlyAWorkingJobRunsNow() throws {
+        XCTAssertTrue(try job("a").canRun)
+        XCTAssertFalse(try job("a", ["state": "paused"]).canRun)
+        XCTAssertFalse(try job("a", ["state": "completed"]).canRun)
+        XCTAssertNil(try job("a", ["state": "paused", "next_run_at": "2026-12-25T09:00:00Z"]).nextRun, "a paused job has no next run")
+        XCTAssertFalse(try job("a", ["script": true, "prompt": ""]).canEdit)
+        XCTAssertTrue(try job("a", ["script": true]).canEdit)
+    }
+
+    func testSearchLooksEverywhere() throws {
+        let one = try job("Morning inbox", ["prompt": "Summarise my email", "deliver": "telegram:1"])
+        for words in ["inbox", "EMAIL summ", "every day", "carl", "telegram", ""] {
+            XCTAssertTrue(ScheduleList.matches(one, words, agent: "Carl"), words)
+        }
+        XCTAssertFalse(ScheduleList.matches(one, "golf", agent: "Carl"))
+    }
+
+    func testDaysAndDistancesInPlainWords() throws {
+        func day(_ d: Int, _ month: Int = 12) -> String {
+            ScheduleWords.day(utc.date(from: DateComponents(year: 2026, month: month, day: d, hour: 1))!, now: thursday, calendar: utc, locale: en)
+        }
+        XCTAssertEqual([day(23), day(24), day(25), day(30), day(31)], ["Yesterday", "Today", "Tomorrow", "Wednesday", "Thu, Dec 31"])
+        XCTAssertEqual(day(21), "Mon, Dec 21", "a past weekday isn't mistaken for the coming one")
+        XCTAssertEqual(ScheduleWords.dayAndTime(thursday, now: thursday, calendar: utc, locale: en), "Today at 10:00\u{202F}AM")
+        XCTAssertEqual(ScheduleWords.distance(thursday.addingTimeInterval(7200), now: thursday, locale: en), "in 2 hours")
+        XCTAssertEqual(ScheduleWords.distance(thursday.addingTimeInterval(7140), now: thursday, locale: en), "in 2 hours", "1 h 59 min")
+        XCTAssertEqual(ScheduleWords.distance(thursday.addingTimeInterval(1500), now: thursday, locale: en), "in 25 minutes")
+        XCTAssertEqual(ScheduleWords.distance(thursday.addingTimeInterval(46 * 3600), now: thursday, calendar: utc, locale: en), "in 2 days",
+                       "Saturday morning, seen on Thursday")
+        XCTAssertEqual(ScheduleWords.distance(thursday.addingTimeInterval(-25 * 3600), now: thursday, calendar: utc, locale: en), "1 day ago")
+        XCTAssertEqual(ScheduleWords.day(thursday.addingTimeInterval(400 * 86_400), now: thursday, calendar: utc, locale: en), "Fri, Jan 28, 2028")
+        XCTAssertEqual(ScheduleWords.distance(thursday.addingTimeInterval(-20), now: thursday, locale: en), "just now")
+
+        let ran: [String: Any] = ["last_status": "ok", "last_run_at": "2026-12-24T07:00:00Z"]
+        XCTAssertEqual(ScheduleWords.lastRun(try job("a", ran), now: thursday, locale: en), "Worked 3 hours ago")
+        XCTAssertEqual(ScheduleWords.lastRun(try job("a", ran.merging(["last_status": "error"]) { $1 }), now: thursday, locale: en), "Failed 3 hours ago")
+        XCTAssertEqual(ScheduleWords.lastRun(try job("a", ran.merging(["last_error": "no"]) { $1 }), now: thursday, locale: en),
+                       "Ran 3 hours ago, but the result didn't arrive")
+        XCTAssertNil(ScheduleWords.lastRun(try job("a")), "before the first run")
+        XCTAssertTrue(ScheduleWords.runNowWords("lekora:carl").contains("Lekora chat"))
+        XCTAssertTrue(ScheduleWords.runNowWords("telegram:1").contains("goes to Telegram"))
+
+        let start = thursday.timeIntervalSince1970
+        let run = ScheduleRun(id: "r", started_at: start, ended_at: start + 720, status: "ok", title: nil)
+        XCTAssertEqual(run.moment(now: thursday, calendar: utc, locale: en), "Today at 10:00\u{202F}AM · took 12 min")
+    }
+
+    // MARK: - The editor's form
+
+    func testTheFormMakesWhatHermesGets() throws {
+        var form = ScheduleForm()
+        XCTAssertFalse(form.isComplete, "it needs something to do")
+        form.prompt = " Summarise my inbox "
+        form.show(ScheduleWhen(kind: "cron", display: "x", expr: "0 9 * * 1-5"), text: "0 9 * * 1-5")
+        XCTAssertEqual(form.kind, .weekdays)
+        var made = form.made()
+        XCTAssertEqual(made.prompt, "Summarise my inbox")
+        XCTAssertEqual(made.schedule, "0 9 * * 1-5")
+        XCTAssertEqual(made.deliver, "lekora")
+        XCTAssertNil(made.name)
+        XCTAssertNil(made.repeat)
+        XCTAssertNil(made.skills)
+        XCTAssertNil(form.advancedWords)
+
+        form.kind = .days
+        form.days = []
+        XCTAssertFalse(form.isComplete, "a day must be chosen")
+        form.cron = " */5 9-17 * * 1-5\n"
+        XCTAssertEqual(form.scheduleText, "*/5 9-17 * * 1-5", "a cron expression goes before the choice")
+        form.cron = ""
+        form.kind = .words
+        form.words = "every monday 8am"
+        form.limited = true
+        form.times = 3
+        form.skills = ["golf"]
+        form.deliver = "local"
+        made = form.made()
+        XCTAssertEqual(made.schedule, "every monday 8am")
+        XCTAssertEqual(made.repeat, 3)
+        XCTAssertEqual(form.advancedWords, "Runs 3 times · Kept on the instance · 1 skill", "said while Advanced is folded")
+        form.kind = .once
+        XCTAssertNil(form.made().repeat, "once is once")
+    }
+
+    func testOpeningAndSavingChangesNothing() throws {
+        let shapes: [[String: Any]] = [
+            ["kind": "cron", "display": "x", "expr": "0 9 * * *"], ["kind": "cron", "display": "x", "expr": "0 9 * * 1,4"],
+            ["kind": "cron", "display": "x", "expr": "0 9 31 * *"], ["kind": "cron", "display": "x", "expr": "*/5 9-17 * * *"],
+            ["kind": "interval", "display": "every 90m", "minutes": 90], ["kind": "interval", "display": "every 2h", "minutes": 120],
+            ["kind": "once", "display": "once", "run_at": "2026-12-25T09:00:00Z"]]
+        for shape in shapes {
+            let one = try job("a", ["schedule": shape, "deliver": "telegram:1", "model": "x/y", "skills": ["golf"], "repeat": ["times": 5, "completed": 1]])
+            XCTAssertTrue(ScheduleForm(one).changes(from: one).isEmpty, "\(shape)")
+        }
+        let last = try job("a", ["schedule": ["kind": "cron", "display": "x", "expr": "0 9 31 * *"]])
+        XCTAssertEqual(ScheduleForm(last).kind, .words, "the 31st isn't in the picker: it isn't turned into the 28th")
+    }
+
+    func testAOneOffMadeRepeatingGoesOn() throws {
+        let once = try job("a", ["schedule": ["kind": "once", "display": "once", "run_at": "2026-12-25T09:00:00Z"], "repeat": ["times": 1, "completed": 0]])
+        var form = ScheduleForm(once)
+        XCTAssertFalse(form.limited)
+        form.kind = .daily
+        let changes = form.changes(from: once)
+        XCTAssertNotNil(changes.schedule)
+        XCTAssertEqual(changes.repeatTimes, .some(nil), "not only one run any more")
+    }
+
     func testChangesSayOnlyWhatChanged() throws {
         var changes = ScheduleChanges(name: "Morning")
         changes.repeatTimes = .some(nil)

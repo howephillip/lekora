@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Schedules (docs/scheduler.md): what agents do on their own, as Hermes' cron jobs. Every agent's,
-/// grouped by agent, or one agent's (from its Chat Settings).
+/// Cron Jobs (docs/scheduler.md): what agents do on their own, as Hermes' cron jobs, by what matters now:
+/// what needs a look, what's coming up, what's paused, what's finished. Every agent's, or one agent's (from
+/// its Chat Settings).
 struct SchedulesView: View {
     @ObservedObject var gateway: GatewayClient
     /// nil: every agent's.
@@ -9,44 +10,58 @@ struct SchedulesView: View {
 
     @State private var jobs: [ScheduleJob]?
     @State private var failure: String?
+    @State private var query = ""
+    /// Only this agent's (the circles at the top).
+    @State private var picked: String?
+    @State private var opened: ScheduleJob?
+    @State private var editing: ScheduleJob?
     @State private var creating = false
+    /// The job being asked about (its `key`).
+    @State private var deleting: String?
     @State private var problem: String?
-    @State private var notice: String?
-    @State private var deleting: ScheduleJob?
+    @State private var toast: LKToast?
+    @State private var changes = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var connected: Bool {
         if case .connected = gateway.state { return true }
         return false
     }
-
-    /// The agents shown: this one, or every agent with schedules (in the instance's order).
-    private var groups: [(profile: ProfileData, jobs: [ScheduleJob])] {
-        let all = jobs ?? []
-        return gateway.profiles.compactMap { profile in
-            let mine = all.filter { $0.profile_id == profile.profile_id }
-                .sorted { ($0.isPaused ? 1 : 0, $0.title.lowercased()) < ($1.isPaused ? 1 : 0, $1.title.lowercased()) }
-            return mine.isEmpty ? nil : (profile, mine)
+    private var words: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var shown: [ScheduleJob] {
+        (jobs ?? []).filter { job in
+            (picked == nil || job.profile_id == picked) && ScheduleList.matches(job, words, agent: gateway.agentName(job.profile_id))
         }
     }
 
     var body: some View {
         content
+            .background(LK.Canvas.page.ignoresSafeArea())
             .navigationTitle("Cron Jobs")
-            .navigationSubtitle(profileId.flatMap { id in gateway.profiles.first { $0.profile_id == id }?.name }
-                                ?? gateway.savedHost?.instanceName ?? "")
+            .navigationSubtitle(profileId.map { gateway.agentName($0) } ?? gateway.savedHost?.instanceName ?? "")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Button { creating = true } label: { Label("New Cron Job", systemImage: "plus") }
-                        .disabled(!connected || gateway.profiles.isEmpty || jobs == nil)
-                }
+            .navigationDestination(isPresented: Binding(get: { opened != nil }, set: { if !$0 { opened = nil } })) {
+                if let opened { ScheduleDetailView(gateway: gateway, job: opened) }
             }
             .sheet(isPresented: $creating) {
-                ScheduleEditorView(gateway: gateway, job: nil, profileId: profileId) { _ in Task { await load() } }
+                ScheduleEditorView(gateway: gateway, job: nil, profileId: profileId, startsFor: picked) { job in
+                    changes += 1
+                    say(job.nextRun.map { "Added. First run: \(ScheduleWords.dayAndTime($0))" } ?? "Added")
+                    Task { await load() }
+                }
+            }
+            .sheet(item: $editing) { job in
+                ScheduleEditorView(gateway: gateway, job: job, profileId: job.profile_id) { saved in
+                    changes += 1
+                    put(saved)
+                    say("Saved")
+                }
             }
             .task(id: connected) { await load() }
+            // Changed elsewhere (a run finishing, an agent, another phone): a moment later, load again.
             .task(id: gateway.schedulesChanges) {
                 guard jobs != nil else { return }
                 if let profileId, let changed = gateway.lastSchedulesChange, changed != profileId { return }
@@ -54,121 +69,211 @@ struct SchedulesView: View {
                 guard !Task.isCancelled else { return }
                 await load()
             }
-            .refreshable { await load() }
             .alert("Couldn't Do That", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: {
                 Text(problem ?? "")
             }
-            .confirmationDialog("Delete this cron job?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-                                titleVisibility: .visible, presenting: deleting) { job in
-                Button("Delete", role: .destructive) { delete(job) }
-            } message: { job in
-                Text("Hermes stops running “\(job.title)”. Results it already sent stay where they are.")
-            }
-            .overlay(alignment: .bottom) {
-                if let notice {
-                    Text(notice)
-                        .font(LK.Typography.callout)
-                        .padding(.horizontal, LK.Spacing.lg)
-                        .padding(.vertical, LK.Spacing.sm)
-                        .foregroundStyle(LK.Palette.onAccent)
-                        .background(LK.Palette.accent, in: Capsule())
-                        .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
-                        .padding(.bottom, LK.Spacing.lg)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-            }
-            .animation(.snappy, value: notice)
+            .sensoryFeedback(.success, trigger: changes)
+            .lkToast($toast, above: 100)
     }
 
-    private func delete(_ job: ScheduleJob) {
-        jobs?.removeAll { $0.id == job.id }
-        Task {
-            do {
-                try await gateway.deleteSchedule(job.id, for: job.profile_id)
-            } catch {
-                problem = error.localizedDescription
-                await load()  // it's still there: show it again
+    // MARK: - The page
+
+    @ViewBuilder
+    private var content: some View {
+        if let jobs {
+            ZStack(alignment: .bottomTrailing) {
+                if jobs.isEmpty {
+                    LKPage(bottom: 96) {
+                        LKEmpty("No Cron Jobs Yet",
+                                "Ask an agent to do something on a schedule, like a morning summary or a weekly check-in. The result comes to its chat.",
+                                symbol: "calendar.badge.clock", button: connected ? "New Cron Job" : nil) { creating = true }
+                    }
+                    .refreshable { await load() }
+                } else {
+                    VStack(spacing: 0) {
+                        LKSearchField("Search cron jobs", text: $query)
+                            .padding(.horizontal, LK.Spacing.lg)
+                            .padding(.bottom, LK.Spacing.sm)
+                        // "In 11 hours", "Today" and "Due now" stay right while the page is open.
+                        TimelineView(.everyMinute) { context in list(jobs, now: context.date) }
+                    }
+                }
+                LKComposeButton("New Cron Job", symbol: "plus") { creating = true }
+                    .disabled(!connected || gateway.profiles.isEmpty)
+                    .opacity(connected ? 1 : 0.5)
+                    .padding(LK.Spacing.xl)
+            }
+        } else {
+            LKPage {
+                if !connected {
+                    LKEmpty.notConnected("Your list of cron jobs is", gateway.savedHost?.instanceName)
+                } else if let failure {
+                    LKEmpty.failed("Couldn't Load Cron Jobs", failure) { Task { self.failure = nil; await load() } }
+                } else {
+                    LKLoading()
+                }
             }
         }
     }
 
-    private func run(_ job: ScheduleJob) {
-        Task {
-            do {
-                let due = try await gateway.scheduleAction("run", job.id, for: job.profile_id)
-                if let index = jobs?.firstIndex(where: { $0.id == due.id }) { jobs?[index] = due }
-                notice = "“\(job.title)” runs within a minute"
-                try? await Task.sleep(nanoseconds: 2_500_000_000)
-                notice = nil
-            } catch {
-                problem = error.localizedDescription
+    // A `List` for its swipe actions (owner, 2026-11-17), dressed as the other pages' cards.
+    private func list(_ jobs: [ScheduleJob], now: Date) -> some View {
+        let sections = ScheduleList.sections(shown, now: now)
+        return List {
+            if profileId == nil && gateway.profiles.count > 1 {
+                LKAgentFilter(gateway: gateway, counts: Dictionary(grouping: jobs, by: \.profile_id).mapValues(\.count),
+                              unit: "cron jobs", picked: $picked)
+                    .scheduleRow()
+            }
+            if sections.isEmpty {
+                LKEmpty(words.isEmpty ? "Nothing Here" : "No cron jobs with “\(words)”",
+                        words.isEmpty ? "\(picked.map { gateway.agentName($0) } ?? "This agent") has no cron jobs."
+                            : "Lekora looks in names, what the agent is asked, when it runs and whose it is.",
+                        symbol: words.isEmpty ? "calendar.badge.clock" : "magnifyingglass")
+                    .scheduleRow()
+            }
+            part("Needs a Look", sections.needsLook, now: now)
+            if !sections.comingUp.isEmpty {
+                LKSectionTitle("Coming Up", count: sections.comingUpCount).scheduleRow()
+                ForEach(sections.comingUp) { day in
+                    LKDayHeader(day.title).scheduleRow()
+                    ForEach(day.jobs, id: \.key) { card($0, now: now, underItsDay: true) }
+                }
+            }
+            part("Paused", sections.paused, now: now)
+            part("Finished", sections.finished, now: now)
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .environment(\.defaultMinListRowHeight, 1)
+        .contentMargins(.bottom, 96, for: .scrollContent)  // room for the New Cron Job button
+        .scrollDismissesKeyboard(.immediately)
+        .animation(LK.Motion.respecting(reduceMotion, LK.Motion.appear), value: sections)
+        .refreshable { await load() }
+    }
+
+    @ViewBuilder
+    private func part(_ title: String, _ jobs: [ScheduleJob], now: Date) -> some View {
+        if !jobs.isEmpty {
+            LKSectionTitle(title, count: jobs.count).scheduleRow()
+            ForEach(jobs, id: \.key) { card($0, now: now) }
+        }
+    }
+
+    private func card(_ job: ScheduleJob, now: Date, underItsDay: Bool = false) -> some View {
+        let place = ScheduleList.place(job)
+        return VStack(alignment: .leading, spacing: 6) {
+            Button {
+                LKKeyboard.dismiss()
+                opened = job
+            } label: {
+                ScheduleCard(job: job, agentName: profileId == nil && gateway.profiles.count > 1 ? gateway.agentName(job.profile_id) : nil,
+                             palette: gateway.avatarPalettes[job.profile_id], query: words, now: now, underItsDay: underItsDay)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.lkPressable)
+            .accessibilityHint("Opens it")
+            Group {
+                if place == .needsLook {
+                    LKFlow(spacing: 8, lineSpacing: 2) {
+                        if job.canRun { LKPillButton("Run Now", systemImage: "play.fill", filled: true) { run(job) } }
+                        if job.canEdit { LKPillButton("Edit") { editing = job } }
+                        if job.canRun { LKPillButton("Pause", systemImage: "pause.fill") { pause(job) } }
+                    }
+                } else if place == .paused {
+                    LKPillButton("Resume", systemImage: "play.fill") { resume(job) }
+                }
+            }
+            .padding(.leading, typeSize.isAccessibilitySize ? 0 : 52)  // under the words
+        }
+        .lkSoftCard(tint: place == .needsLook ? LK.Palette.danger : nil)
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: LK.Radius.card, style: .continuous))
+        .contextMenu { quickActions(job) }
+        // On the card itself, so the question points at the job it's about.
+        .confirmationDialog("Delete this cron job?", isPresented: Binding(get: { deleting == job.key }, set: { if !$0 { deleting = nil } }),
+                            titleVisibility: .visible) {
+            Button("Delete", role: .destructive) { delete(job) }
+        } message: {
+            Text("Hermes stops running “\(job.title)”. Results it already sent stay where they are.")
+        }
+        .scheduleRow()
+        // Like Messages (owner, 2026-11-17): swipe left for Delete (asked first) and Run Now.
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            // Not `.destructive`: that takes the row away before the question is answered.
+            Button { deleting = job.key } label: { Label("Delete", systemImage: "trash") }
+                .tint(LK.Palette.danger)
+            if job.canRun {
+                Button { run(job) } label: { Label("Run Now", systemImage: "play.fill") }
+                    .tint(LK.Palette.accent)
             }
         }
     }
 
     @ViewBuilder
-    private var content: some View {
-        if let jobs {
-            if jobs.isEmpty {
-                ContentUnavailableView {
-                    Label("No Cron Jobs Yet", systemImage: "calendar.badge.clock")
-                } description: {
-                    Text("Ask an agent to do something on a schedule, like a morning summary or a weekly check-in. The result comes to its chat.")
-                } actions: {
-                    Button("New Cron Job") { creating = true }.disabled(!connected)
-                }
-            } else {
-                List {
-                    ForEach(groups, id: \.profile.profile_id) { group in
-                        Section {
-                            ForEach(group.jobs) { job in
-                                NavigationLink {
-                                    ScheduleDetailView(gateway: gateway, job: job)
-                                } label: {
-                                    ScheduleRow(job: job)
-                                }
-                                // Like Messages: swipe left for Delete (asked first) and Run Now.
-                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                    // Not `.destructive`: that takes the row away before the question is answered.
-                                    Button { deleting = job } label: {
-                                        Label("Delete", systemImage: "trash")
-                                    }
-                                    .tint(LK.Palette.danger)
-                                    if !job.isPaused && job.state != "completed" {
-                                        Button { run(job) } label: {
-                                            Label("Run Now", systemImage: "play.fill")
-                                        }
-                                        .tint(LK.Palette.accent)
-                                    }
-                                }
-                            }
-                        } header: {
-                            if profileId == nil {
-                                Text(group.profile.name)
-                                    .font(LK.Typography.subheadline.weight(.semibold))
-                                    .textCase(nil)
-                            }
-                        }
-                    }
-                }
-                .listStyle(.insetGrouped)
-            }
-        } else if !connected {
-            ContentUnavailableView("Not Connected", systemImage: "wifi.slash",
-                                   description: Text("Cron jobs are on \(gateway.savedHost?.instanceName ?? "your Hermes instance"). They show when Lekora can reach it."))
-        } else if let failure {
-            ContentUnavailableView {
-                Label("Couldn't Load Cron Jobs", systemImage: "exclamationmark.triangle")
-            } description: {
-                Text(failure)
-            } actions: {
-                Button("Try Again") { Task { await load() } }
-            }
-        } else {
-            ProgressView()
+    private func quickActions(_ job: ScheduleJob) -> some View {
+        if job.canRun {
+            Button("Run Now", systemImage: "play") { run(job) }
+            Button("Pause", systemImage: "pause") { pause(job) }
+        } else if !job.isFinished {
+            Button("Resume", systemImage: "play") { resume(job) }
         }
+        if job.canEdit { Button("Edit", systemImage: "pencil") { editing = job } }
+        Section { Button("Delete…", systemImage: "trash", role: .destructive) { deleting = job.key } }
+    }
+
+    // MARK: - Changes
+
+    private func act(_ action: String, _ job: ScheduleJob, then: @escaping (ScheduleJob) -> Void) {
+        Task {
+            do {
+                let now = try await gateway.scheduleAction(action, job.id, for: job.profile_id)
+                changes += 1
+                put(now)
+                then(now)
+            } catch {
+                problem = error.localizedDescription
+            }
+        }
+    }
+
+    private func run(_ job: ScheduleJob) {
+        act("run", job) { _ in say(ScheduleWords.runNowWords(job.deliver)) }
+    }
+
+    private func pause(_ job: ScheduleJob) {
+        act("pause", job) { now in say("Paused “\(job.title)”") { resume(now) } }
+    }
+
+    private func resume(_ job: ScheduleJob) {
+        act("resume", job) { now in
+            say(now.nextRun.map { "Resumed. Next run: \(ScheduleWords.dayAndTime($0))" } ?? "Resumed") { pause(now) }
+        }
+    }
+
+    private func delete(_ job: ScheduleJob) {
+        deleting = nil
+        Task {
+            do {
+                try await gateway.deleteSchedule(job.id, for: job.profile_id)
+                // Only once it's really gone: until then the card stays, also under the closing question.
+                jobs?.removeAll { $0.key == job.key }
+                changes += 1
+                say("Deleted")
+            } catch {
+                problem = error.localizedDescription
+            }
+        }
+    }
+
+    /// Shows a change straight away, before the list loads again.
+    private func put(_ job: ScheduleJob) {
+        if let index = jobs?.firstIndex(where: { $0.key == job.key }) { jobs?[index] = job }
+    }
+
+    private func say(_ text: String, undo: (() -> Void)? = nil) {
+        toast = LKToast(text: text, undo: undo.map { action in { toast = nil; action() } })
     }
 
     private func load() async {
@@ -177,65 +282,20 @@ struct SchedulesView: View {
             jobs = try await gateway.schedules(for: profileId)
             failure = nil
         } catch {
-            failure = error.localizedDescription
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
+            if jobs == nil { failure = error.localizedDescription } else { say("Couldn't refresh: \(error.localizedDescription)") }
         }
     }
 }
 
-/// A schedule in the list: what, when, and how it's going.
-struct ScheduleRow: View {
-    let job: ScheduleJob
-
-    var body: some View {
-        // Relative times ("Next in 11 hours") stay current while the list is open.
-        TimelineView(.everyMinute) { context in
-            VStack(alignment: .leading, spacing: LK.Spacing.xxs) {
-                HStack(alignment: .firstTextBaseline, spacing: LK.Spacing.xs) {
-                    Text(job.title).font(LK.Typography.body).lineLimit(2)
-                    if job.isPaused {
-                        Text("Paused")
-                            .font(LK.Typography.captionStrong)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, LK.Spacing.xs)
-                            .background(LK.Surface.inset, in: Capsule())
-                    }
-                }
-                Text(ScheduleWords.describe(job.schedule))
-                    .font(LK.Typography.caption)
-                    .foregroundStyle(.secondary)
-                HStack(spacing: LK.Spacing.sm) {
-                    if let status = ScheduleStatus(job, now: context.date) {
-                        Label(status.text, systemImage: status.symbol)
-                            .labelStyle(.titleAndIcon)
-                            .foregroundStyle(status.failed ? LK.Palette.danger : .secondary)
-                    }
-                    if !job.isPaused, job.state != "completed", let next = job.next_run_at.flatMap(ScheduleWords.date(from:)) {
-                        Text("Next \(ScheduleWords.upcoming(next, now: context.date))")
-                    }
-                }
-                .font(LK.Typography.caption)
-                .foregroundStyle(.secondary)
-            }
-            .padding(.vertical, LK.Spacing.xxs)
-        }
-        .accessibilityElement(children: .combine)
-    }
-}
-
-/// How the last run went.
-struct ScheduleStatus {
-    let text: String
-    let symbol: String
-    let failed: Bool
-
-    init?(_ job: ScheduleJob, now: Date = .now) {
-        if job.state == "completed" {
-            (text, symbol, failed) = ("Finished", "checkmark.circle", false)
-            return
-        }
-        guard let status = job.last_status else { return nil }
-        let ok = status == "ok" || status == "success" || status == "completed"
-        let when = job.last_run_at.flatMap(ScheduleWords.date(from:)).map { " " + $0.formatted(.relative(presentation: .named, unitsStyle: .wide)) } ?? ""
-        (text, symbol, failed) = ok ? ("Ran\(when)", "checkmark.circle", false) : ("Failed\(when)", "exclamationmark.triangle", true)
+private extension View {
+    /// A row of the `List` that looks like the other pages: the card alone on the canvas.
+    func scheduleRow() -> some View {
+        frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, LK.Spacing.lg)
+            .padding(.vertical, LK.Spacing.md / 2)
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
     }
 }

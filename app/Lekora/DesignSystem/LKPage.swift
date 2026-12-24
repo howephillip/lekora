@@ -277,6 +277,8 @@ struct LKChip: View {
     var tint: Color = LK.Palette.accent
     let title: String
     var count: Int?
+    /// Behind it while it isn't chosen (`LK.Canvas.page` for chips inside a card, where the card's own colour wouldn't show).
+    var fill: Color = LK.Canvas.card
     let selected: Bool
     let action: () -> Void
 
@@ -297,7 +299,7 @@ struct LKChip: View {
             .foregroundStyle(.primary)
             .padding(.horizontal, 14)
             .frame(minHeight: 38)
-            .background { Capsule().fill(selected ? AnyShapeStyle(tint.opacity(0.2)) : AnyShapeStyle(LK.Canvas.card)) }
+            .background { Capsule().fill(selected ? AnyShapeStyle(tint.opacity(0.2)) : AnyShapeStyle(fill)) }
             .overlay { Capsule().strokeBorder(tint, lineWidth: selected ? 1.5 : 0) }
             .frame(minHeight: 44)
             .contentShape(Rectangle())
