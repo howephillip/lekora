@@ -79,6 +79,25 @@ public struct AgentsHomeView: View {
                     chat(for: key)
                 })
         }
+        // On a top-level page (Home, Board, Cron Jobs, Analytics, Skills, MCP), a swipe in from the
+        // left edge opens the menu (owner, 2026-12-23). Inside a chat the same swipe stays Back.
+        .overlay(alignment: .leading) {
+            if path.isEmpty && !menuOpen {
+                Color.clear
+                    .frame(width: 20)
+                    .frame(maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .ignoresSafeArea()
+                    .gesture(DragGesture(minimumDistance: 10)
+                        .onChanged { value in
+                            // Opens as soon as the swipe is clearly rightwards, not on release.
+                            if value.translation.width > 36, abs(value.translation.height) < value.translation.width {
+                                menuOpen = true
+                            }
+                        })
+                    .accessibilityHidden(true)
+            }
+        }
         // The left menu covers the whole screen, bars included.
         .overlay {
             SideMenuView(hosts: hosts, isOpen: $menuOpen,
