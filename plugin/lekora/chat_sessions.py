@@ -6,20 +6,42 @@ message saved from now on carries the Hermes conversation it belongs to (``sessi
 ones are placed by time (the conversation running when they were saved). The phone shows the
 current conversation and folds the rest away; an old one can be read, or continued with Hermes'
 own ``/resume <id>``. Nothing is written to Hermes.
+
+Chats everywhere (docs/continuity.md, protocol §30): with ``records`` (each agent's Hermes session
+records, read-only) the lists, search and reading cover every app's conversations, a conversation
+from another app can be continued with Hermes' ``/resume <id> --all`` once the owner allowed it,
+and turns taken in another app on a Lekora chat's current conversation are added to that chat.
 """
 
 from __future__ import annotations
 
+import asyncio
 import bisect
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Optional
+
+from .continuity import is_automated, one_line, snippet, source_label
 
 log = logging.getLogger(__name__)
 
 LIST_LIMIT = 200
 CACHE_SECONDS = 30
+PAGE_DEFAULT, PAGE_MAX = 50, 200     # chats.list
+SEARCH_DEFAULT = 30                  # chats.search
+OVERVIEW_RECENT = 3                  # chats.overview: the latest, then up to three more
+OVERVIEW_CACHE_SECONDS = 5
+RESUME_WAIT_SECONDS = 10.0
+SYNC_KEY = "continuity.sync"         # per agent: {session, after, owner} (the Lekora chat's sync point)
+OTHER_APP = "Another app"            # Hermes doesn't record which app took a turn in a shared conversation
+
+
+class ChatError(Exception):
+    def __init__(self, code: str, reason: str) -> None:
+        super().__init__(reason)
+        self.code, self.reason = code, reason
 
 
 def _ts(value: Any) -> Optional[float]:
@@ -27,6 +49,11 @@ def _ts(value: Any) -> Optional[float]:
         return float(value) if value is not None else None
     except (TypeError, ValueError):
         return None
+
+
+def _iso(at: Any) -> Optional[str]:
+    t = _ts(at)
+    return datetime.fromtimestamp(t, timezone.utc).isoformat().replace("+00:00", "Z") if t else None
 
 
 def _event_time(created_at: Optional[str]) -> Optional[float]:
@@ -42,8 +69,21 @@ class ChatSessions:
     def __init__(self, store: Any,
                  list_sessions: Callable[[str, int], dict],
                  current_session: Callable[[str], Optional[str]],
-                 send_command: Optional[Callable[[str, str], Awaitable[Any]]] = None) -> None:
+                 send_command: Optional[Callable[[str, str], Awaitable[Any]]] = None,
+                 records: Optional[Any] = None, profiles: Optional[Callable[[], list]] = None,
+                 continuity: Optional[Any] = None,
+                 resume_check: Optional[Callable[[str, str], Awaitable[Optional[str]]]] = None) -> None:
         self.store = store
+        # Chats everywhere (docs/continuity.md): every agent's Hermes records (continuity.Records),
+        # the agents the phone may see, the owner's "continue other apps' chats" setting, and Hermes'
+        # own /resume access check (its refusal words, or None when allowed).
+        self.records = records
+        self._profiles = profiles or (lambda: [])
+        self.continuity = continuity
+        self.resume_check = resume_check
+        self.resume_wait = RESUME_WAIT_SECONDS
+        self._overview_cache: dict[tuple, tuple[float, list]] = {}
+        self._polled: dict[str, float] = {}  # when each agent's Lekora chat was last checked (sync)
         self._list = list_sessions          # (profile, limit) -> {current, sessions: [Hermes rows]} (blocking)
         self._current = current_session    # profile -> the Hermes conversation now (fast, in memory)
         self.send_command = send_command   # (profile, text): a command handed to Hermes like a typed one
@@ -85,8 +125,16 @@ class ChatSessions:
 
     # ---- for the phone -----------------------------------------------------------------
 
-    def list(self, profile_id: str, query: str = "") -> dict:
-        """Every conversation; with ``query``, only those whose title or messages contain it (with a snippet)."""
+    def list(self, profile_id: str, query: str = "", include_automated: bool = False,
+             before: Optional[float] = None, limit: Optional[int] = None) -> dict:
+        """Every conversation, newest first; with ``query``, only those whose title or messages contain
+        it (with ``match``). With Hermes' records: every app's (§30), paged with ``before``/``limit``."""
+        if self.records is None:
+            return {**self._list_lekora(profile_id, query), "more": False}
+        return self._list_everywhere(profile_id, query, include_automated, before, limit)
+
+    def _list_lekora(self, profile_id: str, query: str = "") -> dict:
+        """Past Chats from Lekora's own chat only (docs/chats.md), when Hermes' records can't be read."""
         query = " ".join(str(query or "").split()).lower()[:100]
         got = self._sessions(profile_id, fresh=True)
         current = self.current(profile_id) or got.get("current")
@@ -125,15 +173,335 @@ class ChatSessions:
             })
         return {"current": current, "chats": chats}
 
+    def _saved_snippets(self, profile_id: str, query: str) -> dict:
+        """Lekora-saved messages of this agent's chat that contain ``query``: {session: snippet}."""
+        found: dict[str, str] = {}
+        for event in self.store.events_for_profile(profile_id):
+            if event.event_type != "chat.message" or event.payload.get("role") == "system":
+                continue
+            text = str(event.payload.get("text") or event.payload.get("transcript") or "")
+            if query.lower() not in text.lower():
+                continue
+            session = self.session_of(profile_id, event.payload, event.created_at)
+            if session and session not in found:
+                found[session] = snippet(text, query) or one_line(text, 120)
+        return found
+
+    # ---- chats everywhere (docs/continuity.md) ------------------------------------------
+
+    def _chat(self, profile_id: str, row: dict, current: Optional[str]) -> dict:
+        """A chat summary (§30)."""
+        source = str(row.get("source") or "")
+        return {
+            "instance_id": self.store.instance_id, "profile_id": profile_id,
+            "session_id": row["session_id"],
+            "title": (row.get("title") or "").strip() or None,
+            "preview": one_line(row.get("preview")) or None,
+            "source": source, "source_label": source_label(source), "automated": is_automated(source),
+            "started_at": _ts(row.get("started_at")),
+            "last_at": _ts(row.get("last_at")) or _ts(row.get("started_at")),
+            "messages": int(row.get("messages") or 0),
+            "current": row["session_id"] == current,
+            "active": bool(row.get("active")),
+        }
+
+    def _page(self, profile_id: str, include_automated: bool, before: Optional[float], want: int,
+              current: Optional[str]) -> tuple[list[dict], bool]:
+        """Up to ``want`` conversations older than ``before`` (empty ones left out), and whether there are more."""
+        got: list[dict] = []
+        size = min(PAGE_MAX, max(want * 2, 10))
+        offset = 0
+        while True:
+            rows = self.records.list(profile_id, include_automated=include_automated, limit=size, offset=offset)
+            for row in rows:
+                if row.get("skip"):
+                    continue  # not this agent's (e.g. another agent's Lekora chat in the same records)
+                last = _ts(row.get("last_at")) or _ts(row.get("started_at")) or 0
+                if before is not None and last >= before:
+                    continue
+                if int(row.get("messages") or 0) == 0 and row.get("session_id") != current:
+                    continue  # nothing to look back at (e.g. New Chat pressed twice, a run that never started)
+                got.append(row)
+                if len(got) > want:
+                    return got[:want], True
+            if len(rows) < size or offset > 50_000:
+                return got, False
+            offset += size
+
+    def _matching(self, profile_id: str, query: str, include_automated: bool) -> list[tuple[dict, str]]:
+        """Conversations whose title or words contain ``query``, each with the matching words, newest first."""
+        matches: dict[str, str] = {}
+        rows: dict[str, dict] = {}
+        try:
+            for hit in self.records.search(profile_id, query, include_automated=include_automated, limit=100):
+                matches.setdefault(hit["session_id"], hit.get("match") or "")
+        except Exception:
+            log.warning("Lekora: Hermes' message search failed for %s", profile_id, exc_info=True)
+        for row in self.records.list(profile_id, include_automated=include_automated, limit=100, title_query=query):
+            if row.get("skip"):
+                continue
+            rows[row["session_id"]] = row
+            matches.setdefault(row["session_id"], row.get("title") or "")
+        for sid, text in self._saved_snippets(profile_id, query).items():
+            matches.setdefault(sid, text)
+        found = []
+        for sid, match in matches.items():
+            row = rows.get(sid) or self.records.get(profile_id, sid)
+            if row is None or (not include_automated and is_automated(row.get("source"))):
+                continue
+            found.append((row, match))
+        found.sort(key=lambda pair: _ts(pair[0].get("last_at")) or 0, reverse=True)
+        return found
+
+    def _list_everywhere(self, profile_id: str, query: str, include_automated: bool,
+                         before: Optional[float], limit: Optional[int]) -> dict:
+        try:
+            limit = min(max(int(limit or PAGE_DEFAULT), 1), PAGE_MAX)
+        except (TypeError, ValueError):
+            limit = PAGE_DEFAULT
+        before = _ts(before)
+        query = " ".join(str(query or "").split())[:100]
+        current = self.current(profile_id)
+        if query:
+            found = [(row, match) for row, match in self._matching(profile_id, query, include_automated)
+                     if before is None or (_ts(row.get("last_at")) or 0) < before]
+            chats = [{**self._chat(profile_id, row, current), "match": match} for row, match in found[:limit]]
+            return {"current": current, "chats": chats, "more": len(found) > limit}
+        rows, more = self._page(profile_id, include_automated, before, limit, current)
+        return {"current": current, "chats": [self._chat(profile_id, row, current) for row in rows], "more": more}
+
+    def _agents(self) -> list[str]:
+        try:
+            return [p["profile_id"] if isinstance(p, dict) else str(p) for p in self._profiles()]
+        except Exception:
+            return []
+
+    def _each_agent(self, work: Callable[[str], Any]) -> list[tuple[str, Any]]:
+        """``work`` for every agent at once (each agent has its own Hermes records)."""
+        agents = self._agents()
+        if not agents:
+            return []
+
+        def safe(pid: str) -> Any:
+            try:
+                return work(pid)
+            except Exception:
+                log.warning("Lekora: couldn't read %s's conversations", pid, exc_info=True)
+                return None
+        with ThreadPoolExecutor(max_workers=min(8, len(agents))) as pool:
+            return list(zip(agents, pool.map(safe, agents)))
+
+    def overview(self, include_automated: bool = False) -> dict:
+        """Each agent's latest conversation from any app and up to three more (§30 chats.overview)."""
+        if self.records is None:
+            return {"agents": []}
+
+        def one(pid: str) -> dict:
+            key = (pid, bool(include_automated))
+            current = self.current(pid)
+            cached = self._overview_cache.get(key)
+            if cached and time.monotonic() - cached[0] < OVERVIEW_CACHE_SECONDS:
+                rows = cached[1]
+            else:
+                rows, _ = self._page(pid, include_automated, None, 1 + OVERVIEW_RECENT, current)
+                self._overview_cache[key] = (time.monotonic(), rows)
+            chats = [self._chat(pid, row, current) for row in rows]
+            entry: dict[str, Any] = {"profile_id": pid, "recent": chats[1:]}
+            if chats:
+                entry["latest"] = chats[0]
+            return entry
+        return {"agents": [got if got is not None else {"profile_id": pid, "recent": []}
+                           for pid, got in self._each_agent(one)]}
+
+    def search(self, query: str, include_automated: bool = False, limit: Optional[int] = None) -> dict:
+        """Every agent's conversations whose title or words contain ``query`` (§30 chats.search)."""
+        query = " ".join(str(query or "").split())[:100]
+        try:
+            limit = min(max(int(limit or SEARCH_DEFAULT), 1), PAGE_MAX)
+        except (TypeError, ValueError):
+            limit = SEARCH_DEFAULT
+        if self.records is None or not query:
+            return {"results": []}
+
+        def one(pid: str) -> list:
+            current = self.current(pid)
+            return [{**self._chat(pid, row, current), "match": match}
+                    for row, match in self._matching(pid, query, include_automated)[:limit]]
+        results = [chat for _, got in self._each_agent(one) for chat in (got or [])]
+        results.sort(key=lambda c: c.get("last_at") or 0, reverse=True)
+        return {"results": results[:limit]}
+
+    def find(self, profile_id: str, session_id: str) -> Optional[dict]:
+        """One of this agent's conversations (a chat summary), or None when it isn't this agent's."""
+        if not session_id:
+            return None
+        if self.records is not None:
+            try:
+                row = self.records.get(profile_id, session_id)
+            except Exception:
+                log.warning("Lekora: couldn't read %s's conversation %s", profile_id, session_id, exc_info=True)
+                row = None
+            if row is not None:
+                return self._chat(profile_id, row, self.current(profile_id))
+        for chat in self._list_lekora(profile_id)["chats"]:
+            if chat["session_id"] == session_id:
+                return {**chat, "source": "lekora", "source_label": "Lekora", "automated": False,
+                        "instance_id": self.store.instance_id, "profile_id": profile_id, "active": False}
+        return None
+
+    def history(self, profile_id: str, chat: dict, limit: int = 500) -> tuple[list, list]:
+        """``(saved events, other messages)`` of a conversation: Lekora's own saved messages for a Lekora
+        chat; for another app's (or a Lekora chat Lekora has nothing saved of), its user and agent words
+        from Hermes' records as chat.message data with ``from_app`` (read-only, tool chatter left out)."""
+        session_id = chat["session_id"]
+        if chat.get("source") == "lekora":
+            events = self.messages(profile_id, session_id, limit)
+            if events or self.records is None:
+                return events, []
+        if self.records is None:
+            return [], []
+        label = chat.get("source_label") or source_label(chat.get("source"))
+        words = self.records.transcript(profile_id, session_id)[-limit:]
+        # Not saved in Lekora: a negative seq (minus Hermes' message id) keeps each one distinct on the phone.
+        return [], [{"seq": -int(m["id"]), "rev": 0, "role": m["role"], "text": m["text"],
+                     **({"at": _iso(m.get("at"))} if _iso(m.get("at")) else {}),
+                     "session": session_id, "from_app": label} for m in words]
+
     def messages(self, profile_id: str, session_id: str, limit: int = 500) -> list:
         """A past conversation's messages in Lekora (newest `limit`)."""
         events = [e for e in self.store.events_for_profile(profile_id)
                   if e.event_type == "chat.message" and self.session_of(profile_id, e.payload, e.created_at) == session_id]
         return events[-limit:]
 
-    async def resume(self, profile_id: str, session_id: str) -> None:
-        """Continue an earlier conversation: Hermes' own /resume, as if typed."""
+    async def resume(self, profile_id: str, session_id: str, chat: Optional[dict] = None) -> None:
+        """Continue an earlier conversation: Hermes' own /resume, as if typed. A conversation from another
+        app needs the owner's OK first (``NEEDS_PERMISSION``), then Hermes' ``/resume <id> --all``; Hermes'
+        own refusal comes back as ``RESUME_REFUSED`` with its words."""
         if self.send_command is None:
             raise RuntimeError("Hermes can't be asked from here")
-        await self.send_command(profile_id, f"/resume {session_id}")
+        if chat is None or chat.get("source", "lekora") == "lekora":
+            await self.send_command(profile_id, f"/resume {session_id}")
+            self._cache.pop(profile_id, None)
+            return
+        label = chat.get("source_label") or source_label(chat.get("source"))
+        if self.continuity is None or not self.continuity.allowed():
+            raise ChatError("NEEDS_PERMISSION",
+                            f"This chat started in {label}. To continue it here, Lekora needs your OK once: "
+                            "it adds itself to Hermes' admin list in the Default agent's settings (backed up first), "
+                            "so Hermes lets it continue chats from your other apps.")
+        before = self.current(profile_id)
+        if before == session_id:
+            return
+        if self.resume_check is not None:
+            refusal = await self.resume_check(profile_id, session_id)
+            if refusal:
+                raise ChatError("RESUME_REFUSED", refusal)
+        mark = self.store.current_seq()
+        await self.send_command(profile_id, f"/resume {session_id} --all")
         self._cache.pop(profile_id, None)
+        self._overview_cache.clear()
+        deadline = time.monotonic() + self.resume_wait
+        answered_at: Optional[float] = None
+        while time.monotonic() < deadline:
+            now = self.current(profile_id)
+            if now and now != before:
+                return  # Hermes switched this chat (to it, or to its newest continuation)
+            if answered_at is None and self._hermes_answer(profile_id, mark) is not None:
+                answered_at = time.monotonic()
+            if answered_at is not None and time.monotonic() - answered_at > 1.0:
+                break  # Hermes answered without switching: refused
+            await asyncio.sleep(0.1)
+        words = self._hermes_answer(profile_id, mark)
+        raise ChatError("RESUME_REFUSED", words or "Hermes didn't switch to that chat. Try again in a moment.")
+
+    def _hermes_answer(self, profile_id: str, after_seq: int) -> Optional[str]:
+        """Hermes' newest reply in this agent's chat since ``after_seq`` (its answer to a command)."""
+        for event in self.store.messages_after(profile_id, after_seq, 50)[::-1]:
+            if event.event_type == "chat.message" and event.payload.get("role") != "user":
+                text = str(event.payload.get("text") or "").strip()
+                if text:
+                    return text
+        return None
+
+    # ---- a Lekora chat stays complete (turns taken in another app) -----------------------
+
+    def sync(self, profile_id: str) -> list[tuple[dict, Optional[str]]]:
+        """New user and agent messages another app added to this agent's current Lekora conversation:
+        ``[(chat.message payload, created_at)]``, each once. Lekora's own turns are left out: Hermes keeps
+        the platform message id of every message that came in through a messaging platform (Lekora's own
+        message id, for Lekora), and the agent's words after such a message are the reply Lekora already
+        showed. A message typed in the desktop or terminal app has none, so it and the agent's reply to it
+        are added. Where the chat stood is saved in Lekora's store, so nothing is added twice."""
+        if self.records is None:
+            return []
+        session = self.current(profile_id)
+        if not session:
+            return []
+        state = self.store.get_app_setting(profile_id, SYNC_KEY)
+        state = dict(state) if isinstance(state, dict) else {}
+        started, polled = time.time(), self._polled.get(profile_id)
+        self._polled[profile_id] = started
+        out: list[tuple[dict, Optional[str]]] = []
+        switched = bool(state.get("session")) and state["session"] != session
+        if switched:
+            out += self._take(profile_id, state)  # the conversation it was on until now: its last new turns
+            state = {}
+        if not state:
+            # First look at this conversation: its earlier messages are in chat.history, so start from here,
+            # treating a turn already running as Lekora's (conservative: never doubles a message). Right after
+            # the chat moved to it (Continue Here, /resume), what was said since the last look is new.
+            after = int(self.records.tail(profile_id, session) or 0)
+            if switched and polled is not None:
+                older = [int(r["id"]) for r in self.records.after(profile_id, session, 0)
+                         if (_ts(r.get("at")) or 0) <= polled]
+                after = max(older, default=0)
+            state = {"session": session, "after": after, "owner": "lekora"}
+            out += self._take(profile_id, state)
+            self.store.set_app_setting(profile_id, SYNC_KEY, state)
+            return out
+        if int(self.records.tail(profile_id, session) or 0) > int(state.get("after") or 0):
+            out += self._take(profile_id, state)
+            self.store.set_app_setting(profile_id, SYNC_KEY, state)
+        return out
+
+    def _take(self, profile_id: str, state: dict) -> list[tuple[dict, Optional[str]]]:
+        session, after = state["session"], int(state.get("after") or 0)
+        owner = state.get("owner") or "lekora"
+        out = []
+        for row in self.records.after(profile_id, session, after):
+            after = max(after, int(row["id"]))
+            if row.get("internal"):
+                continue  # Hermes' own notes (finished helpers, queued prompts): not a turn
+            if row["role"] == "user":
+                owner = "lekora" if row.get("gateway") else "app"
+            text = str(row.get("text") or "").strip()
+            if owner != "app" or not text or row["role"] not in ("user", "assistant"):
+                continue
+            out.append(({"role": row["role"], "text": text, "session": session, "from_app": OTHER_APP,
+                         "hermes_id": int(row["id"])}, _iso(row.get("at"))))
+        if out:
+            # Hermes doesn't say which app took a turn. A conversation that started in another app (a desktop
+            # chat continued here) is most likely still going on there; else "Another app".
+            try:
+                origin = (self.records.get(profile_id, session) or {}).get("source")
+            except Exception:
+                origin = None
+            if origin and origin != "lekora":
+                for payload, _ in out:
+                    payload["from_app"] = source_label(origin)
+        state.update(after=after, owner=owner)
+        return out
+
+    async def watch(self, publish: Callable[[str, dict, Optional[str]], Awaitable[Any]],
+                    active: Callable[[], bool] = lambda: True, every: float = 3.0) -> None:
+        """Every few seconds while a phone is connected: other apps' turns in each agent's Lekora chat."""
+        while True:
+            try:
+                if self.records is not None and active():
+                    for pid in self._agents():
+                        found = await asyncio.to_thread(self.sync, pid)
+                        for payload, created_at in found:
+                            await publish(pid, payload, created_at)
+            except Exception:
+                log.debug("Lekora: checking other apps' turns failed", exc_info=True)
+            await asyncio.sleep(every)

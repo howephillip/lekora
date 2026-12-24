@@ -311,6 +311,14 @@ class Demo:
         if raw.startswith("/"):
             return await self._command(profile_id, raw, st)
         self.asking = profile_id
+        chats, now = self.chats, self.chats.current(profile_id)
+        if now:
+            chats.say(profile_id, now, "user", raw, gateway=True)  # Hermes keeps Lekora's turns too
+        if t == "desktop":
+            # Pretend the desktop app takes a turn on this conversation: it shows up here within seconds.
+            chats.say(profile_id, now, "user", "(typed on the desktop) Add the receipts to the shared folder too.")
+            chats.say(profile_id, now, "assistant", "Done. The receipts are in Shared/Taxes/2026 as well.")
+            return
         if "download" in t:
             await _stream(gw, profile_id, "On it. I found **14 old installers** in ~/Downloads, about 2.3 GB, all older than 90 days. "
                           "I'll remove that folder now.", "Reading ~/Downloads…")
@@ -419,6 +427,20 @@ class Demo:
                 {"slug": "openrouter", "name": "OpenRouter", "models": _openrouter_picks()},
             ], st["model"]["model"], st["model"]["provider"], chosen)
             return
+        if cmd == "resume" and arg:
+            target = arg.split()[0]
+            row = self.chats.get(pid, target)
+            if row is None:
+                await gw.publish_message(pid, f"Session not found: {target}", role="system")
+                return
+            if row["source"] != "lekora" and "--all" not in arg.split():
+                await gw.publish_message(pid, f"⚠️ /resume blocked: '{target}' belongs to a different user or chat.",
+                                         role="system")
+                return
+            self.chats.current_ids[pid] = target
+            await gw.publish_message(pid, f"↻ Resumed session {row['title'] or target} ({row['messages']} messages). "
+                                     "Conversation restored.", role="system")
+            return
         if cmd == "reasoning" and arg:
             st["reasoning"] = {"effort": "none" if arg == "off" else arg, "this_chat": True}
         elif cmd == "fast":
@@ -436,6 +458,64 @@ class Demo:
                                                "This ends the current chat. Earlier chats stay in Past Chats.", "demo-c")
             return
         await gw.publish_message(pid, "Done.", role="system")
+
+
+def demo_chats():
+    """Every agent's conversations from other apps (docs/continuity.md): made up, kept in memory.
+    Each agent's Lekora chat is conversation "lk-<agent>"; "Golf weekend" on Default's Desktop can be continued."""
+    import time as _time
+    from lekora.continuity import MemoryRecords
+    r = MemoryRecords()
+    now = _time.time()
+    h = 3600
+    day = 24 * h
+
+    def add(pid, sid, source, title, lines, ago, **kw):
+        r.add(pid, sid, source, title, [(role, text, now - ago + i * 40, source == "lekora")
+                                        for i, (role, text) in enumerate(lines)], **kw)
+
+    for pid, msgs in SEED.items():
+        add(pid, f"lk-{pid}", "lekora", None, msgs, 600)
+        r.current_ids[pid] = f"lk-{pid}"
+    add("default", "desk-golf", "desktop", "Golf weekend", [
+        ("user", "Find tee times for Saturday morning near the lake, two players."),
+        ("assistant", "Lakeside has 7:40 and 8:10, Pine Hollow has 9:00. All under $60 each."),
+        ("user", "Hold the 8:10 at Lakeside if you can."),
+        ("assistant", "I can't book without your card, but 8:10 is still open. Want me to keep an eye on it?")], 25 * 60)
+    add("default", "tui-invoices", "tui", "Invoice script", [
+        ("user", "Why does the invoice export skip December?"),
+        ("assistant", "The date filter ends on the 30th. I changed it to the end of the month and re-ran it.")], 3 * h)
+    add("default", "tg-dentist", "telegram", None, [
+        ("user", "remind me to book the dentist next week"),
+        ("assistant", "Reminder set for Monday at 9:00.")], day + 2 * h)
+    add("default", "desk-taxes", "desktop", "Tax documents checklist", [
+        ("user", "What do I need for the tax appointment?"),
+        ("assistant", "Payslips, the mortgage statement, receipts for donations, and last year's return.")], 4 * day)
+    add("scout", "tg-cafe", "telegram", "Cafe with wifi", [
+        ("user", "any cafe near the station open after 8pm?"),
+        ("assistant", "Night Owl Espresso, open until 11, 3 minutes from the north exit.")], 5 * h)
+    add("scout", "cli-hike", "cli", "Hike options", [
+        ("user", "Easy hikes under 2 hours within 30 minutes' drive"),
+        ("assistant", "Lantern Point loop (5 km), Mill Creek trail (4 km), and the Ridge path (6 km).")], 2 * day)
+    add("juniper", "desk-notes", "desktop", "Meeting notes template", [
+        ("user", "Make me a template for weekly meeting notes."),
+        ("assistant", "Done: Attendees, Decisions, Open questions, Next steps. Saved as notes-template.md.")], 8 * h)
+    add("atlas", "tui-packing", "tui", "Packing list", [
+        ("user", "Packing list for two nights by the coast"),
+        ("assistant", "Layers, a rain jacket, walking shoes, swimwear, and a power bank.")], day)
+    add("atlas", "hermes-app-1", "hermes_app", "Train times", [
+        ("user", "Trains to Port Ellis on Saturday morning?"),
+        ("assistant", "08:12 and 09:40, both direct, about 2 hours.")], 3 * day)
+    # Automated runs, hidden unless "Show Automated" is on.
+    for i in range(4):
+        add("default", f"cron-brief-{i}", "cron", f"Morning brief · day {i + 1}",
+            [("assistant", f"Morning brief: 3 meetings, 2 emails need a reply, dry and {12 + i}°C.")], i * day + 4 * h)
+    add("juniper", "kanban-1", "kanban", "Board: tidy the launch checklist", [
+        ("user", "Work on task: tidy the launch checklist"),
+        ("assistant", "Merged duplicate items and moved 4 done items to the archive.")], 6 * h)
+    add("scout", "sub-1", "subagent", "Compare cafe opening hours", [
+        ("assistant", "Night Owl Espresso is open latest (11pm).")], 5 * h + 60)
+    return r
 
 
 def demo_mcp():
@@ -520,6 +600,9 @@ async def main():
     tmp = Path(keep) if keep else Path(tempfile.mkdtemp(prefix="lekora-demo-"))
     tmp.mkdir(parents=True, exist_ok=True)
     demo = Demo()
+    demo.chats = chats = demo_chats()
+    (tmp / "hermes").mkdir(parents=True, exist_ok=True)
+    (tmp / "hermes" / "config.yaml").touch()  # Default's settings file (its contents live in _demo_configs)
     cfg = LekoraConfig(db_path=str(tmp / "lekora.db"), listen_host="127.0.0.1",
                        instance_name="Demo Hermes", extra_hosts=["127.0.0.1"], profiles=PROFILES,
                        hermes_root=str(tmp / "hermes"))
@@ -529,6 +612,8 @@ async def main():
                         resolvers=demo.resolvers(), tools_reader=tools_read, tools_writer=tools_write,
                         hermes_analytics=DemoAnalytics(), hermes_schedules=DemoCron(tmp / "cron"), draft_llm=demo_draft, run_cli=demo_cli, hermes_mcp=demo_mcp(),
                         skills_scan=demo_scan, skill_llm=demo_skill_llm,
+                        chat_sessions_reader=chats.lekora_sessions, current_session_reader=chats.current,
+                        chat_records=chats,
                         config_io=(lambda path: _demo_configs.get(str(path), {}),
                                    lambda path, data: _demo_configs.__setitem__(str(path), data)))
     demo.svc = svc

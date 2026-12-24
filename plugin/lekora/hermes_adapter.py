@@ -481,6 +481,75 @@ class LekoraAdapter(BasePlatformAdapter):
                 "sessions": [{k: row.get(k) for k in ("id", "title", "preview", "started_at", "ended_at",
                                                      "last_active", "message_count")} for row in rows]}
 
+    def _chat_records(self):
+        """Every agent's conversations from every app, read-only (docs/continuity.md); None without Hermes' SessionDB."""
+        try:
+            from hermes_state import SessionDB  # noqa: F401
+            from .hermes_chats import HermesRecords
+        except Exception:
+            logger.info("Lekora: Hermes' session records can't be read here; chats from other apps won't show")
+            return None
+
+        def key(profile_id: str) -> Optional[str]:
+            try:
+                return self._session_key_for(profile_id)
+            except Exception:
+                return None
+        return HermesRecords(self._profile_home, lekora_key=key)
+
+    async def _resume_check(self, profile_id: str, session_id: str) -> Optional[str]:
+        """Hermes' own /resume access check for ``/resume <id> --all`` from this agent's Lekora chat
+        (gateway/slash_commands_session.py): None when allowed, else Hermes' own refusal words.
+        Hermes internals: re-check on upgrades. Any doubt: None (the real /resume decides)."""
+        runner = self.gateway_runner
+        check = getattr(runner, "_resume_target_allowed", None) if runner is not None else None
+        if check is None:
+            return None
+        try:
+            source = self.build_source(chat_id=profile_id, chat_name=profile_id, chat_type="dm",
+                                       user_id="lekora-owner", user_name=self._user_name())
+            source = runner._normalize_source_for_session_key(source)
+            if await check(source, session_id, allow_override=True):
+                return None
+            from agent.i18n import t
+            return t("gateway.resume.blocked_not_owner", name=session_id)
+        except Exception:
+            logger.debug("Lekora: couldn't ask Hermes whether %s may be continued", session_id, exc_info=True)
+            return None
+
+    def _refresh_continuity(self) -> bool:
+        """After ``continuity.allow`` wrote Default's config.yaml: the running gateway reads command
+        permissions from the config it loaded at start (gateway/slash_access.py ``policy_for_runner_source``),
+        and Hermes has no in-process config reload. So the two admin lists, parsed by Hermes' own
+        ``PlatformConfig.from_dict`` from the file just written, are copied into the running gateway's
+        Lekora platform settings (only those two keys). True when it took; False = restart Hermes."""
+        from gateway.config import PlatformConfig
+        from hermes_cli.config import read_user_config_raw
+        from .continuity import ADMIN_KEYS
+        runner = self.gateway_runner
+        if runner is None:
+            return False
+        raw = read_user_config_raw(self._profile_home(DEFAULT_PROFILE_ID) / "config.yaml") or {}
+        block = (raw.get("platforms") or {}).get(PLATFORM_NAME) or {}
+        extra = PlatformConfig.from_dict(block).extra if isinstance(block, dict) else {}
+        targets = []
+        for config in (getattr(runner, "config", None),
+                       (getattr(runner, "_profile_configs", None) or {}).get(DEFAULT_PROFILE_ID)):
+            platforms = getattr(config, "platforms", None)
+            live = platforms.get(Platform(PLATFORM_NAME)) if platforms is not None else None
+            if live is not None and all(live is not t for t in targets):
+                targets.append(live)
+        if getattr(self, "config", None) is not None and all(self.config is not t for t in targets):
+            targets.append(self.config)
+        if not targets:
+            return False
+        for live in targets:
+            for key in ADMIN_KEYS:
+                if key in extra:
+                    live.extra[key] = extra[key]
+        logger.info("Lekora: the running Hermes now lists lekora-owner as an admin for Lekora chats")
+        return True
+
     def _env_value_for(self, profile_id: str, names: tuple):
         """(name, value) of the first of ``names`` set for this agent (its Hermes .env). Read only."""
         from gateway.run import _profile_runtime_scope
@@ -609,6 +678,8 @@ class LekoraAdapter(BasePlatformAdapter):
             tools_reader=self._tools_for, tools_writer=self._set_tools_for, persona=self._persona_for,
             hermes_streamer=self._hermes_streamer_for, env_value=self._env_value_for,
             chat_sessions_reader=self._chat_sessions_for, current_session_reader=self._current_session_for,
+            chat_records=self._chat_records(), resume_check=self._resume_check,
+            continuity_refresh=self._refresh_continuity,
             kanban_boards=_hermes_boards(), hermes_schedules=_hermes_schedules(), draft_llm=_draft_llm,
             hermes_helpers=_hermes_helpers(), hermes_analytics=self._hermes_analytics(),
             hermes_mcp=self._hermes_mcp(),

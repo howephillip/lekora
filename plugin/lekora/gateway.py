@@ -206,8 +206,10 @@ class Gateway:
                       artifact: Optional[dict] = None, about: Optional[dict] = None,
                       review: Optional[list] = None, session: Optional[str] = None,
                       delegation: Optional[dict] = None, speaker: Optional[str] = None,
-                      notice: Optional[str] = None) -> dict:
+                      notice: Optional[str] = None, from_app: Optional[str] = None) -> dict:
         data: dict[str, Any] = {"seq": seq, "role": role, "text": text, "rev": rev}
+        if from_app:
+            data["from_app"] = from_app  # said in another app on this conversation (docs/continuity.md)
         if notice:
             data["notice"] = notice  # one of Hermes' notices, by group (docs/status-updates.md)
         if speaker:
@@ -259,7 +261,7 @@ class Gateway:
             artifact=ev.payload.get("artifact"), about=ev.payload.get("about"),
             review=ev.payload.get("review"), session=self._session_of(ev),
             delegation=ev.payload.get("delegation"), speaker=ev.payload.get("speaker"),
-            notice=ev.payload.get("notice")),
+            notice=ev.payload.get("notice"), from_app=ev.payload.get("from_app")),
             profile_id=ev.profile_id)
 
     # ---- publishing (agent -> phones) --------------------------------------
@@ -499,7 +501,7 @@ class Gateway:
             artifact=ev.payload.get("artifact"), about=ev.payload.get("about"),
             review=ev.payload.get("review"), session=self._session_of(ev),
             delegation=ev.payload.get("delegation"), speaker=ev.payload.get("speaker"),
-            notice=ev.payload.get("notice")),
+            notice=ev.payload.get("notice"), from_app=ev.payload.get("from_app")),
             profile_id=ev.profile_id)
         for conn in list(self._conns):
             if not conn.authed:
@@ -600,8 +602,10 @@ class Gateway:
             await self._commands_list(conn, msg_id, env.get("profile_id"))
         elif type_ in ("file.upload.begin", "file.upload.chunk", "file.upload.end", "file.read", "files.usage"):
             await self._file_request(conn, msg_id, type_, env.get("profile_id"), data)
-        elif type_ in ("chats.list", "chat.history", "chat.resume"):
+        elif type_ in ("chats.list", "chat.history", "chat.resume", "chats.overview", "chats.search"):
             await self._chats_request(conn, msg_id, type_, env.get("profile_id"), data)
+        elif type_ == "continuity.allow":
+            await self._continuity_allow(conn, msg_id)
         elif type_ in ("artifacts.list", "artifact.get", "artifact.save", "artifact.state.save"):
             await self._artifact_request(conn, msg_id, type_, env.get("profile_id"), data)
         elif type_.startswith("schedule"):
@@ -748,6 +752,8 @@ class Gateway:
             "instance_name": self.store.get_instance_name(),
             "user_name": self.store.get_user_name(),
             "profiles": profiles,
+            # Lekora may continue chats from other apps (docs/continuity.md): the owner allowed it.
+            "continuity_allowed": self.continuity_allowed(),
         }
         # No await between reading the store and choosing what to send, so nothing saved
         # meanwhile can slip between the replay and the live messages.
@@ -885,7 +891,8 @@ class Gateway:
                                        spoken_text=e.payload.get("spoken_text"), artifact=e.payload.get("artifact"),
                                        about=e.payload.get("about"), review=e.payload.get("review"),
                                        session=self._session_of(e), delegation=e.payload.get("delegation"),
-                                       speaker=e.payload.get("speaker"), notice=e.payload.get("notice"))
+                                       speaker=e.payload.get("speaker"), notice=e.payload.get("notice"),
+                                       from_app=e.payload.get("from_app"))
                     for e in events]
         await self._send(conn, self._envelope(
             "history.page", {"messages": messages, "has_more": has_more},
@@ -1159,23 +1166,66 @@ class Gateway:
 
     async def _chats_request(self, conn: _Conn, msg_id: Optional[str], type_: str,
                              profile_id: Any, data: dict) -> None:
-        profile_id = self._known_profile(profile_id, msg_id)
+        from .chat_sessions import ChatError
         if self.chats is None:
             raise _Reject("UNAVAILABLE", "Past chats aren't available on this Hermes instance", True, False, msg_id)
+        everyone = bool(data.get("include_automated"))
+        if type_ == "chats.overview":  # every agent (§30): no profile_id
+            result: dict[str, Any] = await asyncio.to_thread(self.chats.overview, everyone)
+            await self._send(conn, self._envelope(type_ + ".result", result, msg_id=msg_id))
+            return
+        if type_ == "chats.search":
+            result = await asyncio.to_thread(self.chats.search, str(data.get("query") or ""), everyone, data.get("limit"))
+            await self._send(conn, self._envelope(type_ + ".result", result, msg_id=msg_id))
+            return
+        profile_id = self._known_profile(profile_id, msg_id)
         if type_ == "chats.list":
-            result: dict[str, Any] = await asyncio.to_thread(self.chats.list, profile_id, str(data.get("query") or ""))
+            result = await asyncio.to_thread(self.chats.list, profile_id, str(data.get("query") or ""),
+                                             everyone, data.get("before"), data.get("limit"))
         else:
             session_id = str(data.get("session_id") or "")
-            known = {c["session_id"] for c in (await asyncio.to_thread(self.chats.list, profile_id))["chats"]}
-            if session_id not in known:
+            chat = await asyncio.to_thread(self.chats.find, profile_id, session_id)
+            if chat is None:
                 raise _Reject("UNKNOWN_CHAT", "That chat isn't one of this agent's", True, False, msg_id)
             if type_ == "chat.history":
-                events = await asyncio.to_thread(self.chats.messages, profile_id, session_id)
-                result = {"session_id": session_id, "messages": [json.loads(self._event_json(e))["data"] for e in events]}
+                events, others = await asyncio.to_thread(self.chats.history, profile_id, chat)
+                result = {"session_id": session_id,
+                          "messages": [json.loads(self._event_json(e))["data"] for e in events] + others}
             else:
-                await self.chats.resume(profile_id, session_id)
+                try:
+                    await self.chats.resume(profile_id, session_id, chat)
+                except ChatError as exc:
+                    raise _Reject(exc.code, exc.reason, True, False, msg_id)
                 result = {"session_id": session_id}
         await self._send(conn, self._envelope(type_ + ".result", result, msg_id=msg_id, profile_id=profile_id))
+
+    async def _continuity_allow(self, conn: _Conn, msg_id: Optional[str]) -> None:
+        """The owner's OK to continue chats from other apps (docs/continuity.md): Lekora on Hermes' admin list."""
+        from .continuity import ContinuityError
+        setting = self.chats.continuity if self.chats is not None else None
+        if setting is None:
+            raise _Reject("UNAVAILABLE", "Continuing chats from other apps isn't available on this Hermes instance",
+                          True, False, msg_id)
+        try:
+            result = await asyncio.to_thread(setting.allow)
+        except ContinuityError as exc:
+            raise _Reject(exc.code, exc.reason, True, False, msg_id)
+        except Exception as exc:
+            log.exception("Lekora: couldn't save the continuity setting")
+            raise _Reject("UNAVAILABLE", f"Couldn't change Hermes' settings: {exc}", True, False, msg_id)
+        await self._send(conn, self._envelope("continuity.allow.result", result, msg_id=msg_id))
+
+    def continuity_allowed(self) -> bool:
+        setting = self.chats.continuity if self.chats is not None else None
+        try:
+            return bool(setting is not None and setting.allowed())
+        except Exception:
+            return False
+
+    async def publish_from_app(self, profile_id: str, payload: dict, created_at: Optional[str]) -> None:
+        """A turn another app took in this agent's Lekora conversation: into the chat, to every phone."""
+        seq = self.store.append_event(profile_id, "chat.message", payload, created_at=created_at)
+        await self._broadcast(self.store.get_event(seq))
 
     # ---- group chats (docs/group-chats.md) -------------------------------------
 

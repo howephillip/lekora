@@ -150,6 +150,9 @@ class LekoraService:
         hermes_streamer: Optional[Callable[[str], Any]] = None,
         chat_sessions_reader: Optional[Callable[[str, int], dict]] = None,
         current_session_reader: Optional[Callable[[str], Optional[str]]] = None,
+        chat_records: Optional[Any] = None,
+        resume_check: Optional[Callable[[str, str], Any]] = None,
+        continuity_refresh: Optional[Callable[[], Any]] = None,
         env_value: Optional[Callable[[str, tuple], Any]] = None,
         kanban_boards: Optional[Any] = None,
         hermes_schedules: Optional[Any] = None,
@@ -184,6 +187,11 @@ class LekoraService:
         # Past chats (docs/chats.md): Hermes' conversations per agent, and the one now.
         self._chat_sessions_reader = chat_sessions_reader
         self._current_session_reader = current_session_reader
+        # Chats everywhere (docs/continuity.md): every agent's Hermes records (read-only), Hermes' own
+        # /resume access check, and how to tell the running Hermes about the admin setting.
+        self._chat_records = chat_records
+        self._resume_check = resume_check
+        self._continuity_refresh = continuity_refresh
         self._env_value = env_value
         self._persona = persona  # the agent's own Hermes personality, for personality voice
         self._tools_reader = tools_reader  # an agent's tools in Lekora chats (docs/agent-tools.md)
@@ -297,8 +305,22 @@ class LekoraService:
                                                   persona=self._persona, direct=direct)
         if self._chat_sessions_reader is not None and self._current_session_reader is not None:
             from .chat_sessions import ChatSessions
-            self.gateway.chats = ChatSessions(self._store, self._chat_sessions_reader, self._current_session_reader,
-                                              send_command=lambda profile_id, text: self.prompts.send_command(profile_id, text))
+            from .continuity import ContinuitySetting
+            from .routing_config import RoutingConfig, hermes_read, hermes_write
+            hermes_home = Path(self.config.hermes_root) if self.config.hermes_root else _profiles.hermes_root()
+            config_read, config_write = self._config_io or (hermes_read, hermes_write)
+            gateway_for_chats = self.gateway
+            self.gateway.chats = ChatSessions(
+                self._store, self._chat_sessions_reader, self._current_session_reader,
+                send_command=lambda profile_id, text: self.prompts.send_command(profile_id, text),
+                records=self._chat_records,
+                profiles=lambda: [p["profile_id"] for p in gateway_for_chats._profiles()],
+                continuity=ContinuitySetting(
+                    lambda: _profiles.profile_home(_profiles.DEFAULT_PROFILE_ID, hermes_home) / "config.yaml",
+                    read=config_read, write=config_write,
+                    backup=RoutingConfig(hermes_home / "lekora-backups" / "config").backup,
+                    refresh=self._continuity_refresh),
+                resume_check=self._resume_check)
             self._store.session_tagger = self.gateway.chats.current
         from .artifacts import Artifacts
         self.gateway.artifacts = Artifacts(self._store, self.gateway.publish_artifact_message,
@@ -393,6 +415,11 @@ class LekoraService:
                 llm=self._draft_llm,
                 agent_name=lambda pid: next((p["name"] for p in gateway._profiles() if p["profile_id"] == pid), pid))
             self._schedules_watch = asyncio.create_task(self.gateway.schedules.watch(active=gateway.phones_connected))
+        self._continuity_watch = None
+        if self.gateway.chats is not None and self.gateway.chats.records is not None:
+            # A Lekora chat stays complete: other apps' turns on its conversation (docs/continuity.md).
+            self._continuity_watch = asyncio.create_task(self.gateway.chats.watch(
+                self.gateway.publish_from_app, active=self.gateway.phones_connected))
         self.gateway.prompts = self.prompts
         sync = getattr(self._bridge, "sync_chat_origins", None)
         self.gateway.name_changed = sync if callable(sync) else None
@@ -530,7 +557,7 @@ class LekoraService:
             **({"model_info": self._model_info} if self._model_info else {}))
 
     async def stop(self) -> None:
-        for name in ("_artifact_watch", "_kanban_watch", "_schedules_watch", "_helpers_watch"):
+        for name in ("_artifact_watch", "_kanban_watch", "_schedules_watch", "_helpers_watch", "_continuity_watch"):
             watch = getattr(self, name, None)
             if watch is not None:
                 watch.cancel()

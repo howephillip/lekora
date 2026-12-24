@@ -30,5 +30,11 @@ By where Hermes says the conversation came from (`sessions.source`): `cron`, `ka
 - Every chat summary carries `instance_id` and `profile_id` (rule 6); all agents are equal (rule 5).
 - Protocol: `protocol.md` §30.
 
+## Plugin notes (2026-12-23)
+- **Reading:** `plugin/lekora/hermes_chats.py` opens each agent's `state.db` with Hermes' own `SessionDB(read_only=True)` and uses its own listing (`list_sessions_rich`, automated sources filtered in its SQL) and message search (`search_messages`); search hits that only matched tool calls are dropped. Busy database: retried, reopened if Hermes replaced it.
+- **No restart needed after Allow:** the running Hermes reads command permissions from the settings it loaded at start and has no in-process reload, so after writing the file the plugin copies just the two admin lists (parsed by Hermes' own `PlatformConfig`) into the running gateway's Lekora settings. If that ever fails, the answer says "Restart Hermes for it to take effect."
+- **Keeping a Lekora chat complete without doubles:** every message that came in through Lekora carries Lekora's own message id in Hermes' records (`platform_message_id`); the agent's words after it are the reply Lekora already showed. A message typed in the desktop or terminal app has none, so it and the reply to it are added. Where each agent's chat stands is kept in Lekora's store; checked every 3 seconds while a phone is connected.
+- **Tests:** `plugin/tests/test_continuity.py` (stand-in Hermes) and `test_continuity_hermes.py` (real Hermes: its session store, its permission code reading the setting, its own `/resume --all` check). Real data (Default ~8,350 conversations, 7 agents): overview ~0.2 s (1.2 s on the very first call), search ~0.2 s.
+
 ## Not in this feature
 Push notifications (out of scope). Projects (parked; Hermes has its own `projects.db`, worth using later).
