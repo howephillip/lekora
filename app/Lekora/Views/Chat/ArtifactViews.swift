@@ -455,7 +455,7 @@ struct ArtifactViewer: View {
                                 dismiss()
                             }
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.lkProminent)
                         .controlSize(.small)
                     }
                     .padding(.horizontal, LK.Spacing.lg)
@@ -471,7 +471,7 @@ struct ArtifactViewer: View {
                             .font(LK.Typography.footnote)
                         Spacer()
                         Button("Restore This Version") { restore() }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(.lkProminent)
                             .disabled(working)
                         Button("Latest") { Task { await load(nil) } }
                             .buttonStyle(.bordered)
@@ -727,7 +727,7 @@ struct ArtifactViewer: View {
                 Button("Clear") { clearSelection() }
                     .buttonStyle(.bordered)
                 Button("Comment") { commentOnSelection() }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.lkProminent)
             }
             .controlSize(.small)
             .padding(.horizontal, LK.Spacing.lg)
@@ -739,7 +739,7 @@ struct ArtifactViewer: View {
                     .font(LK.Typography.subheadline.weight(.semibold))
                 Spacer()
                 Button("Review & Send") { reviewing = true }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.lkProminent)
             }
             .controlSize(.small)
             .padding(.horizontal, LK.Spacing.lg)

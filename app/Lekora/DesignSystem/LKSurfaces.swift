@@ -6,7 +6,8 @@ extension View {
     public func lkScreenBackground() -> some View {
         background {
             ZStack {
-                Rectangle().fill(LK.Surface.base)
+                // In dark mode, the icon's ink navy, very faintly (docs/home-feed.md).
+                Rectangle().fill(Color.lkAdaptive(light: (1, 1, 1), dark: (0.035, 0.055, 0.067)))
                 LinearGradient(
                     colors: [LK.Palette.accent.opacity(0.14), LK.Palette.accent.opacity(0)],
                     startPoint: .top,

@@ -253,7 +253,7 @@ struct LKModelButtonSheet: View {
                             self.failure = nil
                             attempt += 1
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.lkProminent)
                     }
                 } else {
                     ProgressView("Getting \(agentName)'s models…")
@@ -583,7 +583,7 @@ struct LKModelDetail: View {
                 } label: {
                     Text(saving ? "Saving…" : "Save Routing").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.lkProminent)
                 .tint(LK.Palette.accent)
                 .controlSize(.large)
                 .disabled(saving || (picksHosts && chosen.isEmpty))
@@ -780,7 +780,7 @@ struct LKModelHeader: View {
                     }
                     .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.lkProminent)
                 .tint(LK.Palette.accent)
                 .controlSize(.large)
                 .disabled(busy)

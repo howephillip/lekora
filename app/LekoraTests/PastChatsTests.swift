@@ -109,6 +109,33 @@ final class ContinuityTests: XCTestCase {
         XCTAssertEqual(offline.chatsOverview["default"]?.latest?.session_id, "s_desk")
     }
 
+    /// Home's feed (docs/home-feed.md): every chat Hermes lists, as cards; the one Continue opens marked current.
+    func testHomeFeedCardsMarkTheChatContinueOpens() async throws {
+        let host = try FakeHost()
+        defer { host.stop() }
+        host.overview = [
+            ["profile_id": "default",
+             "latest": chat("s_desk", title: "Tickets refactor", preview: "Shall I open the PR?", source: "desktop",
+                            label: "Desktop", at: now),
+             "recent": [chat("s_now", title: "Golf", at: now - 60, current: true),
+                        chat("s_tui", title: "Disk space", source: "tui", label: "Terminal", at: now - 3_600)]],
+            ["profile_id": "bruce", "recent": []],
+        ]
+        let gateway = try await connect(host)
+        await gateway.loadOverview()
+        let profile = try XCTUnwrap(gateway.profiles.first { $0.profile_id == "default" })
+        let items = HomeFeed.items(for: AgentKey(instanceId: host.instanceId, profileId: "default"), client: gateway,
+                                   profile: profile, agentName: "Default")
+        XCTAssertEqual(items.map(\.card.title), ["Tickets refactor", "Golf", "Disk space"])
+        XCTAssertEqual(items.map(\.card.current), [false, true, false], "only the chat Continue opens")
+        XCTAssertEqual(items.first?.card.app, "Desktop")
+        XCTAssertEqual(items.first?.card.preview, "Shall I open the PR?")
+        XCTAssertEqual(items.map { $0.chat?.session_id }, ["s_desk", "s_now", "s_tui"])
+        let bruce = try XCTUnwrap(gateway.profiles.first { $0.profile_id == "bruce" })
+        XCTAssertTrue(HomeFeed.items(for: AgentKey(instanceId: host.instanceId, profileId: "bruce"), client: gateway,
+                                     profile: bruce, agentName: "Bruce").isEmpty, "nothing yet: no card")
+    }
+
     func testSearchCoversEveryInstanceNewestFirst() async throws {
         let pi = try FakeHost(instanceId: "inst_pi", instanceName: "Pi")
         let mac = try FakeHost(instanceId: "inst_mac", instanceName: "omacron")

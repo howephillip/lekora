@@ -12,6 +12,8 @@ public struct LekoraApp: App {
     public var body: some Scene {
         WindowGroup {
             ContentView(hosts: hosts)
+                // The brand teal for every system control (docs/home-feed.md).
+                .tint(LK.Palette.accent)
                 .onOpenURL { url in
                     handleIncomingURL(url)
                 }

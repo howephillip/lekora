@@ -8,7 +8,8 @@ Following Apple's guidance, **Liquid Glass is for the control layer** that float
 ## Tokens (`LKTheme.swift`, namespace `LK`)
 | Group | Values |
 |---|---|
-| `LK.Palette` | `accent` (system blue, like iMessage; the one place to change the brand colour), `onAccent`, `success`, `warning`, `danger` |
+| `LK.Palette` | `accent` (the icon's teal, adaptive; also the app's tint), `onAccent` (white / ink navy), `warm` (apricot), `success`, `warning`, `danger`. `LK.Brand`, `LK.Canvas` and values: [home-feed.md](home-feed.md) |
+| `LK.Motion` | `appear`, `snap`, `panel` springs; `respecting(reduceMotion, _)` |
 | `LK.Surface` | `base` (screen), `raised` (cards, notices), `inset` (agent bubbles, form fields), `accent` (user bubbles, solid). All adapt to dark mode. |
 | `LK.Glass` | `bar` (badges, overlays), `control` (interactive, e.g. the composer field) |
 | `LK.Typography` | `largeTitle`, `title`, `headline`, `body`, `callout`, `caption`, `captionStrong`, `footnote`, `code`. All Dynamic Type text styles. |

@@ -233,6 +233,8 @@ struct LKAnalyticsRow: View {
                     Text(name).lineLimit(1)
                     Spacer()
                     Text(value).monospacedDigit().foregroundStyle(.primary)
+                        .contentTransition(.numericText())
+                        .animation(LK.Motion.snap, value: value)
                 }
                 GeometryReader { geo in
                     Capsule().fill(LK.Palette.accent)

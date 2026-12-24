@@ -279,22 +279,24 @@ public struct LKAgentLook: Equatable {
     /// Index into the palette (for tests: spread across agents).
     public let paletteIndex: Int
 
+    /// Eight gradients in the app icon's tone (owner, 2026-12-24): matte, paper-cut, slightly muted.
+    /// The order is part of every agent's look (`assignPalettes`): keep it, and keep the count.
     static let palette: [(Color, Color)] = [
-        (Color(red: 1.00, green: 0.55, blue: 0.35), Color(red: 0.93, green: 0.27, blue: 0.47)),  // sunset
-        (Color(red: 0.36, green: 0.80, blue: 0.98), Color(red: 0.25, green: 0.42, blue: 0.95)),  // sky
-        (Color(red: 0.55, green: 0.90, blue: 0.45), Color(red: 0.10, green: 0.65, blue: 0.55)),  // lime to teal
-        (Color(red: 0.80, green: 0.55, blue: 1.00), Color(red: 0.45, green: 0.30, blue: 0.95)),  // grape
-        (Color(red: 1.00, green: 0.86, blue: 0.30), Color(red: 0.96, green: 0.64, blue: 0.05)),  // gold
-        (Color(red: 1.00, green: 0.55, blue: 0.80), Color(red: 0.85, green: 0.30, blue: 0.85)),  // bubblegum
-        (Color(red: 0.35, green: 0.90, blue: 0.85), Color(red: 0.15, green: 0.55, blue: 0.85)),  // lagoon
-        (Color(red: 0.95, green: 0.40, blue: 0.35), Color(red: 0.70, green: 0.20, blue: 0.35)),  // cherry
+        (Color(red: 0.45, green: 0.80, blue: 0.78), Color(red: 0.16, green: 0.58, blue: 0.64)),  // teal (the bird)
+        (Color(red: 0.99, green: 0.76, blue: 0.48), Color(red: 0.93, green: 0.55, blue: 0.30)),  // apricot (its wing)
+        (Color(red: 0.47, green: 0.67, blue: 0.86), Color(red: 0.24, green: 0.41, blue: 0.66)),  // ocean
+        (Color(red: 0.64, green: 0.80, blue: 0.56), Color(red: 0.33, green: 0.58, blue: 0.42)),  // sage
+        (Color(red: 0.96, green: 0.60, blue: 0.50), Color(red: 0.78, green: 0.36, blue: 0.33)),  // terracotta
+        (Color(red: 0.96, green: 0.84, blue: 0.54), Color(red: 0.83, green: 0.63, blue: 0.29)),  // sand
+        (Color(red: 0.71, green: 0.62, blue: 0.83), Color(red: 0.45, green: 0.37, blue: 0.62)),  // dusk plum
+        (Color(red: 0.56, green: 0.79, blue: 0.90), Color(red: 0.27, green: 0.55, blue: 0.73)),  // slate sky
     ]
-    /// Eye glow per palette: a light that reads well on the dark visor.
+    /// Eye glow per palette: a soft light that reads on the dark visor, in the same family.
     static let eyeColors: [Color] = [
-        Color(red: 1.00, green: 0.85, blue: 0.55), Color(red: 0.55, green: 0.95, blue: 1.00),
-        Color(red: 0.75, green: 1.00, blue: 0.60), Color(red: 0.90, green: 0.75, blue: 1.00),
-        Color(red: 1.00, green: 0.95, blue: 0.55), Color(red: 1.00, green: 0.75, blue: 0.90),
-        Color(red: 0.60, green: 1.00, blue: 0.95), Color(red: 1.00, green: 0.70, blue: 0.60),
+        Color(red: 0.70, green: 1.00, blue: 0.94), Color(red: 1.00, green: 0.88, blue: 0.66),
+        Color(red: 0.70, green: 0.86, blue: 1.00), Color(red: 0.82, green: 1.00, blue: 0.72),
+        Color(red: 1.00, green: 0.80, blue: 0.70), Color(red: 1.00, green: 0.95, blue: 0.70),
+        Color(red: 0.88, green: 0.80, blue: 1.00), Color(red: 0.72, green: 0.92, blue: 1.00),
     ]
 
     public init(id: String, palette: Int? = nil) {
@@ -838,17 +840,22 @@ public enum LKChatSections {
     }
 
     public static func group(_ chats: [ChatSessionInfo], now: Date = Date(), calendar: Calendar = .current) -> [Section] {
+        var buckets: [String: [ChatSessionInfo]] = [:]
+        for chat in chats {
+            buckets[day(chat.lastDate, now: now, calendar: calendar), default: []].append(chat)
+        }
+        return order.compactMap { title in buckets[title].map { Section(title: title, chats: $0) } }
+    }
+
+    static let order = ["Today", "Yesterday", "This Week", "Earlier"]
+
+    /// Which section a time falls in ("Earlier" without one).
+    public static func day(_ date: Date?, now: Date = Date(), calendar: Calendar = .current) -> String {
         let today = calendar.startOfDay(for: now)
         let yesterday = calendar.date(byAdding: .day, value: -1, to: today) ?? today
         let weekAgo = calendar.date(byAdding: .day, value: -6, to: today) ?? today
-        var buckets: [String: [ChatSessionInfo]] = [:]
-        let order = ["Today", "Yesterday", "This Week", "Earlier"]
-        for chat in chats {
-            let date = chat.lastDate ?? .distantPast
-            let title = date >= today ? "Today" : date >= yesterday ? "Yesterday" : date >= weekAgo ? "This Week" : "Earlier"
-            buckets[title, default: []].append(chat)
-        }
-        return order.compactMap { title in buckets[title].map { Section(title: title, chats: $0) } }
+        let date = date ?? .distantPast
+        return date >= today ? "Today" : date >= yesterday ? "Yesterday" : date >= weekAgo ? "This Week" : "Earlier"
     }
 }
 

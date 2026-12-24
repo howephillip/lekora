@@ -81,6 +81,42 @@ final class AgentsHomeTests: XCTestCase {
         XCTAssertEqual(AgentsHomeView.workingLine("Compressing context"), "Compressing context")
     }
 
+    // MARK: - The feed (docs/home-feed.md)
+
+    func testFeedIsNewestFirstAndGroupedByDay() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Chicago")!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 24, hour: 21))!
+        func card(_ id: String, daysAgo: Int?, hour: Int = 9) -> LKFeedCard.Content {
+            LKFeedCard.Content(id: id, agentId: "a", agentName: "A", title: id,
+                               date: daysAgo.map { calendar.date(from: DateComponents(year: 2026, month: 12, day: 24 - $0, hour: hour))! })
+        }
+        let cards = [card("old", daysAgo: 30), card("morning", daysAgo: 0, hour: 8), card("none", daysAgo: nil),
+                     card("evening", daysAgo: 0, hour: 20), card("yesterday", daysAgo: 1), card("monday", daysAgo: 3)]
+        let sections = LKHomeFeed.sections(cards, date: \.date, now: now, calendar: calendar)
+        XCTAssertEqual(sections.map(\.title), ["Today", "Yesterday", "This Week", "Earlier"])
+        XCTAssertEqual(sections[0].items.map(\.id), ["evening", "morning"], "newest first")
+        XCTAssertEqual(sections[3].items.map(\.id), ["old", "none"], "without a time: last")
+    }
+
+    func testAppGlyphs() {
+        XCTAssertEqual(LKAppGlyph.symbol(for: "lekora"), "iphone")
+        XCTAssertEqual(LKAppGlyph.symbol(for: "desktop"), "desktopcomputer")
+        XCTAssertEqual(LKAppGlyph.symbol(for: "tui"), "terminal")
+        XCTAssertEqual(LKAppGlyph.symbol(for: "telegram"), "paperplane")
+        XCTAssertEqual(LKAppGlyph.symbol(for: nil), "app")
+    }
+
+    func testPaletteStaysEightColours() {
+        XCTAssertEqual(LKAgentLook.palette.count, 8, "agents' colours are indexes into it")
+        XCTAssertEqual(LKAgentLook.eyeColors.count, 8)
+    }
+
+    func testModelNameDropsTheProvider() {
+        XCTAssertEqual(AgentPageView.modelName("openai/gpt-5.5"), "gpt-5.5")
+        XCTAssertEqual(AgentPageView.modelName("claude-sonnet-5-5"), "claude-sonnet-5-5")
+    }
+
     // MARK: - With a host
 
     private var host: FakeHost!

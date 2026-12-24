@@ -1,5 +1,7 @@
 # Agents home (Phase 2, chat polish)
 
+> **Replaced (2026-12-24)** by the Feed design: see [home-feed.md](home-feed.md). Avatars, previews, times and the working line below still apply.
+
 Like the Messages app: the app opens on a list of your agents; tap one to open its chat; the back arrow returns to the list. It replaces the agent menu under the chat's title. The chat keeps its iMessage look.
 
 ## The list

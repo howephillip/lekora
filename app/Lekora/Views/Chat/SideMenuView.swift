@@ -28,13 +28,16 @@ struct SideMenuView: View {
     let openInstances: () -> Void
     let manageAgents: (GatewayClient) -> Void
 
-    @GestureState private var drag: CGFloat = 0
+    /// Let go without closing: it springs back.
+    @GestureState(resetTransaction: Transaction(animation: LK.Motion.snap)) private var drag: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let width: CGFloat = 300
 
     var body: some View {
         ZStack(alignment: .leading) {
             if isOpen {
-                Color.black.opacity(0.28)
+                // Lightens as the menu is swiped away.
+                Color.black.opacity(0.28 * (1 + max(-1, min(0, drag) / width)))
                     .ignoresSafeArea()
                     .onTapGesture { close() }
                     .transition(.opacity)
@@ -55,10 +58,10 @@ struct SideMenuView: View {
                         .onEnded { value in
                             if value.translation.width < -width / 4 || value.predictedEndTranslation.width < -width / 2 { close() }
                         })
-                    .transition(.move(edge: .leading))
+                    .transition(reduceMotion ? .opacity : .move(edge: .leading))
             }
         }
-        .animation(.snappy(duration: 0.28), value: isOpen)
+        .animation(LK.Motion.respecting(reduceMotion, LK.Motion.panel), value: isOpen)
     }
 
     private var panel: some View {
