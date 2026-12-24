@@ -15,6 +15,15 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 
 **Phase 8 (analytics, skills, MCP library, Tailscale polish, live calling) is built and confirmed on your phone (2026-12-04)**, apart from two checks: GPT-Live (needs an OpenAI API key on the instance) and live calling part 1 (calls with your agent's own voice: call model, thinking sound, pause and resume). **Now: fine-tuning** (round 1 below).
 
+## Built, waiting for your phone check: Home redesign, brand colours, rename, polish (your asks, 2026-12-24; specs: `docs/home-feed.md`, `docs/continuity.md`)
+- **Home is the Feed you picked:** search at the top, your agents as circles (a ring only when something's new or they're working; it turns slowly while they work), then every agent's chats as soft cards, newest first, by Today / Yesterday / This Week / Earlier. A floating compose button starts a new chat with whichever agent you pick.
+- **Agent page:** tap a circle and it zooms into that agent's page: big bot, **Continue** and **New Chat**, search of just their chats, their chats by day, All Chats.
+- **What Continue opens:** that chat's card carries a small "Current" tag in the agent's colour, on Home and on the agent page.
+- **Brand colours from the icon:** teal is the main colour, apricot the warm accent; dark mode has a subtle ink-navy cast. The bots now come in eight colours of the same tone (teal, apricot, ocean, sage, terracotta, sand, dusk plum, slate sky): no hot pink.
+- **Rename any chat** (any app, any agent): swipe right in All Chats (pencil), … › Rename when reading one, or press and hold a card on Home or an agent page. Uses Hermes' own title setter (as its `/title` does), so the desktop app shows the new name too, and every phone updates.
+- **Polish:** zooms into agent pages and chats from other apps, cards that press in and slide in, messages that rise in, a springier side menu, haptics on send / new chat / delete / Continue, rolling numbers. All of it calms down with Reduce Motion.
+- **Checked:** plugin 596 pass, app 306 pass; real Hermes on your instance 10 pass (rename lands as your title, Hermes' auto-titles can't overwrite it, duplicate/too-long names refused). Simulator, dark and light and large text.
+
 ## Built, waiting for your phone check: chats everywhere, round 2 (your feedback, 2026-12-23)
 - **Ted's missing desktop replies:** they came before the new plugin first looked at that chat, and it only watched from then on. Now a first look catches up on the whole conversation (skipping Lekora's own turns and anything already shown), so Ted's 8:52–8:57 PM replies arrive. Board pings handed to the agent show as notice lines.
 - **Delete any chat** (any app, any agent): swipe left in All Chats, … › Delete when reading one, or press and hold a recent chat on Home. Always asked first. Uses Hermes' own delete (as its dashboard does), so it's gone from the desktop app too; it refuses while the agent is still replying. A copy is kept on the instance in `lekora-backups/chats/` in case of a mistake. Deleting the chat Lekora is on starts a fresh one first.

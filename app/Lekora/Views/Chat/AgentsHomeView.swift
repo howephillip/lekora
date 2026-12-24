@@ -49,6 +49,7 @@ public struct AgentsHomeView: View {
     @State private var searchResults: [ChatSessionInfo]?
     /// A chat to delete, once confirmed (press and hold a chat).
     @State private var pendingChatDelete: ChatSessionInfo?
+    @State private var pendingChatRename: ChatSessionInfo?
     @State private var searching = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -302,6 +303,7 @@ public struct AgentsHomeView: View {
                 .disabled(connectedClients.isEmpty)
                 .padding(LK.Spacing.xl)
         }
+        .renamingChats($pendingChatRename, gateway: { chat in chat.instance_id.flatMap { hosts.client(for: $0) } })
         .deletingChats($pendingChatDelete, gateway: { chat in chat.instance_id.flatMap { hosts.client(for: $0) } }) { chat in
             searchResults?.removeAll { $0.id == chat.id }
             deletedChats += 1
@@ -526,8 +528,8 @@ public struct AgentsHomeView: View {
             } else {
                 Button("Read", systemImage: "text.bubble") { open(item, zoom: nil) }
             }
-            // RENAME: "Rename" goes here once chat renaming lands (PastChatsView / GatewayClient).
             if let chat = item.chat {
+                Button("Rename", systemImage: "pencil") { pendingChatRename = chat }
                 Button("Delete", systemImage: "trash", role: .destructive) { pendingChatDelete = chat }
             }
         }
@@ -805,6 +807,7 @@ enum HomeFeed {
     /// A chat as a card. The current one also says what the agent is doing, and its newest words.
     static func card(_ chat: ChatSessionInfo, agentName: String, on client: GatewayClient,
                      highlighting query: String? = nil) -> LKFeedCard.Content {
+        let chat = client.retitled(chat)   // a rename from any phone shows straight away
         let profileId = chat.profile_id ?? ""
         var card = LKFeedCard.Content(
             id: chat.id, agentId: profileId, palette: client.avatarPalettes[profileId], agentName: agentName,

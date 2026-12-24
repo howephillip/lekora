@@ -22,6 +22,7 @@ struct AgentPageView: View {
     @State private var more = false
     @State private var failure: String?
     @State private var pendingDelete: ChatSessionInfo?
+    @State private var pendingRename: ChatSessionInfo?
     @State private var continues = 0
     @State private var deleted = 0
     @State private var titleShown = false
@@ -86,6 +87,7 @@ struct AgentPageView: View {
         }
         .sensoryFeedback(.impact(weight: .light), trigger: continues)
         .sensoryFeedback(.impact(weight: .medium), trigger: deleted)
+        .renamingChats($pendingRename, gateway: { _ in gateway }, profileId: profileId)
         .deletingChats($pendingDelete, gateway: { _ in gateway }, profileId: profileId) { chat in
             chats?.removeAll { $0.session_id == chat.session_id }
             deleted += 1
@@ -253,8 +255,8 @@ struct AgentPageView: View {
             } else {
                 Button("Read", systemImage: "text.bubble") { open(item, zoomId: zoomId) }
             }
-            // RENAME: "Rename" goes here once chat renaming lands (PastChatsView / GatewayClient).
             if let chat = item.chat {
+                Button("Rename", systemImage: "pencil") { pendingRename = chat }
                 Button("Delete", systemImage: "trash", role: .destructive) { pendingDelete = chat }
             }
         }
