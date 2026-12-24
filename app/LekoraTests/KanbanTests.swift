@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Lekora
 
@@ -475,5 +476,45 @@ final class KanbanTests: XCTestCase {
         XCTAssertNil(detail.has_log)
         let search = await refusal { _ = try await gateway.searchTasks("x", on: b.board) }
         XCTAssertEqual(search?.code, "INVALID_MESSAGE", "how the app knows to look only through what's here")
+    }
+
+    // MARK: - Laying out
+
+    /// "Add Files" once hung out of its card: measured on one line, placed on two, a fraction of a point apart.
+    @MainActor
+    func testWhatIsMeasuredIsWhatIsPlaced() {
+        final class Seen { var flow = CGRect.zero; var items: [Int: CGRect] = [:] }
+        for step in 0..<60 {
+            let seen = Seen()
+            let widths = [120 + CGFloat(step) * 0.137, 101 + CGFloat(step) * 0.071, 60 + CGFloat(step) * 0.213]
+            let view = VStack(alignment: .leading) {
+                TaskFlow(spacing: 8, lineSpacing: 2) {
+                    ForEach(widths.indices, id: \.self) { i in
+                        Color.red.frame(width: widths[i], height: 44)
+                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { seen.items[i] = $0 }
+                    }
+                }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { seen.flow = $0 }
+            }
+            .frame(width: step.isMultiple(of: 2) ? 354 : 250, alignment: .leading)
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+            window.rootViewController = UIHostingController(rootView: view)
+            window.isHidden = false
+            window.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            XCTAssertEqual(seen.items.count, 3)
+            for (i, frame) in seen.items {
+                XCTAssertLessThanOrEqual(frame.maxY, seen.flow.maxY + 0.5, "item \(i), widths \(widths)")
+            }
+            window.isHidden = true
+        }
+    }
+
+    func testItemsGoToTheNextLineOnlyWithoutRoom() {
+        XCTAssertEqual(TaskFlow.lines([100, 92], in: 200, spacing: 8), [[0, 1]])
+        XCTAssertEqual(TaskFlow.lines([100, 92.4], in: 200, spacing: 8), [[0, 1]], "a rounded width is still the same width")
+        XCTAssertEqual(TaskFlow.lines([100, 94], in: 200, spacing: 8), [[0], [1]])
+        XCTAssertEqual(TaskFlow.lines([300, 40, 50], in: 200, spacing: 8), [[0], [1, 2]])
+        XCTAssertEqual(TaskFlow.lines([], in: 200, spacing: 8), [])
     }
 }

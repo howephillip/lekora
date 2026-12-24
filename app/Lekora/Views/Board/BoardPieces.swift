@@ -237,21 +237,33 @@ struct TaskFlow: SwiftUI.Layout {
     var spacing: CGFloat = 8
     var lineSpacing: CGFloat = 6
 
-    private func rows(_ width: CGFloat, _ subviews: Subviews) -> [(items: [(index: Int, size: CGSize)], height: CGFloat)] {
-        var rows: [(items: [(index: Int, size: CGSize)], height: CGFloat)] = []
+    /// The width we get back when placing is the one we asked for, rounded to the screen's pixels. Without this
+    /// slack the last item went to a second line that the card had no room for ("Add Files" over the next card).
+    static let slack: CGFloat = 1
+
+    /// Which items go on which line.
+    static func lines(_ widths: [CGFloat], in width: CGFloat, spacing: CGFloat) -> [[Int]] {
+        var lines: [[Int]] = []
         var x: CGFloat = 0
-        for index in subviews.indices {
-            var size = subviews[index].sizeThatFits(.unspecified)
-            if size.width > width { size = subviews[index].sizeThatFits(ProposedViewSize(width: width, height: nil)) }
-            if rows.isEmpty || x + size.width > width {
-                rows.append((items: [], height: 0))
+        for (index, item) in widths.enumerated() {
+            if lines.isEmpty || x + item > width + slack {
+                lines.append([])
                 x = 0
             }
-            rows[rows.count - 1].items.append((index, size))
-            rows[rows.count - 1].height = max(rows[rows.count - 1].height, size.height)
-            x += size.width + spacing
+            lines[lines.count - 1].append(index)
+            x += item + spacing
         }
-        return rows
+        return lines
+    }
+
+    private func rows(_ width: CGFloat, _ subviews: Subviews) -> [(items: [(index: Int, size: CGSize)], height: CGFloat)] {
+        let sizes = subviews.map { view in
+            let size = view.sizeThatFits(.unspecified)
+            return size.width > width + Self.slack ? view.sizeThatFits(ProposedViewSize(width: width, height: nil)) : size
+        }
+        return Self.lines(sizes.map(\.width), in: width, spacing: spacing).map { line in
+            (items: line.map { ($0, sizes[$0]) }, height: line.map { sizes[$0].height }.max() ?? 0)
+        }
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
