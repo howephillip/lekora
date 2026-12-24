@@ -64,8 +64,15 @@ struct SideMenuView: View {
     private var panel: some View {
         // The title stays put; the rest scrolls below it (never under the status bar).
         VStack(alignment: .leading, spacing: 0) {
-            Text("Lekora")
-                .font(LK.Typography.largeTitle)
+            HStack(spacing: LK.Spacing.sm) {
+                Image("LekoraMark")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 40, height: 40)
+                    .accessibilityHidden(true)
+                Text("Lekora")
+                    .font(LK.Typography.largeTitle)
+            }
                 .padding(.horizontal, LK.Spacing.lg + LK.Spacing.sm)
                 .padding(.top, LK.Spacing.lg)
                 .padding(.bottom, LK.Spacing.md)

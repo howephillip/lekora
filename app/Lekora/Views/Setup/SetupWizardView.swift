@@ -62,14 +62,17 @@ public struct SetupWizardView: View {
 
     private var hero: some View {
         VStack(spacing: LK.Spacing.sm) {
-            Image(systemName: "sparkles")
-                .font(.system(size: LK.Size.heroIcon))
-                .foregroundStyle(LK.Palette.accent.gradient)
+            // Lekora's bird (owner's artwork, 2026-12-23).
+            Image("LekoraMark")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 96, height: 96)
+                .accessibilityHidden(true)
                 .padding(.bottom, LK.Spacing.xs)
             Text(addingComputer ? "Add a Hermes Instance" : "Pair with Hermes")
                 .font(LK.Typography.largeTitle)
             Text(addingComputer ? "Connect this iPhone to another Hermes instance. Your other instances stay connected."
-                                : "Connect this iPhone to the computer running Hermes.")
+                                : "Connect this iPhone to your Hermes instance.")
                 .font(LK.Typography.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

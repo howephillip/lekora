@@ -15,6 +15,14 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 
 **Phase 8 (analytics, skills, MCP library, Tailscale polish, live calling) is built and confirmed on your phone (2026-12-04)**, apart from two checks: GPT-Live (needs an OpenAI API key on the instance) and live calling part 1 (calls with your agent's own voice: call model, thinking sound, pause and resume). **Now: fine-tuning** (round 1 below).
 
+## Built, waiting for your phone check: chats everywhere, round 2 (your feedback, 2026-12-23)
+- **Ted's missing desktop replies:** they came before the new plugin first looked at that chat, and it only watched from then on. Now a first look catches up on the whole conversation (skipping Lekora's own turns and anything already shown), so Ted's 8:52–8:57 PM replies arrive. Board pings handed to the agent show as notice lines.
+- **Delete any chat** (any app, any agent): swipe left in All Chats, … › Delete when reading one, or press and hold a recent chat on Home. Always asked first. Uses Hermes' own delete (as its dashboard does), so it's gone from the desktop app too; it refuses while the agent is still replying. A copy is kept on the instance in `lekora-backups/chats/` in case of a mistake. Deleting the chat Lekora is on starts a fresh one first.
+- **Show Automated is gone;** All Chats' menu now sorts: Newest, Most Messages, Highest Cost (cost shown in that sort).
+- **App icon:** your bird (`Downloads/Lekora_iOS_AppIcon_Package`), with dark and tinted versions for iOS; also on the setup screen and the side menu.
+- **Checked:** plugin 588 pass, app 296 pass; real Hermes on your instance 8 pass (its delete removes a chat and its messages, refuses one mid-reply; sorts). Icon checked on a simulator home screen.
+- **Next:** Home's look (you: "too corporate, too spreadsheet"): mockups first.
+
 ## Built, waiting for your phone check: chats everywhere (your ask, 2026-12-23; spec: `docs/continuity.md`)
 - **Home, redesigned around chats:** a search field at the top searches every agent's chats at once (titles and messages, through Hermes' own search). Under each agent: its recent chats from every app, each tagged where it happened (Desktop, Terminal, Telegram, …), and **All Chats ›**.
 - **All Chats** (also Chat Settings › Past Chats): Today / Yesterday / This Week / Earlier, its own search, and **Show Automated** for cron jobs, Board work and helpers (hidden by default; Default alone has ~7,300 cron runs).

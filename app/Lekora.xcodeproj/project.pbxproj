@@ -223,6 +223,11 @@
 			path = Calls;
 			sourceTree = "<group>";
 		};
+		LKRES0000000000000000001 /* Resources */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Resources;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -386,6 +391,7 @@
 				1A59BCF1B37E3C88C315DE26 /* Models */,
 				7FD5CAFEC3588A0DD9C186E3 /* Services */,
 				E17703F65E5D53B9795F68C9 /* Views */,
+				LKRES0000000000000000001 /* Resources */,
 			);
 			path = Lekora;
 			sourceTree = "<group>";
@@ -453,6 +459,7 @@
 			buildPhases = (
 				04F5BCE46588F31DEBBDE43A /* Sources */,
 				LK1VEK1T0000000000000003 /* Frameworks */,
+				LKRES0000000000000000002 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -463,6 +470,7 @@
 				CD269D7030B377EB0012AFBC /* Skills */,
 				CD269D7530B3A4120012AFBC /* MCP */,
 				CD269D7E30B40D590012AFBC /* Calls */,
+				LKRES0000000000000000001 /* Resources */,
 			);
 			name = Lekora;
 			packageProductDependencies = (
@@ -509,6 +517,16 @@
 			);
 		};
 /* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		LKRES0000000000000000002 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		04F5BCE46588F31DEBBDE43A /* Sources */ = {
@@ -671,6 +689,7 @@
 				DEVELOPMENT_TEAM = 4PV6H53QBH;
 				INFOPLIST_FILE = Lekora/Info.plist;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait;
 				MARKETING_VERSION = 0.1.0;
@@ -692,6 +711,7 @@
 				DEVELOPMENT_TEAM = 4PV6H53QBH;
 				INFOPLIST_FILE = Lekora/Info.plist;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait;
 				MARKETING_VERSION = 0.1.0;
