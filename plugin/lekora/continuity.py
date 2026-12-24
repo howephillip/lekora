@@ -90,7 +90,8 @@ def cost_of(row: dict) -> Optional[float]:
 class Records(Protocol):
     """One agent's Hermes conversations. Rows are summaries:
     ``{session_id, source, title, preview, started_at, last_at, messages, active, cost}``.
-    Read-only, except ``delete`` (Hermes' own delete, the one its dashboard uses)."""
+    Read-only, except ``delete`` (Hermes' own delete, the one its dashboard uses) and ``rename``
+    (Hermes' own title setter, the one its ``/title`` command uses)."""
 
     def list(self, profile_id: str, *, include_automated: bool, limit: int, offset: int = 0,
              title_query: Optional[str] = None) -> list[dict]: ...
@@ -118,6 +119,12 @@ class Records(Protocol):
     def delete(self, profile_id: str, session_id: str) -> str:
         """Hermes' own delete of a conversation (and its compression chain): "deleted", "active" (a turn
         is running in it: Hermes refused) or "missing"."""
+
+    def rename(self, profile_id: str, session_id: str, title: str) -> tuple[str, Optional[str], Optional[str]]:
+        """Hermes' own title change (``SessionDB.set_session_title``, as its ``/title`` does), with its
+        rules (cleaned, at most 100 characters, unique): ``(result, new title, old title)``. ``result``:
+        "renamed", "empty" (nothing left after Hermes cleaned it), "missing" or "busy" (changed at the same
+        moment). Hermes' own refusal (too long, already in use, …) raises ``ValueError`` with its words."""
 
 
 # ---- a stand-in Hermes (tests, demo host) ---------------------------------------------------
@@ -234,6 +241,23 @@ class MemoryRecords:
             return "active"
         del self.sessions[profile_id][session_id]
         return "deleted"
+
+    MAX_TITLE = 100
+
+    def rename(self, profile_id: str, session_id: str, title: str) -> tuple[str, Optional[str], Optional[str]]:
+        row = self.sessions.get(profile_id, {}).get(session_id)
+        if row is None:
+            return "missing", None, None
+        cleaned = " ".join(str(title or "").split())
+        if not cleaned:
+            return "empty", None, row["title"]
+        if len(cleaned) > self.MAX_TITLE:  # Hermes' own words
+            raise ValueError(f"Title too long ({len(cleaned)} chars, max {self.MAX_TITLE})")
+        for other in self.sessions.get(profile_id, {}).values():
+            if other is not row and other["title"] == cleaned:
+                raise ValueError(f"Title '{cleaned}' is already in use by session {other['id']}")
+        old, row["title"] = row["title"], cleaned
+        return "renamed", cleaned, old
 
 
 def rank_key(row: dict, sort: str) -> float:

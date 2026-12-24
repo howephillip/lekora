@@ -288,3 +288,65 @@ def test_most_messages_and_highest_cost_over_hermes_records(tmp_path, monkeypatc
     assert [x["session_id"] for x in rows] == ["s_desk"] and more is False
     assert r.get("default", "s_lk")["cost"] == 0.42
     r.close()
+
+
+# ---- renaming a chat (owner, 2026-12-24) ----------------------------------------------------------
+
+def test_hermes_own_rename_with_its_rules(tmp_path, monkeypatch):
+    """Hermes' own title setter (its /title's) through the plugin: a user title the desktop app and
+    every list show, never overwritten by Hermes' automatic titles; its length and uniqueness rules
+    turned into plain sentences; a name of only invisible characters refused, nothing cleared."""
+    from hermes_state import SessionDB
+    from lekora.chat_sessions import ChatError
+    from lekora.store import Store
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    seed(tmp_path)
+    r = records(tmp_path)
+    store = Store(tmp_path / "lekora.db")
+    chats = ChatSessions(store, lambda p, n: {}, lambda p: "s_lk", records=r,
+                         profiles=lambda: [{"profile_id": "default"}])
+
+    async def rename(sid, title):
+        return await chats.rename("default", chats.find("default", sid), title)
+
+    got = asyncio.run(rename("s_lk", "  Phone\u200b   hello\n"))
+    assert got == {"session_id": "s_lk", "title": "Phone hello"}, "cleaned by Hermes' own sanitize_title"
+    db = SessionDB(db_path=tmp_path / "state.db")
+    assert db.get_session_title("s_lk") == "Phone hello"
+    assert db.get_session_title_source("s_lk") == "user", "as /title writes it"
+    db.set_auto_title("s_lk", "Some generated title", source="llm")
+    assert db.get_session_title("s_lk") == "Phone hello", "Hermes' auto-titler never overwrites it"
+    db.close()
+    assert r.get("default", "s_lk")["title"] == "Phone hello"
+    assert chats.find("default", "s_lk")["title"] == "Phone hello"
+
+    with pytest.raises(ChatError) as refused:
+        asyncio.run(rename("s_desk", "Phone hello"))
+    assert refused.value.code == "INVALID_TITLE"
+    assert refused.value.reason == "Another chat is already called “Phone hello”. Pick a different name."
+    with pytest.raises(ChatError) as refused:
+        asyncio.run(rename("s_desk", "y" * 101))
+    assert refused.value.reason == "That name is too long (101 characters). Keep it to 100 characters or fewer."
+    with pytest.raises(ChatError) as refused:
+        asyncio.run(rename("s_desk", "\u200b\u200d"))
+    assert refused.value.reason == "Give the chat a name."
+    assert r.get("default", "s_desk")["title"] == "Golf weekend", "every refusal left it alone"
+
+    assert r.rename("default", "nope", "x")[0] == "missing"
+    store.close()
+    r.close()
+
+
+def test_rename_goes_through_the_gateways_own_session_store(tmp_path, monkeypatch):
+    """Inside the running Hermes the rename uses the gateway's own SessionDB for the agent (one writer)."""
+    from hermes_state import SessionDB
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    seed(tmp_path)
+    owner = SessionDB(db_path=tmp_path / "state.db")
+    asked = []
+    r = HermesRecords(lambda profile_id: tmp_path, writer=lambda p: asked.append(p) or owner)
+    assert r.rename("default", "s_desk", "Lake golf") == ("renamed", "Lake golf", "Golf weekend")
+    assert asked == ["default"] and owner.get_session_title("s_desk") == "Lake golf"
+    assert r.get("default", "s_desk")["title"] == "Lake golf", "the read-only side sees it"
+    owner.close()
+    r.close()

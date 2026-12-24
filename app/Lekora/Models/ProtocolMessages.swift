@@ -1612,7 +1612,7 @@ public struct ChatSessionInfo: Codable, Equatable, Hashable, Identifiable, Senda
     public var instance_id: String?
     public var profile_id: String?
     public let session_id: String
-    public let title: String?
+    public var title: String?
     /// The last user or agent words (up to 160 characters).
     public let preview: String?
     /// Where Hermes says it happened (`sessions.source`: lekora, desktop, tui, cron, …).
@@ -1686,6 +1686,8 @@ public struct ChatSessionsData: Codable, Equatable, Sendable {
 }
 
 struct ChatSessionRef: Codable { let session_id: String }
+/// `chat.rename` (§30, 2026-12-24); also `chat.rename.result` and `chat.renamed`: the name as Hermes stored it.
+struct ChatRename: Codable { let session_id: String; let title: String }
 /// `chats.list` (§19, §30): nil fields are left out, so older plugins see what they know.
 struct ChatsQuery: Codable {
     var query: String?

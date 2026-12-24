@@ -458,3 +458,127 @@ final class ChatDeleteTests: XCTestCase {
         XCTAssertTrue(source.contains("ChatSort.allCases"))
     }
 }
+
+
+/// Renaming a chat (owner, 2026-12-24; docs/continuity.md, protocol.md §30).
+@MainActor
+final class ChatRenameTests: XCTestCase {
+    private let now = 1_800_000_000.0
+
+    private func chat(_ id: String, title: String?, at: Double, current: Bool = false) -> [String: Any] {
+        var chat: [String: Any] = ["session_id": id, "source": "desktop", "source_label": "Desktop",
+                                   "automated": false, "started_at": at - 600, "last_at": at, "messages": 4,
+                                   "current": current, "active": false, "profile_id": "default",
+                                   "preview": "the last words"]
+        if let title { chat["title"] = title }
+        return chat
+    }
+
+    private func connect(_ host: FakeHost) async throws -> GatewayClient {
+        host.profiles = [["profile_id": "default", "name": "Ted", "avatar": "sparkles"]]
+        try await host.start()
+        let store = InMemoryCredentialStore()
+        try SavedHost(instanceId: host.instanceId, instanceName: host.instanceName, deviceId: "dev_1",
+                      deviceToken: host.acceptedDeviceToken, endpoints: [host.endpoint],
+                      enabledProfileIds: ["default"], activeProfileId: "default").save(to: store)
+        let gateway = GatewayClient(keychain: store, requireTLS: false)
+        await gateway.resumeSavedSession()
+        return gateway
+    }
+
+    func testRenameShowsTheNewNameInHomeAllChatsAndTheReader() async throws {
+        let host = try FakeHost()
+        defer { host.stop() }
+        let desk = chat("s_desk", title: "Tickets refactor", at: now)
+        let golf = chat("s_golf", title: "Golf", at: now - 60)
+        host.chats = [desk, golf]
+        host.overview = [["profile_id": "default", "latest": desk, "recent": [golf]]]
+        let gateway = try await connect(host)
+        await gateway.loadOverview()
+        var pager = ChatPager()
+        pager.reset(with: try await gateway.listChats(in: "default"))
+        let listed = try XCTUnwrap(pager.chats.first { $0.session_id == "s_golf" })
+
+        let stored = try await gateway.renameChat("s_golf", to: "  Golf   trip ", in: "default")
+        XCTAssertEqual(stored, "Golf trip", "the name as Hermes keeps it")
+
+        let asked = try XCTUnwrap(host.received(type: "chat.rename").last)
+        XCTAssertEqual(asked["data"] as? [String: String], ["session_id": "s_golf", "title": "  Golf   trip "])
+        XCTAssertEqual(asked["profile_id"] as? String, "default", "rule 6: which agent's chat")
+        XCTAssertEqual(gateway.chatsOverview["default"]?.recent.first?.title, "Golf trip", "Home's list, in place")
+        XCTAssertEqual(gateway.chatsOverview["default"]?.latest?.title, "Tickets refactor", "others untouched")
+        XCTAssertEqual(gateway.renamedTitles[GatewayClient.deletedKey(profileId: "default", sessionId: "s_golf")], "Golf trip")
+        // A list a view keeps itself (All Chats' pages, search results) shows it through the client.
+        XCTAssertEqual(listed.name, "Golf")
+        XCTAssertEqual(gateway.displayTitle(for: listed), "Golf trip")
+        XCTAssertEqual(gateway.retitled(listed).name, "Golf trip")
+        XCTAssertEqual(gateway.displayTitle(sessionId: "s_golf", profileId: "default", fallback: "x"), "Golf trip")
+        XCTAssertEqual(gateway.displayTitle(sessionId: "s_desk", profileId: "default", fallback: "Tickets refactor"),
+                       "Tickets refactor")
+        XCTAssertEqual(ChatRenaming.startingName(listed, in: gateway), "Golf trip", "the field starts with the new name")
+    }
+
+    func testRenamedOnAnotherPhoneShowsHereToo() async throws {
+        let host = try FakeHost()
+        defer { host.stop() }
+        let ramen = chat("s_now", title: "Ramen plans", at: now, current: true)
+        host.currentChat = "s_now"
+        host.chats = [ramen]
+        host.overview = [["profile_id": "default", "latest": ramen, "recent": []]]
+        let gateway = try await connect(host)
+        await gateway.loadOverview()
+        await gateway.loadChats(for: "default")
+        await gateway.loadSettings(for: "default")
+        XCTAssertEqual(gateway.chatSettings["default"]?.title, "Ramen plans")
+
+        host.sendChatRenamed("s_now", title: "Ramen in Osaka", profile: "default")
+        let shown = await waitUntil { gateway.chatsOverview["default"]?.latest?.title == "Ramen in Osaka" }
+        XCTAssertTrue(shown)
+        XCTAssertEqual(gateway.pastChats["default"]?.first?.title, "Ramen in Osaka", "the Lekora chat's own list")
+        XCTAssertEqual(gateway.chatSettings["default"]?.title, "Ramen in Osaka", "the chat it's on: its own name too")
+    }
+
+    func testRefusalsComeBackInPlainWords() async throws {
+        let host = try FakeHost()
+        defer { host.stop() }
+        host.chats = [chat("s_desk", title: "Tickets", at: now)]
+        host.refusedTitles = ["Golf": "Another chat is already called “Golf”. Pick a different name."]
+        let gateway = try await connect(host)
+        for (name, words) in [("Golf", "Another chat is already called “Golf”. Pick a different name."),
+                              ("   ", "Give the chat a name.")] {
+            do {
+                try await gateway.renameChat("s_desk", to: name, in: "default")
+                XCTFail("should be refused")
+            } catch let error as HostError {
+                XCTAssertEqual(error.code, "INVALID_TITLE")
+                XCTAssertEqual(error.reason, words)
+            }
+        }
+        do {
+            try await gateway.renameChat("nope", to: "Hi", in: "default")
+            XCTFail("should be refused")
+        } catch let error as HostError {
+            XCTAssertEqual(error.code, "UNKNOWN_CHAT")
+        }
+        XCTAssertTrue(gateway.renamedTitles.isEmpty, "nothing renamed")
+    }
+
+    func testAnUntitledChatStartsWithAnEmptyName() {
+        let untitled = ChatSessionInfo(profile_id: "default", session_id: "s_tg", preview: "remind me about the dentist")
+        XCTAssertEqual(untitled.name, "remind me about the dentist")
+        XCTAssertEqual(ChatRenaming.startingName(untitled, in: nil), "", "its last words aren't a name")
+        let titled = ChatSessionInfo(profile_id: "default", session_id: "s_desk", title: "Golf weekend")
+        XCTAssertEqual(ChatRenaming.startingName(titled, in: nil), "Golf weekend")
+        XCTAssertEqual(ChatRenaming.title, "Rename Chat")
+    }
+
+    func testAllChatsOffersRenameOnASwipeRightAndInTheReadersMenu() throws {
+        let source = try String(contentsOf: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Lekora/Views/Chat/PastChatsView.swift"), encoding: .utf8)
+        XCTAssertTrue(source.contains(".swipeActions(edge: .leading"))
+        XCTAssertTrue(source.contains("{ pendingRename = chat }\n                    .tint(LK.Palette.accent)"))
+        XCTAssertEqual(source.components(separatedBy: "Button(\"Rename\", systemImage: \"pencil\")").count - 1, 2,
+                       "the swipe and the reader's ••• menu")
+    }
+}

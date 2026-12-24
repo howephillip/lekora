@@ -1689,6 +1689,81 @@ public final class GatewayClient: ObservableObject {
         cacheChanged()
     }
 
+    // MARK: Renaming a chat (owner, 2026-12-24; docs/continuity.md)
+
+    /// New names given to chats while this app runs, here or on another phone, keyed like
+    /// `deletedKey(profileId:sessionId:)` ("<agent>/<chat id>"). Lists a view keeps itself (All Chats,
+    /// search results) show them through `displayTitle(for:)` / `retitled(_:)`; the lists kept here
+    /// (Home's overview, the Lekora chat's past chats, Chat Settings) are updated in place.
+    @Published public private(set) var renamedTitles: [String: String] = [:]
+
+    /// The new name of a chat renamed while this app runs, or nil.
+    public func renamedTitle(profileId: String, sessionId: String) -> String? {
+        renamedTitles[Self.deletedKey(profileId: profileId, sessionId: sessionId)]
+    }
+
+    /// The name to show for a chat: its new name if it was renamed since the list came, else
+    /// `fallback` (usually `chat.name`: its title, else its last words, else "Untitled chat").
+    public func displayTitle(sessionId: String, profileId: String, fallback: String) -> String {
+        renamedTitle(profileId: profileId, sessionId: sessionId) ?? fallback
+    }
+
+    /// The name to show for a chat summary (see `displayTitle(sessionId:profileId:fallback:)`).
+    public func displayTitle(for chat: ChatSessionInfo) -> String {
+        guard let profileId = chat.profile_id else { return chat.name }
+        return displayTitle(sessionId: chat.session_id, profileId: profileId, fallback: chat.name)
+    }
+
+    /// The summary with its new name, if it was renamed since the list came (for views that build
+    /// rows from a whole `ChatSessionInfo`, e.g. `LKChatLine.Content`).
+    public func retitled(_ chat: ChatSessionInfo) -> ChatSessionInfo {
+        guard let profileId = chat.profile_id,
+              let title = renamedTitle(profileId: profileId, sessionId: chat.session_id), title != chat.title else { return chat }
+        var chat = chat
+        chat.title = title
+        return chat
+    }
+
+    /// Renames a chat everywhere (Hermes' own title setter, so the desktop app shows it too) and
+    /// returns the name as Hermes stored it (cleaned: spaces collapsed, invisible characters dropped).
+    /// Every list on this phone and the other phones shows it straight away. Errors (`HostError`, its
+    /// `reason` is a plain sentence to show): `INVALID_TITLE` (empty, too long, already used by
+    /// another chat), `UNKNOWN_CHAT`, `CHAT_BUSY`, `UNAVAILABLE`.
+    @discardableResult
+    public func renameChat(_ sessionId: String, to title: String, in profileId: String) async throws -> String {
+        let got = try await request(type: "chat.rename", profileId: profileId,
+                                    data: ChatRename(session_id: sessionId, title: title),
+                                    reply: ChatRename.self, timeout: 20)
+        chatRenamed(got.session_id, to: got.title, in: profileId)
+        return got.title
+    }
+
+    /// Renamed (here or on another phone): every list and the chat show the new name.
+    private func chatRenamed(_ sessionId: String, to title: String, in profileId: String) {
+        renamedTitles[Self.deletedKey(profileId: profileId, sessionId: sessionId)] = title
+        func retitle(_ chat: ChatSessionInfo) -> ChatSessionInfo {
+            guard chat.session_id == sessionId, chat.title != title else { return chat }
+            var chat = chat
+            chat.title = title
+            return chat
+        }
+        if let overview = chatsOverview[profileId] {
+            let fresh = AgentChatsOverview(profile_id: profileId, latest: overview.latest.map(retitle),
+                                           recent: overview.recent.map(retitle))
+            if fresh != overview { chatsOverview[profileId] = fresh }
+        }
+        if let past = pastChats[profileId] {
+            let fresh = past.map(retitle)
+            if fresh != past { pastChats[profileId] = fresh }
+        }
+        // The Lekora chat's own name (Chat Settings) when it's the chat it's on.
+        if currentChat[profileId] == sessionId, var settings = chatSettings[profileId], settings.title != title {
+            settings.title = title
+            chatSettings[profileId] = settings
+        }
+        cacheChanged()
+    }
+
     /// A summary always says which instance and agent it's from (older plugins leave them out).
     private func stamped(_ chat: ChatSessionInfo, profileId: String?) -> ChatSessionInfo {
         var chat = chat
@@ -2022,6 +2097,11 @@ public final class GatewayClient: ObservableObject {
                   let profileId = envelope.profile_id else { return }
             chatDeleted(envelope.data.session_id, in: profileId)
             Task { await loadOverview() }
+        case "chat.renamed":
+            // Renamed on this phone or another (docs/continuity.md).
+            guard let envelope = try? decoder.decode(Envelope<ChatRename>.self, from: data),
+                  let profileId = envelope.profile_id else { return }
+            chatRenamed(envelope.data.session_id, to: envelope.data.title, in: profileId)
         case "chat.message":
             guard let envelope = try? decoder.decode(Envelope<ChatMessageData>.self, from: data) else { return }
             currentSeq = max(currentSeq, envelope.data.seq)

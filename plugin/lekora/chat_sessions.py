@@ -16,6 +16,11 @@ Deleting a chat (owner, 2026-12-23): any agent's conversation from any app, with
 (the dashboard's). A copy of its words (Hermes' records and Lekora's own saved messages) is written
 to ``<Hermes>/lekora-backups/chats/<agent>/<id>-<UTC time>.json`` first, so a mistaken delete can be
 recovered by hand. The conversation a Lekora chat is on gets a fresh one first (Hermes' own /new).
+
+Renaming a chat (owner, 2026-12-24): any agent's conversation from any app, with Hermes' own title
+setter (its /title's), so the desktop app and every other app show the new name. Hermes' own rules
+hold (cleaned, at most 100 characters, unique); its refusals come back as plain sentences. No copy is
+needed for a title; the old one is written to the log.
 """
 
 from __future__ import annotations
@@ -67,6 +72,21 @@ def _ts(value: Any) -> Optional[float]:
         return float(value) if value is not None else None
     except (TypeError, ValueError):
         return None
+
+
+def rename_refusal(words: str) -> str:
+    """Hermes' refusal of a title (its ValueError words), as a plain sentence."""
+    too_long = re.search(r"too long \((\d+) chars?, max (\d+)\)", words)
+    if too_long:
+        return (f"That name is too long ({too_long.group(1)} characters). "
+                f"Keep it to {too_long.group(2)} characters or fewer.")
+    taken = re.search(r"Title '(.*)' is already in use", words, re.S)
+    if taken:
+        return f"Another chat is already called “{taken.group(1)}”. Pick a different name."
+    if "Bot Chat" in words:
+        return ("This is the agent's own Bot Chat: Hermes finds it by that name, so it can't be renamed. "
+                "Nothing was changed.")
+    return f"Hermes didn't rename that chat: {words.rstrip('.')}."
 
 
 def _iso(at: Any) -> Optional[str]:
@@ -533,6 +553,33 @@ class ChatSessions:
         log.info("Lekora: deleted %s's chat %s (Hermes: %s; %d Lekora messages; copy at %s)",
                  profile_id, session_id, result, removed, backup)
         return {"session_id": session_id, "backup": str(backup) if backup else None}
+
+    # ---- renaming a chat (owner, 2026-12-24) --------------------------------------------
+
+    async def rename(self, profile_id: str, chat: dict, title: str) -> dict:
+        """Renames a conversation everywhere with Hermes' own title setter: ``{session_id, title}`` (the
+        name as Hermes stored it). Errors: ``INVALID_TITLE`` (empty, too long, already used: plain words),
+        ``UNKNOWN_CHAT``, ``CHAT_BUSY``, ``UNAVAILABLE``."""
+        session_id = chat["session_id"]
+        if self.records is None or not hasattr(self.records, "rename"):
+            raise ChatError("UNAVAILABLE", "Renaming chats isn't available on this Hermes instance")
+        title = str(title or "")
+        if not " ".join(title.split()):
+            raise ChatError("INVALID_TITLE", "Give the chat a name.")
+        try:
+            result, new, old = await asyncio.to_thread(self.records.rename, profile_id, session_id, title)
+        except ValueError as exc:
+            raise ChatError("INVALID_TITLE", rename_refusal(str(exc)))
+        if result == "empty":
+            raise ChatError("INVALID_TITLE", "Give the chat a name.")
+        if result == "missing":
+            raise ChatError("UNKNOWN_CHAT", "That chat isn't in Hermes any more.")
+        if result != "renamed":
+            raise ChatError("CHAT_BUSY", "Hermes was changing that chat at the same moment. Try again.")
+        self._cache.pop(profile_id, None)
+        self._overview_cache.clear()
+        log.info("Lekora: renamed %s's chat %s from %r to %r", profile_id, session_id, old, new)
+        return {"session_id": session_id, "title": new}
 
     def _hermes_answer(self, profile_id: str, after_seq: int) -> Optional[str]:
         """Hermes' newest reply in this agent's chat since ``after_seq`` (its answer to a command)."""

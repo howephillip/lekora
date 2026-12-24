@@ -83,6 +83,17 @@ final class FakeHost: @unchecked Sendable {
         for connection in open { send(type: "chat.deleted", data: ["session_id": sessionId], profileId: profile, on: connection) }
     }
 
+    /// Renaming chats (owner, 2026-12-24): names Hermes refuses, with the plugin's plain words.
+    var refusedTitles: [String: String] = [:]
+
+    /// Another phone renamed a chat.
+    func sendChatRenamed(_ sessionId: String, title: String, profile: String) {
+        lock.lock(); let open = connections.filter { $0.state == .ready }; lock.unlock()
+        for connection in open {
+            send(type: "chat.renamed", data: ["session_id": sessionId, "title": title], profileId: profile, on: connection)
+        }
+    }
+
     /// `chats.list` as §30 describes it: filtered, searched and paged.
     private func chatsPage(_ data: [String: Any]) -> [String: Any] {
         let includeAutomated = data["include_automated"] as? Bool ?? false
@@ -1042,6 +1053,41 @@ final class FakeHost: @unchecked Sendable {
             }
             if sid == currentChat { currentChat = "s_fresh" }  // Hermes' /new first
             send(type: "chat.delete.result", id: id, data: ["session_id": sid], profileId: profile, on: connection)
+
+        case "chat.rename":
+            // As the plugin does: Hermes' own title rules, then every phone told (this one too).
+            let sid = data["session_id"] as? String ?? ""
+            let profile = message["profile_id"] as? String
+            let title = (data["title"] as? String ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            if title.isEmpty {
+                send(error: "INVALID_TITLE", reason: "Give the chat a name.", id: id, on: connection, close: false)
+                return
+            }
+            if let words = refusedTitles[title] {
+                send(error: "INVALID_TITLE", reason: words, id: id, on: connection, close: false)
+                return
+            }
+            guard chats.contains(where: { $0["session_id"] as? String == sid })
+                    || everyChat.contains(where: { $0["session_id"] as? String == sid }) else {
+                send(error: "UNKNOWN_CHAT", reason: "That chat isn't one of this agent's", id: id, on: connection, close: false)
+                return
+            }
+            func retitled(_ chat: [String: Any]) -> [String: Any] {
+                guard chat["session_id"] as? String == sid else { return chat }
+                var chat = chat
+                chat["title"] = title
+                return chat
+            }
+            chats = chats.map(retitled)
+            everyChat = everyChat.map(retitled)
+            overview = overview.map { agent in
+                var agent = agent
+                if let latest = agent["latest"] as? [String: Any] { agent["latest"] = retitled(latest) }
+                agent["recent"] = (agent["recent"] as? [[String: Any]] ?? []).map(retitled)
+                return agent
+            }
+            send(type: "chat.rename.result", id: id, data: ["session_id": sid, "title": title], profileId: profile, on: connection)
+            send(type: "chat.renamed", data: ["session_id": sid, "title": title], profileId: profile, on: connection)
 
         case "chats.overview":
             send(type: "chats.overview.result", id: id, data: ["agents": overview], on: connection)

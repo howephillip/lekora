@@ -15,15 +15,22 @@ counts as active only while it has a label and the stamp is under three minutes 
 leaves a stale label; the age check keeps it from showing as active forever). Hermes doesn't record
 whether a conversation is merely open in another app, so that isn't reported.
 
-Deleting (owner, 2026-12-23) is the one write: Hermes' own ``SessionDB.delete_session(id,
+Deleting (owner, 2026-12-23) is one of two writes: Hermes' own ``SessionDB.delete_session(id,
 exclude_active_write_guards=True, include_compression_chain=True)``, as its dashboard deletes a
 conversation (the whole compression chain, its delegate runs, its transcript files under
 ``<home>/sessions``), never while a turn holds the conversation's lease. Inside the gateway it runs on
 the gateway's own SessionDB for that agent (``writer``); otherwise on a normally opened one.
+
+Renaming (owner, 2026-12-24) is the other: Hermes' own ``SessionDB.set_session_title`` (what its
+``/title`` command and its API server's session PATCH call: a ``user`` title, so Hermes' automatic
+titles never overwrite it), after Hermes' own ``sanitize_title``. Hermes' rules hold: invisible and
+control characters dropped, spaces collapsed, at most ``MAX_TITLE_LENGTH`` (100) characters, unique
+within the agent (its ``ValueError`` comes back as is). Same writer as deleting.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import sqlite3
@@ -342,7 +349,10 @@ class HermesRecords:
 
     # ---- deleting (Hermes' own delete) ----------------------------------------------------
 
-    def delete(self, profile_id: str, session_id: str) -> str:
+    @contextlib.contextmanager
+    def _writing(self, profile_id: str):
+        """A SessionDB that may write this agent's records: the running gateway's own one (``writer``),
+        else Hermes' shared store for the file, as its dashboard opens it. None: no records there."""
         home = Path(self._home_of(profile_id))
         owned = None
         if self._writer is not None:
@@ -351,7 +361,8 @@ class HermesRecords:
             except Exception:
                 log.debug("Lekora: the gateway's own session store for %s isn't reachable", profile_id, exc_info=True)
         if owned is None and not (home / "state.db").is_file():
-            return "missing"
+            yield None
+            return
         release: Callable[[Any], Any] = lambda db: None
         if owned is not None:
             db = owned
@@ -364,12 +375,19 @@ class HermesRecords:
                 db = SessionDB(db_path=home / "state.db")
                 release = lambda opened: opened.close()  # noqa: E731
         try:
-            result = hermes_delete(db, session_id, home / "sessions")
+            yield db
         finally:
             try:
                 release(db)
             except Exception:
                 pass
+
+    def delete(self, profile_id: str, session_id: str) -> str:
+        home = Path(self._home_of(profile_id))
+        with self._writing(profile_id) as db:
+            if db is None:
+                return "missing"
+            result = hermes_delete(db, session_id, home / "sessions")
         self._ranked.clear()
         if result == "deleted" and self._deleted is not None:
             try:
@@ -377,6 +395,32 @@ class HermesRecords:
             except Exception:
                 log.warning("Lekora: tidying up after deleting %s didn't finish", session_id, exc_info=True)
         return result
+
+    # ---- renaming (Hermes' own title setter) ------------------------------------------------
+
+    def rename(self, profile_id: str, session_id: str, title: str) -> tuple[str, Optional[str], Optional[str]]:
+        with self._writing(profile_id) as db:
+            if db is None:
+                return "missing", None, None
+            result = hermes_rename(db, session_id, title)
+        self._ranked.clear()
+        return result
+
+
+def hermes_rename(db: Any, session_id: str, title: str) -> tuple[str, Optional[str], Optional[str]]:
+    """Hermes' own rename, as its ``/title`` command does it: its ``sanitize_title`` (raises ValueError
+    past its length limit), then ``set_session_title`` (a ``user`` title; raises ValueError when another
+    conversation has that name). ``(result, new title, old title)``."""
+    if db.get_session(session_id) is None:
+        return "missing", None, None
+    old = db.get_session_title(session_id)
+    cleaned = db.sanitize_title(title)
+    if not cleaned:
+        return "empty", None, old  # Hermes would clear the title: Lekora never asks for that
+    if not db.set_session_title(session_id, cleaned):
+        # The row is there (checked above): another write changed it at the same moment.
+        return ("missing", None, old) if db.get_session(session_id) is None else ("busy", None, old)
+    return "renamed", db.get_session_title(session_id) or cleaned, old
 
 
 def hermes_delete(db: Any, session_id: str, sessions_dir: Optional[Path]) -> str:

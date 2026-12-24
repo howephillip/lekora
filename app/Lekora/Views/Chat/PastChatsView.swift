@@ -4,7 +4,8 @@ import SwiftUI
 /// (Lekora, Desktop, Terminal, …) as Hermes keeps them, grouped Today / Yesterday / This Week /
 /// Earlier, with its own search. Automated runs stay hidden. Sort: Newest (grouped by day), Most
 /// Messages or Highest Cost (one list, with the count or the cost on each row). One can be read
-/// here, continued (Hermes' own /resume), which makes it the Lekora chat, or deleted (swipe left).
+/// here, continued (Hermes' own /resume), which makes it the Lekora chat, deleted (swipe left) or
+/// renamed (swipe right).
 struct PastChatsView: View {
     @ObservedObject var gateway: GatewayClient
     let profileId: String
@@ -22,6 +23,7 @@ struct PastChatsView: View {
     @State private var failure: String?
     @State private var query = ""
     @State private var pendingDelete: ChatSessionInfo?
+    @State private var pendingRename: ChatSessionInfo?
     @AppStorage("chatSort") private var sortChoice = ChatSort.recent.rawValue
 
     private var searchText: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -90,9 +92,10 @@ struct PastChatsView: View {
             pager.remove { gateway.isDeleted($0) }
         }
         .deletingChats($pendingDelete, gateway: { _ in gateway }, profileId: profileId)
+        .renamingChats($pendingRename, gateway: { _ in gateway }, profileId: profileId)
     }
 
-    /// A row, with Delete on a swipe, that loads the next page when the last one shows.
+    /// A row, with Delete on a swipe left and Rename on a swipe right, that loads the next page when the last one shows.
     private func listed(_ chat: ChatSessionInfo) -> some View {
         row(chat)
             .onAppear {
@@ -102,12 +105,16 @@ struct PastChatsView: View {
                 Button("Delete", systemImage: "trash", role: .destructive) { pendingDelete = chat }
                     .tint(.red)
             }
+            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                Button("Rename", systemImage: "pencil") { pendingRename = chat }
+                    .tint(LK.Palette.accent)
+            }
     }
 
     @ViewBuilder
     private func row(_ chat: ChatSessionInfo) -> some View {
         // Rows stay calm: the count only when sorting by messages, the cost only when sorting by cost.
-        let line = LKChatLine(LKChatLine.Content(chat, withPreview: true, highlighting: searchText),
+        let line = LKChatLine(LKChatLine.Content(gateway.retitled(chat), withPreview: true, highlighting: searchText),
                               showsCount: shownSort == .messages, showsCost: shownSort == .cost)
         if chat.current, let openCurrent {
             Button(action: openCurrent) { line }
@@ -207,6 +214,7 @@ struct ChatReaderView: View {
     @State private var resuming = false
     @State private var askingPermission = false
     @State private var pendingDelete: ChatSessionInfo?
+    @State private var pendingRename: ChatSessionInfo?
     @Environment(\.dismiss) private var dismissReader
     /// What Lekora changed in Hermes' settings, shown for a moment.
     @State private var changed: String?
@@ -221,7 +229,7 @@ struct ChatReaderView: View {
     var body: some View {
         ScrollView {
             LazyVStack(spacing: LK.Spacing.sm) {
-                Text(chat.name)
+                Text(gateway.displayTitle(for: chat))
                     .font(LK.Typography.headline)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity)
@@ -251,7 +259,7 @@ struct ChatReaderView: View {
         }
         .defaultScrollAnchor(.bottom)
         .lkScreenBackground()
-        .navigationTitle(chat.name)
+        .navigationTitle(gateway.displayTitle(for: chat))
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -273,6 +281,7 @@ struct ChatReaderView: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
+                    Button("Rename", systemImage: "pencil") { pendingRename = chat }
                     Button("Delete", systemImage: "trash", role: .destructive) { pendingDelete = chat }
                 } label: {
                     Label("More", systemImage: "ellipsis.circle")
@@ -280,6 +289,7 @@ struct ChatReaderView: View {
             }
         }
         .deletingChats($pendingDelete, gateway: { _ in gateway }, profileId: profileId) { _ in dismissReader() }
+        .renamingChats($pendingRename, gateway: { _ in gateway }, profileId: profileId)
         .safeAreaInset(edge: .bottom) {
             if !chat.current {
                 VStack(spacing: LK.Spacing.xs) {
@@ -422,5 +432,80 @@ extension View {
     func deletingChats(_ pending: Binding<ChatSessionInfo?>, gateway: @escaping (ChatSessionInfo) -> GatewayClient?,
                        profileId: String? = nil, deleted: @escaping (ChatSessionInfo) -> Void = { _ in }) -> some View {
         modifier(ChatDeleting(pending: pending, gateway: gateway, profileId: profileId, deleted: deleted))
+    }
+}
+
+/// Renaming a chat (owner, 2026-12-24; docs/continuity.md): asks for the new name, filled in with the
+/// current one, then renames it in Hermes everywhere (the desktop app shows it too). Lists show the
+/// new name as soon as it's saved, on every phone. Hermes' refusals are shown in plain words.
+struct ChatRenaming: ViewModifier {
+    @Binding var pending: ChatSessionInfo?
+    /// The instance the chat lives on.
+    let gateway: (ChatSessionInfo) -> GatewayClient?
+    /// For chats without one (older plugins): the agent it belongs to.
+    var profileId: String?
+    var renamed: (ChatSessionInfo, String) -> Void = { _, _ in }
+    @State private var name = ""
+    @State private var failure: String?
+
+    static let title = "Rename Chat"
+    static let message = "The new name shows everywhere, including the desktop app."
+
+    /// What the name field starts with: the chat's own name (a chat without one starts empty, since
+    /// what's shown for it is its last words).
+    static func startingName(_ chat: ChatSessionInfo, in client: GatewayClient?) -> String {
+        if let agent = chat.profile_id, let renamed = client?.renamedTitle(profileId: agent, sessionId: chat.session_id) {
+            return renamed
+        }
+        return chat.title ?? ""
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .alert(Self.title, isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+                   presenting: pending) { chat in
+                TextField("Name", text: $name)
+                Button("Cancel", role: .cancel) {}
+                Button("Save") { save(chat) }
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            } message: { _ in
+                Text(Self.message)
+            }
+            .onChange(of: pending) { _, chat in
+                if let chat { name = Self.startingName(chat, in: gateway(chat)) }
+            }
+            .alert("Couldn't rename the chat", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(failure ?? "")
+            }
+    }
+
+    private func save(_ chat: ChatSessionInfo) {
+        let wanted = name
+        guard let client = gateway(chat), let agent = chat.profile_id ?? profileId else { return }
+        guard !wanted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            failure = "Give the chat a name."
+            return
+        }
+        Task {
+            do {
+                let stored = try await client.renameChat(chat.session_id, to: wanted, in: agent)
+                renamed(chat, stored)
+            } catch let error as HostError {
+                failure = error.reason  // e.g. "Another chat is already called “Golf trip”. Pick a different name."
+            } catch {
+                failure = error.localizedDescription
+            }
+        }
+    }
+}
+
+extension View {
+    /// Asks for a new name for `pending` (filled in with its current one), then renames it everywhere.
+    func renamingChats(_ pending: Binding<ChatSessionInfo?>, gateway: @escaping (ChatSessionInfo) -> GatewayClient?,
+                       profileId: String? = nil,
+                       renamed: @escaping (ChatSessionInfo, String) -> Void = { _, _ in }) -> some View {
+        modifier(ChatRenaming(pending: pending, gateway: gateway, profileId: profileId, renamed: renamed))
     }
 }

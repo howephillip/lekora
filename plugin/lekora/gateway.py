@@ -602,7 +602,8 @@ class Gateway:
             await self._commands_list(conn, msg_id, env.get("profile_id"))
         elif type_ in ("file.upload.begin", "file.upload.chunk", "file.upload.end", "file.read", "files.usage"):
             await self._file_request(conn, msg_id, type_, env.get("profile_id"), data)
-        elif type_ in ("chats.list", "chat.history", "chat.resume", "chats.overview", "chats.search", "chat.delete"):
+        elif type_ in ("chats.list", "chat.history", "chat.resume", "chats.overview", "chats.search", "chat.delete",
+                       "chat.rename"):
             await self._chats_request(conn, msg_id, type_, env.get("profile_id"), data)
         elif type_ == "continuity.allow":
             await self._continuity_allow(conn, msg_id)
@@ -1208,6 +1209,21 @@ class Gateway:
                         continue
                     with contextlib.suppress(ConnectionClosed):
                         await self._send(other, gone)
+                return
+            elif type_ == "chat.rename":
+                # Owner, 2026-12-24: any chat, from any app, renamed with Hermes' own title setter.
+                try:
+                    result = await self.chats.rename(profile_id, chat, str(data.get("title") or ""))
+                except ChatError as exc:
+                    raise _Reject(exc.code, exc.reason, True, False, msg_id)
+                await self._send(conn, self._envelope(type_ + ".result", result, msg_id=msg_id, profile_id=profile_id))
+                # Every phone shows the new name (this one too: its other screens update from it).
+                renamed = self._envelope("chat.renamed", result, profile_id=profile_id)
+                for other in list(self._conns):
+                    if not other.authed or not self.store.is_device_active(other.device_id):
+                        continue
+                    with contextlib.suppress(ConnectionClosed):
+                        await self._send(other, renamed)
                 return
             else:
                 try:
