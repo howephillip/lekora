@@ -14,22 +14,43 @@ agent, in each agent's `config.yaml` (`mcp_servers`).
   - API keys go into the agent's own `.env` through Hermes, and are never sent back to the phone.
   - Account sign-ins (OAuth) open on the phone. The tokens are saved by Hermes on the instance.
 
-## What the user sees
-- **Left menu › MCP Servers.** Each server once, with:
-  - what it is and where it came from (**Hermes catalog** / **Registry · Not vetted** / **Added by you**);
-  - the bots of the agents that have it (faded where it's off);
-  - a **Sign in needed** mark where an agent still has to sign in.
-- **Open a server.** It shows:
-  - each agent with an on/off switch, **Add** for those without it (any keys and sign-in are shared
-    from an agent that has it), and swipe to **Remove** (confirmed);
-  - **Sign In** for an agent that needs it;
-  - **Test**: whether the server answers, and its tools.
-- **+ › Hermes Catalog**: search Hermes' catalog. **+ › Public Registry**: search the official registry,
-  each result marked **Not vetted**, with where it comes from. **+ › Add Your Own**: a URL, or a command.
-- **Adding.** Pick the agents (all by default) and fill in any keys it needs. Then sign in if it needs
-  an account. The sign-in is done once and shared with the other agents you picked.
+## What the user sees (rebuilt in Home's look, 2026-12-24)
+- **Left menu › MCP Servers.** One line says what they are: extra tools your agents can use. Then each
+  server once, as a card:
+  - **Needs You** first: an agent uses it but still has to sign in. **Sign In** is on the card; you sign
+    in once for every agent that's waiting.
+  - **Ready to Use**, then **Off** (no agent has it on; faded, with an "Off" tag). A server that's off
+    for an agent never asks that agent to sign in.
+  - On the card: a tile with its first letter in a colour of its own, its name as people write it ("PayPal"),
+    what it is, where it came from (**Hermes Catalog** / **Public Registry** and **Not vetted** / **Added by you**),
+    and the bots of the agents that have it (faded where it's off).
+  - **Search** from 6 servers; the agents as circles (tap one to see only its servers) from 3.
+- **Open a server.** From the top:
+  - **How it's doing**: Sign In Needed, On, or Off, in words, with **Sign In** when needed and
+    **Test Connection**. The test says "It works" with its tools a tap away, or why it failed in plain
+    words, with Hermes' own text a tap away ("What Hermes said").
+  - **Not Vetted**, in a warning card, for one from the public registry.
+  - **Agents**: every agent, with a switch, or **Add** for those without it (any keys and sign-in are
+    shared from an agent that has it). **Remove** is in the agent's "…" menu and always asks first. What
+    goes wrong for an agent is said in its row. When several agents wait, each also has its own Sign In.
+  - **Details** at the end: where it's from, its name in Hermes, how it's let in, its address or command.
+- **+ (bottom right) › three ways to add**, each with what it is:
+  - **Hermes Catalog** (vetted by Nous): search; each says what it takes (a sign-in, a key, nothing) and who has it.
+  - **Public Registry** (Not vetted: said on the way in, on every result and before adding): searches when you
+    stop typing or tap Search; what can't run here comes last, with the reason.
+  - **Add Your Own**: **Web Address** or **Command**. A command says plainly that it starts a program on the
+    Hermes instance that can do what Hermes can. Settings are a name and a hidden value; several can be
+    pasted at once, one `NAME=value` on each line.
+- **Adding.** Any keys it needs (what each is for; saved on the Hermes instance, never shown again), and which
+  agents get it (all by default). The Add button stays at the bottom. A registry server shows its exact name,
+  version and maker's page first, and says so when it runs a program.
+- **Then what happened**: ready with its tools; or **One More Step** with a big **Sign In** (once, shared with
+  the other agents you picked) and Later; or which agents it couldn't be added for, and why.
+- A catalog server that can only be set up on the Hermes instance shows the command to run there instead of Add.
 - **When changes take effect.** Hermes connects new servers within a minute. Open chats get the new
   tools on their next message.
+- **Code:** `Views/MCP/`: `McpView` (list), `McpDetailView`, `McpAddSheet` (the three ways), `McpAddView`,
+  `McpSignIn`, `McpPieces` (looks), `McpText` (order and words; tested in `McpTests`).
 
 ## How it works (plugin)
 - `mcp.py` holds the logic; `hermes_mcp.py` holds the Hermes glue. Every call runs inside the agent's
