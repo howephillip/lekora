@@ -10,6 +10,8 @@ Every connection between the phone and the Hermes machine is encrypted (`wss://`
    - The fingerprint is saved with the pairing in the Keychain and used for every connection: probing, chat, reconnect and Forget Host.
 4. **No plain connections, either side.** The host serves only TLS, so a plain `ws://` client is refused. The app refuses pairing links without a fingerprint or with `ws://` addresses, and never tries a `ws://` address.
 
+The lock is only as good as the link: someone else's link carries their own fingerprint. So a pairing link that's opened (not scanned or pasted in Lekora) asks before anything is connected, and warns when it would replace an instance you already have (`multiple-instances.md`).
+
 ## Why the app keeps `NSAllowsArbitraryLoads`
 - While App Transport Security applies, an app can only tighten certificate checks; it can't accept a self-made certificate. The ATS exception is what allows the pinned certificate at all.
 - Safety comes from the app itself: it only opens `wss://` connections and only accepts the pinned certificate.

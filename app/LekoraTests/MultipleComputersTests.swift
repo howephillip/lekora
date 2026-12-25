@@ -170,6 +170,70 @@ final class MultipleComputersTests: XCTestCase {
         XCTAssertFalse(hosts.clients.first === old)
     }
 
+    // MARK: - An opened pairing link
+
+    private func link(to host: FakeHost, as id: String? = nil) throws -> String {
+        var link = URLComponents()
+        link.scheme = "lekora-pair"
+        link.host = "pair"
+        link.queryItems = [URLQueryItem(name: "token", value: host.validPairingToken),
+                           URLQueryItem(name: "instance_id", value: id ?? host.instanceId),
+                           URLQueryItem(name: "endpoints", value: host.endpoint)]
+        return try XCTUnwrap(link.string)
+    }
+
+    func testAnOpenedLinkConnectsOnlyAfterAYes() async throws {
+        let hosts = model(InMemoryCredentialStore())
+        hosts.openedPairingLink(try link(to: mac))
+        let asked = try XCTUnwrap(hosts.question)
+        XCTAssertNil(asked.replaces)
+        XCTAssertTrue(asked.message.contains("127.0.0.1"), "says where it leads")
+        XCTAssertEqual(hosts.pairing.state, .disconnected, "nothing happens before the answer")
+
+        hosts.answer(asked, connect: false)
+        XCTAssertNil(hosts.question)
+        hosts.answer(asked, connect: true)
+        XCTAssertEqual(hosts.pairing.state, .disconnected, "answered already")
+        XCTAssertTrue(mac.received(type: "pair.request").isEmpty)
+
+        hosts.openedPairingLink(try link(to: mac))
+        hosts.answer(try XCTUnwrap(hosts.question), connect: true)
+        let connected = await waitUntil { hosts.client(for: "inst_mac") != nil }
+        XCTAssertTrue(connected)
+    }
+
+    /// Someone else's link with the Pi's id would take its place: it says so, and a no changes nothing.
+    func testAnOpenedLinkWarnsBeforeReplacingAnInstance() async throws {
+        let hosts = model(try bothSaved())
+        let old = try XCTUnwrap(hosts.client(for: "inst_pi"))
+        hosts.openedPairingLink(try link(to: mac, as: "inst_pi"))
+        let first = try XCTUnwrap(hosts.question)
+        XCTAssertEqual(first.replaces, "Pi")
+        XCTAssertEqual(first.title, "Replace Pi?")
+        XCTAssertEqual(first.action, "Replace")
+
+        hosts.openedPairingLink(try link(to: pi))
+        hosts.answer(first, connect: true)
+        XCTAssertEqual(hosts.pairing.state, .disconnected, "a newer link's question isn't answered by the older one's yes")
+        hosts.answer(try XCTUnwrap(hosts.question), connect: false)
+        XCTAssertTrue(hosts.client(for: "inst_pi") === old)
+        XCTAssertTrue(mac.received(type: "pair.request").isEmpty)
+        XCTAssertTrue(pi.received(type: "pair.request").isEmpty)
+    }
+
+    func testABrokenLinkAsksNothing() {
+        let hosts = model(InMemoryCredentialStore())
+        hosts.openedPairingLink("lekora-pair://pair?token=x")
+        XCTAssertNil(hosts.question)
+        XCTAssertEqual(hosts.pairing.state, .error(PairingLink.ParseError.incomplete.localizedDescription))
+    }
+
+    func testWhereALinkLeads() {
+        XCTAssertEqual(PairingQuestion.place(["wss://192.168.1.20:4000", "wss://192.168.1.20:4001", "wss://pi.ts.net:4000"]),
+                       "192.168.1.20, pi.ts.net")
+        XCTAssertEqual(PairingQuestion.place((1...5).map { "wss://10.0.0.\($0):1" }), "10.0.0.1, 10.0.0.2, 10.0.0.3 and 2 more")
+    }
+
     func testRenamingAComputer() async throws {
         let store = InMemoryCredentialStore()
         try saved(pi).save(to: store)

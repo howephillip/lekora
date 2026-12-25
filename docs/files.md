@@ -13,7 +13,7 @@ Send photos and files to an agent, and get files back, in any chat. Owner's deci
 ## Where files live (rule 3)
 - On each Hermes instance, in the plugin's own folder `<Hermes>/lekora-files/<agent>/<file id>/<name>`, recorded in the plugin's database with `instance_id` and `profile_id` (rule 6). Kept forever; deleting an agent deletes its files with its chats.
 - Hermes' own media cache (cleared after 24 h) only gets a copy for the agent to read.
-- The phone keeps downloaded files in its cache (iOS may clear it); they're fetched again when opened.
+- The phone keeps the files you sent and opened (iOS doesn't clear them; they stay out of iCloud backups). Forgetting an instance deletes this phone's copies of its files, and only those; they stay on the instance and are fetched again if you pair it again.
 
 ## How it works
 - **Transfers** use the existing encrypted connection, in 384 KB pieces (`file.upload.*`, `file.read`; protocol §11). An interrupted upload starts again; unfinished uploads are cleaned up after a day.

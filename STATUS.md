@@ -30,6 +30,14 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 - **Checked (before the line above):** app tests 400 pass; three agents looked for mistakes; on screen against a stand-in Hermes: the top bar, New Chat while working (both answers), Chat Settings, Continue Here from there. Not checked: your real instance, real sound, VoiceOver by ear.
 - **App only:** no Hermes update needed. **Being fixed next:** some older chats can be missing when scrolling far down All Chats (search finds them); the full fix is in the plugin and needs an update at your OK.
 
+## Written, not built or tried yet: safety fixes from the security review (2026-12-24)
+- **Pairing links ask first.** Tapping a pairing link asks before connecting and says where it leads. If it would take the place of an instance you already have, it says so by name. Scanning and pasting in Lekora work as before.
+- **Links from agents:** only web, mail and phone links can be tapped in what an agent writes. Other links show as plain text.
+- **Forget** now also deletes this phone's copies of that instance's photos, files, voice notes and artifact pictures. Your other instances' stay, and so does everything on the instance itself.
+- **Artifacts stay on their own page.** Links still open in Safari, but a page can't swap itself for another website. A button that sends you elsewhere by script now does nothing.
+- **Left as it is:** an artifact's small picture still loads the page's online parts when its card comes into sight, before you open it. Limiting that would leave online images and fonts out of the pictures.
+- **Not checked:** not built, tests written but not run, nothing seen on screen (the pairing question over an open sheet or call needs a look). App only: no Hermes update needed.
+
 ## Cron Jobs, Skills, MCP and Analytics, rebuilt: you said they look good (2026-12-24; specs: `docs/scheduler.md`, `docs/skills.md`, `docs/mcp.md`, `docs/analytics.md`)
 - **Cron Jobs:** what needs a look comes first, then what's coming up by day with the time large, then paused and finished. Each job has a page with its next run, what the agent is asked, and its history. New Cron Job starts with "Describe It". Pause has Undo; swiping still gives Run Now and Delete.
 - **Skills:** search and tap an agent to see theirs; each skill says in plain words what it's for, who has it and what the safety check found. Add, turn off or remove it for one agent or everyone. Remove moved from a swipe to the "…" menu.

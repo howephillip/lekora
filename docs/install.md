@@ -21,7 +21,7 @@ What each step does:
 
 ## Pairing the phone
 - The phone and the Hermes machine must be able to reach each other: same Wi-Fi, or both on Tailscale. Lekora advertises every route it finds (LAN and Tailscale) and the app uses whichever answers first.
-- In the Lekora app tap **Scan the Code**, or copy the link and tap **Paste Code**. On the phone itself you can also just tap the link.
+- In the Lekora app tap **Scan the Code**, or copy the link and tap **Paste Code**. On the phone itself you can also just tap the link; Lekora then asks before it connects.
 - Over SSH from a phone terminal (e.g. Termius), run `hermes lekora pair --no-qr` and tap the link.
 
 ## Paired phones

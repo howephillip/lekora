@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 #if os(iOS)
 @main
@@ -35,8 +38,65 @@ public struct LekoraApp: App {
 
     private func handleIncomingURL(_ url: URL) {
         guard url.scheme == "lekora-pair" else { return }
-        hosts.handlePairingPayload(url.absoluteString)
+        hosts.openedPairingLink(url.absoluteString)
     }
+}
+
+/// The question an opened pairing link asks (`HostsModel.question`).
+private struct AsksBeforePairing: ViewModifier {
+    @ObservedObject var hosts: HostsModel
+
+    #if canImport(UIKit)
+    @State private var shown: UIAlertController?
+
+    func body(content: Content) -> some View {
+        content.task(id: hosts.question?.id) {
+            if let question = hosts.question { await ask(question) }
+        }
+    }
+
+    /// Above whatever is open. A SwiftUI alert here wouldn't show while a sheet or a call is up.
+    private func ask(_ question: PairingQuestion) async {
+        shown?.presentingViewController?.dismiss(animated: false)  // an older link's question
+        let alert = UIAlertController(title: question.title, message: question.message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in
+            hosts.answer(question, connect: false)
+        })
+        alert.addAction(UIAlertAction(title: question.action, style: question.replaces == nil ? .default : .destructive) { _ in
+            hosts.answer(question, connect: true)
+        })
+        // Lekora may just be opening, or a page may still be moving: at most 5 s.
+        for _ in 0..<50 {
+            if let top = Self.top() {
+                shown = alert
+                top.present(alert, animated: true)
+                return
+            }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            if Task.isCancelled { return }  // a newer link: it asks now
+        }
+        hosts.answer(question, connect: false)  // couldn't ask, so nothing is connected
+    }
+
+    /// The page or sheet in front; nil while it's still coming or going.
+    private static func top() -> UIViewController? {
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap { $0.windows }
+        guard var top = windows.first(where: { $0.isKeyWindow })?.rootViewController else { return nil }
+        while let next = top.presentedViewController { top = next }
+        return top.isBeingPresented || top.isBeingDismissed ? nil : top
+    }
+    #else
+    func body(content: Content) -> some View {
+        content.alert(hosts.question?.title ?? "",
+                      isPresented: Binding(get: { hosts.question != nil }, set: { _ in }),
+                      presenting: hosts.question) { question in
+            Button("Cancel", role: .cancel) { hosts.answer(question, connect: false) }
+            Button(question.action) { hosts.answer(question, connect: true) }
+        } message: { question in
+            Text(question.message)
+        }
+    }
+    #endif
 }
 
 /// No computer yet: the setup wizard. One computer: as before (its agents, or choosing
@@ -91,6 +151,7 @@ public struct ContentView: View {
         }
         // What happened by itself (an open group deleted elsewhere), whatever page is open now.
         .lkToast($toast, above: 84)
+        .modifier(AsksBeforePairing(hosts: hosts))
         .onChange(of: news, initial: true) { _, news in
             guard let news else { return }
             toast = LKToast(text: news)

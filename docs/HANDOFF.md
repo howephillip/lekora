@@ -118,7 +118,7 @@ All approved exceptions are in AGENTS.md (added 2026-12-24, at the owner's OK).
   - iPhone Air: `1037CDBF-0105-48EE-A957-5BDE0365017E`
 - **Stand-in Hermes for the simulator:**
   1. Run `plugin/.venv/bin/python tools/demo_host.py`. It prints a pairing link.
-  2. Open the link with `xcrun simctl openurl <UUID> "<link>"`.
+  2. Open the link with `xcrun simctl openurl <UUID> "<link>"`, then tap Connect: an opened link asks first.
   3. Stop the demo host by its PID only. Never `pkill` by name; other sessions run their own.
   4. Screenshot with `xcrun simctl io <UUID> screenshot <file>`. Switch modes with `xcrun simctl ui <UUID> appearance dark|light`.
   - Tapping around the simulator goes through a helper that loads the `xcode-integration:device-interaction` skill.

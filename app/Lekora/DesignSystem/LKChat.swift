@@ -3,6 +3,14 @@ import SwiftUI
 import UIKit
 #endif
 
+/// The links Lekora opens from what an agent wrote: web pages, mail and phone numbers. Any other kind could make
+/// Lekora or another app do something (a pairing link, a shortcut), so it stays plain text.
+enum LKLinks {
+    static func opens(_ url: URL) -> Bool {
+        ["http", "https", "mailto", "tel"].contains(url.scheme?.lowercased() ?? "")
+    }
+}
+
 /// One chat bubble. The user's sit on the right in the accent colour; the agent's on the
 /// left on an inset surface. Bubbles are content, so they are solid, not glass.
 public struct LKMessageBubble: View {
@@ -51,7 +59,11 @@ public struct LKMessageBubble: View {
         // Headings ("## Report") aren't inline Markdown: show them as bold lines.
         let headed = text.replacingOccurrences(of: #"(?m)^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$"#,
                                                with: "**$1**", options: .regularExpression)
-        return (try? AttributedString(markdown: headed, options: options)) ?? AttributedString(text)
+        var result = (try? AttributedString(markdown: headed, options: options)) ?? AttributedString(text)
+        for run in result.runs {
+            if let link = run.link, !LKLinks.opens(link) { result[run.range].link = nil }
+        }
+        return result
     }
 
     public var body: some View {
@@ -430,8 +442,28 @@ struct LKSelectTextView: View {
     private struct SelectableText: UIViewRepresentable {
         let text: String
 
+        func makeCoordinator() -> Coordinator { Coordinator() }
+
+        /// The links found in the text: only the kinds Lekora opens react to a tap or a long press.
+        final class Coordinator: NSObject, UITextViewDelegate {
+            private func opens(_ item: UITextItem) -> Bool {
+                if case .link(let url) = item.content { return LKLinks.opens(url) }
+                return true
+            }
+
+            func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
+                opens(textItem) ? defaultAction : nil
+            }
+
+            func textView(_ textView: UITextView, menuConfigurationFor textItem: UITextItem,
+                          defaultMenu: UIMenu) -> UITextItem.MenuConfiguration? {
+                opens(textItem) ? UITextItem.MenuConfiguration(menu: defaultMenu) : nil
+            }
+        }
+
         func makeUIView(context: Context) -> UITextView {
             let view = UITextView()
+            view.delegate = context.coordinator
             view.isEditable = false
             view.isSelectable = true
             view.font = .preferredFont(forTextStyle: .body)

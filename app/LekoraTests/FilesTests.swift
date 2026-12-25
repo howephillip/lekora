@@ -91,6 +91,40 @@ final class FilesTests: XCTestCase {
         XCTAssertEqual(host.received(type: "file.read").count, reads, "then from the phone's copy")
     }
 
+    func testForgettingTheInstanceDeletesItsFilesOnly() async throws {
+        let gateway = try await connected()
+        let source = try tempFile("private", name: "notes.txt")
+        let file = try await gateway.uploadFile(at: source, name: "notes.txt", mime: "text/plain", to: "default") { _ in }
+        let mine = gateway.localFileURL(file)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: mine.path))
+        let theirs = cacheRoot.appendingPathComponent("\(host.instanceId)2/f_1/a.txt")
+        try FileManager.default.createDirectory(at: theirs.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("theirs".utf8).write(to: theirs)
+
+        await gateway.forgetHost()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: mine.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cacheRoot.appendingPathComponent(host.instanceId).path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: theirs.path), "another instance's stay")
+    }
+
+    /// An instance picks its own id: one like ".." mustn't take the folder with everyone's files along.
+    func testAnOddInstanceIdCantDeleteTheOthersFiles() async throws {
+        let theirs = cacheRoot.appendingPathComponent("inst_other/f_1/a.txt")
+        try FileManager.default.createDirectory(at: theirs.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("theirs".utf8).write(to: theirs)
+        for id in [".", ".."] {
+            let store = InMemoryCredentialStore()
+            try SavedHost(instanceId: id, instanceName: "Odd", deviceId: "dev_1", deviceToken: "tok",
+                          endpoints: ["ws://127.0.0.1:1"],
+                          enabledProfileIds: ["default"], activeProfileId: "default").save(to: store)
+            let gateway = GatewayClient(keychain: store, requireTLS: false)
+            gateway.fileCacheRoot = cacheRoot
+            await gateway.forgetHost()
+            XCTAssertNil(gateway.savedHost)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: theirs.path), id)
+        }
+    }
+
     func testUsage() async throws {
         let gateway = try await connected()
         _ = host.storeFile(Data(count: 10), name: "a", mime: "image/png")

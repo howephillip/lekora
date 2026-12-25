@@ -138,6 +138,38 @@ final class ArtifactPageMemoryTests: XCTestCase {
     }
 }
 
+/// The viewer stays on the artifact's own page (docs/artifacts.md, "Viewer").
+final class ArtifactNavigationTests: XCTestCase {
+    private func go(_ url: String, tapped: Bool = false, mainFrame: Bool? = true) -> ArtifactNavigation {
+        ArtifactNavigation.decide(URL(string: url), tapped: tapped, mainFrame: mainFrame, home: "art_1.artifact.lekora.invalid")
+    }
+
+    func testItsOwnPageAndWhatsEmbeddedLoad() {
+        XCTAssertEqual(go("https://art_1.artifact.lekora.invalid/"), .stay)
+        XCTAssertEqual(go("https://art_1.artifact.lekora.invalid/#details", tapped: true), .stay, "a place on the page, not Safari")
+        XCTAssertEqual(go("about:blank"), .stay)
+        XCTAssertEqual(go("https://maps.example.com/", mainFrame: false), .stay, "embedded")
+        XCTAssertEqual(go("about:srcdoc", mainFrame: false), .stay)
+    }
+
+    func testTappedLinksOpenOutside() {
+        for link in ["https://example.com", "http://example.com", "mailto:a@example.com", "tel:123"] {
+            XCTAssertEqual(go(link, tapped: true), .openOutside, link)
+            XCTAssertEqual(go(link, tapped: true, mainFrame: nil), .openOutside, link)
+        }
+    }
+
+    func testNothingElseTakesItsPlace() {
+        XCTAssertEqual(go("https://example.com/sign-in"), .refuse, "a script, a form or a redirect")
+        XCTAssertEqual(go("https://art_2.artifact.lekora.invalid/"), .refuse, "another artifact's address")
+        XCTAssertEqual(go("http://art_1.artifact.lekora.invalid/"), .refuse, "not encrypted, so anyone could answer")
+        XCTAssertEqual(go("https://example.com", mainFrame: nil), .refuse, "a window it opens itself")
+        XCTAssertEqual(go("https://art_1.artifact.lekora.invalid/x", tapped: true, mainFrame: nil), .refuse)
+        XCTAssertEqual(go("lekora-pair://pair?token=x", tapped: true), .refuse)
+        XCTAssertEqual(go("blob:https://art_1.artifact.lekora.invalid/1", tapped: true), .refuse)
+    }
+}
+
 /// Comments on lines, sent together (docs/artifacts.md, "Comments").
 final class ArtifactCommentsTests: XCTestCase {
     func testLinesPagesCanBeCommentedOnAndWebPagesStaySealed() {
@@ -361,6 +393,26 @@ final class ArtifactKeepingTests: XCTestCase {
         let drawn = await patient.image(for: page, gateway: gateway, profileId: "default")
         XCTAssertNotNil(drawn)
         XCTAssertEqual(try pictures().count, 1)
+    }
+
+    func testForgettingAnInstanceDeletesItsPicturesAndFirstLinesOnly() async throws {
+        let mine = ["p3-inst_a-art_1-v1.png", "p3-inst_a-art_1-v12.png", "e1-inst_a-art_2-v3.txt"]
+        let others = ["p3-inst_ab-art_1-v1.png", "e1-inst_a-2-art_1-v1.txt", "p3-inst_a-art_b-art_1-v1.png", "p3-inst_b-art_1-v1.png"]
+        for name in mine + others { try Data("x".utf8).write(to: folder.appendingPathComponent(name)) }
+        ArtifactPreviews(folder: folder).forget(instanceId: "inst_a")
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: folder.path)), Set(others))
+    }
+
+    func testFirstLinesGoWithTheirInstance() async throws {
+        let previews = ArtifactPreviews(folder: folder)
+        let plan = ArtifactCard(artifact_id: "art_1", title: "Plan", kind: "markdown", version: 1)
+        let kept = await previews.excerpt(for: plan, gateway: gateway, profileId: "default")
+        XCTAssertEqual(kept, "# Plan")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["e1-\(host.instanceId)-art_1-v1.txt"])
+        previews.forget(instanceId: host.instanceId)
+        await gateway.forgetHost()
+        _ = await previews.excerpt(for: plan, gateway: gateway, profileId: "default")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [])
     }
 
     func testADrawingNoCardWaitsForIsSkipped() async throws {

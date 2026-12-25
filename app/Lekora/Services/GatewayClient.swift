@@ -1257,6 +1257,14 @@ public final class GatewayClient: ObservableObject {
         if let host = savedHost {
             cacheStore?.delete(instanceId: host.instanceId)
             SavedHost.clear(instanceId: host.instanceId, from: keychain)
+            // This phone's copies of its files (`localFileURL`) and artifact pictures. Never the folder they're all in.
+            let folder = host.instanceId.replacingOccurrences(of: "/", with: "_")
+            if !["", ".", ".."].contains(folder) {
+                try? FileManager.default.removeItem(at: fileCacheRoot.appendingPathComponent(folder, isDirectory: true))
+            }
+            #if canImport(UIKit)
+            ArtifactPreviews.shared.forget(instanceId: host.instanceId)
+            #endif
         }
         savedHost = nil
         resetSessionData()

@@ -7,6 +7,38 @@ public struct AgentKey: Hashable, Codable, Sendable {
     public let profileId: String
 }
 
+/// A pairing link that was opened: tapped in another app, on a web page or in a message, or scanned with the
+/// Camera app. Anyone can make one, so nothing is connected until you say so (docs/multiple-instances.md).
+struct PairingQuestion: Identifiable, Equatable, Sendable {
+    let id = UUID()
+    let payload: String
+    /// The paired instance whose place this link would take.
+    let replaces: String?
+    /// Where the link leads. It doesn't carry the instance's name.
+    let place: String
+
+    var title: String { replaces.map { "Replace \($0)?" } ?? "Connect to a New Hermes Instance?" }
+    var action: String { replaces == nil ? "Connect" : "Replace" }
+    var message: String {
+        if let replaces {
+            return "This phone is already paired with \(replaces). This link puts the Hermes instance at \(place) in its place: what you write to \(replaces) then goes there. Only replace it if you just made this link on \(replaces) yourself."
+        }
+        return "This link leads to the Hermes instance at \(place). You'll see its name once it's connected. Only connect if you made this link yourself."
+    }
+
+    /// The link's addresses without the technical parts: "192.168.1.20, pi.tail1.ts.net".
+    static func place(_ endpoints: [String]) -> String {
+        var hosts: [String] = []
+        for endpoint in endpoints {
+            let host = URLComponents(string: endpoint)?.host ?? ""
+            let shown = String((host.isEmpty ? endpoint : host).prefix(60))
+            if !hosts.contains(shown) { hosts.append(shown) }
+        }
+        let first = hosts.prefix(3).joined(separator: ", ")
+        return hosts.count > 3 ? "\(first) and \(hosts.count - 3) more" : first
+    }
+}
+
 /// Every paired Hermes computer, each with its own connection (docs/multiple-instances.md).
 /// One computer going offline doesn't affect the others.
 @MainActor
@@ -18,6 +50,8 @@ public final class HostsModel: ObservableObject {
     /// Something to tell the user about a computer that was removed (e.g. it no longer
     /// knows this phone).
     @Published public var notice: String?
+    /// An opened pairing link that waits for your answer.
+    @Published private(set) var question: PairingQuestion?
 
     private let makeClient: (GatewayClient.Start) -> GatewayClient
     private var forwarding: [ObjectIdentifier: AnyCancellable] = [:]
@@ -127,10 +161,25 @@ public final class HostsModel: ObservableObject {
         for client in clients { client.saveCacheNow() }
     }
 
-    /// A `lekora-pair://` link (scanned, pasted or opened). Pairing a computer that's
-    /// already paired replaces its old pairing.
-    public func handlePairingPayload(_ payload: String) {
-        pairing.handlePairingPayload(payload)
+    /// A `lekora-pair://` link was opened. It asks first: the tap may have been on someone else's link, and one
+    /// with a paired instance's id would replace that pairing. (Scanning and pasting in setup go straight to
+    /// `pairing`: that's you doing it.) A newer link takes an older question's place.
+    public func openedPairingLink(_ payload: String) {
+        // Only to word the question; whether the link is safe to use is checked when it's used.
+        guard let link = try? PairingLink.parse(payload, requireTLS: false) else {
+            pairing.handlePairingPayload(payload)  // connects nothing: setup says what's wrong with the link
+            return
+        }
+        question = PairingQuestion(payload: payload,
+                                   replaces: client(for: link.instanceId)?.savedHost?.instanceName,
+                                   place: PairingQuestion.place(link.endpoints))
+    }
+
+    /// Your answer to `question`. One to a question that's no longer there does nothing.
+    func answer(_ asked: PairingQuestion, connect: Bool) {
+        guard question?.id == asked.id else { return }
+        question = nil
+        if connect { pairing.handlePairingPayload(asked.payload) }
     }
 
     /// Asks the computer to revoke this phone, then forgets it here. Returns a message

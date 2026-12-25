@@ -159,6 +159,14 @@ final class StreamingPolishTests: XCTestCase {
         XCTAssertTrue(rendered.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
     }
 
+    func testOnlyWebMailAndPhoneLinksCanBeTapped() {
+        let text = "[web](https://example.com) [mail](mailto:a@example.com) [call](tel:123) "
+            + "[pair](lekora-pair://pair?token=x) [run](shortcuts://run-shortcut?name=x) [file](file:///etc/hosts)"
+        let rendered = LKMessageBubble.markdown(text)
+        XCTAssertEqual(String(rendered.characters), "web mail call pair run file", "the words stay")
+        XCTAssertEqual(rendered.runs.compactMap { $0.link?.scheme }, ["https", "mailto", "tel"])
+    }
+
     func testUnfinishedMarkdownWhileStreamingDoesNotBreak() {
         XCTAssertEqual(String(LKMessageBubble.markdown("**Ramen5").characters), "**Ramen5")
     }

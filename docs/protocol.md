@@ -29,7 +29,7 @@ Upon plugin installation/startup, the plugin starts its WebSocket listener on a 
 ```
 lekora-pair://pair?token=<one_time_token>&instance_id=<instance_id>&endpoints=<url_encoded_csv>&fp=<cert_fingerprint>
 ```
-All connections are encrypted (`wss://`); see `encryption.md`. `fp` is the host certificate's fingerprint, base64url(SHA-256(DER)) without padding. The phone accepts only that certificate and refuses links without `fp` or with plain `ws://` addresses.
+All connections are encrypted (`wss://`); see `encryption.md`. `fp` is the host certificate's fingerprint, base64url(SHA-256(DER)) without padding. The phone accepts only that certificate and refuses links without `fp` or with plain `ws://` addresses. A link opened from outside the app asks the user before anything is sent.
 
 Endpoints include all detected routes:
 - Local LAN (e.g. `wss://192.168.1.50:48123`)

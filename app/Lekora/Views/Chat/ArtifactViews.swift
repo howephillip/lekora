@@ -4,9 +4,31 @@ import WebKit
 // Artifacts (docs/artifacts.md): the card in the chat, the full-screen viewer (versions, edit,
 // ask to change, share as file or PDF) and an agent's list.
 
+/// Where an artifact's page may go. The viewer has no address bar, so another site in the artifact's place could
+/// pass for the artifact: the page itself always stays.
+enum ArtifactNavigation: Equatable {
+    /// Its own page (also a place on it, "#details"), and what it has embedded.
+    case stay
+    /// A tapped web, mail or phone link: Safari, Mail or Phone opens it.
+    case openOutside
+    case refuse
+
+    /// `mainFrame`: false for something embedded, nil for a new window. `home`: the page's made-up address.
+    static func decide(_ url: URL?, tapped: Bool, mainFrame: Bool?, home: String?) -> ArtifactNavigation {
+        guard let url else { return .stay }  // nowhere to go
+        let scheme = url.scheme?.lowercased()
+        if scheme == "https", let home, url.host?.lowercased() == home.lowercased() {
+            return mainFrame == nil ? .refuse : .stay  // made up: there's nothing there for a new window
+        }
+        if mainFrame != nil, scheme == "about" { return .stay }
+        if tapped, LKLinks.opens(url) { return .openOutside }
+        return mainFrame == false ? .stay : .refuse
+    }
+}
+
 /// The sealed web view every artifact is shown in. Scripts run and online content loads (the
-/// owner's choice); tapped links open in Safari, not over the artifact. The only things that come
-/// across are the page's errors and what it keeps in localStorage, which is saved on the Hermes
+/// owner's choice); tapped links open in Safari, and nothing else takes the artifact's place. The only
+/// things that come across are the page's errors and what it keeps in localStorage, which is saved on the Hermes
 /// instance and put back at the next opening (owner, 2026-11-22: cards remember their changes).
 @MainActor
 final class ArtifactWebController: NSObject, ObservableObject, WKNavigationDelegate, WKScriptMessageHandler {
@@ -90,6 +112,7 @@ final class ArtifactWebController: NSObject, ObservableObject, WKNavigationDeleg
 
     /// Each artifact gets its own made-up origin, so it can't read another one's storage.
     private var lastHTML = ""
+    private var home: String?
 
     /// `remembering`: what the page kept last time (an artifact's own page). nil: nothing is kept
     /// (comparisons, lines pages).
@@ -106,7 +129,9 @@ final class ArtifactWebController: NSObject, ObservableObject, WKNavigationDeleg
             scripts.addUserScript(WKUserScript(source: Self.rememberer(remembering), injectionTime: .atDocumentStart,
                                                forMainFrameOnly: true))
         }
-        webView.loadHTMLString(html, baseURL: URL(string: "https://\(artifactId).artifact.lekora.invalid/"))
+        let base = URL(string: "https://\(artifactId).artifact.lekora.invalid/")
+        home = base?.host
+        webView.loadHTMLString(html, baseURL: base)
     }
 
     /// Asks the page to report what it keeps now, if a change is still waiting (before closing).
@@ -185,14 +210,18 @@ final class ArtifactWebController: NSObject, ObservableObject, WKNavigationDeleg
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-        if action.navigationType == .linkActivated, let url = action.request.url,
-           ["http", "https", "mailto", "tel"].contains(url.scheme?.lowercased() ?? "") {
+        switch ArtifactNavigation.decide(action.request.url, tapped: action.navigationType == .linkActivated,
+                                         mainFrame: action.targetFrame?.isMainFrame, home: home) {
+        case .stay:
+            return .allow
+        case .refuse:
+            return .cancel
+        case .openOutside:
             #if os(iOS)
-            await UIApplication.shared.open(url)
+            if let url = action.request.url { await UIApplication.shared.open(url) }
             #endif
             return .cancel
         }
-        return .allow
     }
 }
 

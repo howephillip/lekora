@@ -14,7 +14,8 @@ final class ArtifactPreviews: NSObject, WKNavigationDelegate {
     static let size = CGSize(width: 390, height: 182)
     /// The pictures' name on disk. Changed when older ones can't be trusted: until p3, a drawing that never
     /// finished was kept as that version's picture for good.
-    private static let series = "p3-"
+    nonisolated private static let series = "p3-"
+    nonisolated private static let excerptSeries = "e1-"
 
     /// Lets go of pictures under memory pressure and past about 64 MB; they're still on disk.
     private let memory: NSCache<NSString, UIImage> = {
@@ -31,6 +32,8 @@ final class ArtifactPreviews: NSObject, WKNavigationDelegate {
     private var busy = false
     private var loaded: CheckedContinuation<Void, Never>?
     private var opening: WKNavigation?
+    /// The made-up address of the page being drawn.
+    private var home: String?
     private var turn = 0
     private let folder: URL
     /// How often to look whether a drawing is ready (every 0.3 s).
@@ -92,6 +95,27 @@ final class ArtifactPreviews: NSObject, WKNavigationDelegate {
         }
     }
 
+    /// The instance was forgotten: its pictures and first lines go. Other instances' stay (in memory they're
+    /// simply read from disk again).
+    func forget(instanceId: String) {
+        memory.removeAllObjects()
+        excerpts.removeAllObjects()
+        for file in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        where Self.isKept(file.lastPathComponent, for: instanceId) {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    /// Whether a file here is this instance's: its whole name is looked at, so an instance whose id only starts
+    /// the same isn't touched.
+    nonisolated static func isKept(_ name: String, for instanceId: String) -> Bool {
+        for kind in [series, excerptSeries] where name.hasPrefix("\(kind)\(instanceId)-") {
+            let rest = name.dropFirst(kind.count + instanceId.count + 1)
+            return rest.range(of: #"^art_[^-]+-v[0-9]+\.(png|txt)$"#, options: .regularExpression) != nil
+        }
+        return false
+    }
+
     /// Connected again: drawings that didn't get ready may do now.
     func tryAgain() { unready = [:] }
 
@@ -127,7 +151,7 @@ final class ArtifactPreviews: NSObject, WKNavigationDelegate {
     /// The first lines of code, a document or text, read from the artifact once per version and kept.
     func excerpt(for card: ArtifactCard, gateway: GatewayClient, profileId: String) async -> String? {
         if let sent = card.excerpt, !sent.isEmpty { return sent }
-        let key = "e1-\(gateway.savedHost?.instanceId ?? "x")-\(card.artifact_id)-v\(card.version)"
+        let key = "\(Self.excerptSeries)\(gateway.savedHost?.instanceId ?? "x")-\(card.artifact_id)-v\(card.version)"
         if let known = excerpts.object(forKey: key as NSString) { return known as String }
         let file = folder.appendingPathComponent(key + ".txt")
         if let known = try? String(contentsOf: file, encoding: .utf8) {
@@ -136,6 +160,7 @@ final class ArtifactPreviews: NSObject, WKNavigationDelegate {
         }
         guard let detail = try? await gateway.artifact(card.artifact_id, version: card.version, in: profileId) else { return nil }
         let start = Self.firstLines(detail.content)
+        guard gateway.savedHost != nil else { return start }  // forgotten meanwhile: nothing is kept
         excerpts.setObject(start as NSString, forKey: key as NSString)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try? start.write(to: file, atomically: true, encoding: .utf8)
@@ -166,6 +191,7 @@ final class ArtifactPreviews: NSObject, WKNavigationDelegate {
                    base: URL(string: "https://\(card.artifact_id).artifact.lekora.invalid/"))
         let picture = await isReady(detail.kind) ? await snapshot() : nil
         await open("", base: nil)  // the page's scripts and memory go; it doesn't run on until the next one
+        guard gateway.savedHost != nil else { return .none }  // forgotten meanwhile: nothing is kept
         guard let picture else {
             unready[key] = Date()
             return .none
@@ -181,6 +207,7 @@ final class ArtifactPreviews: NSObject, WKNavigationDelegate {
         let mine = turn
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             loaded = done
+            home = base?.host
             opening = webView.loadHTMLString(html, baseURL: base)
             Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 8_000_000_000)
@@ -225,6 +252,12 @@ final class ArtifactPreviews: NSObject, WKNavigationDelegate {
 
     private func finished(_ navigation: WKNavigation?) {
         if navigation === opening { finishLoading() }
+    }
+
+    /// The picture is of the artifact, not of a site its page goes to. Nobody taps here, so nothing opens outside.
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        ArtifactNavigation.decide(action.request.url, tapped: false, mainFrame: action.targetFrame?.isMainFrame, home: home) == .stay
+            ? .allow : .cancel
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finished(navigation) }
