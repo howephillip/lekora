@@ -156,4 +156,41 @@ final class GroupChatTests: XCTestCase {
         XCTAssertEqual(LKUsageText.tokens(in: 12_400, out: 950), "12k in · 950 out")
         XCTAssertEqual(LKUsageText.short(2_500_000), "2.5M")
     }
+
+    // MARK: - The group's page in words (2026-12-24)
+
+    func testTheButtonSaysWhatIsMissing() {
+        func button(_ name: String, _ picked: Int, new: Bool = true, connected: Bool = true) -> GroupWords.MainButton {
+            .init(isNew: new, name: name, picked: picked, connected: connected)
+        }
+        XCTAssertEqual(button("", 0).title, "Name It and Pick Two Agents")
+        XCTAssertEqual(button("Launch", 0).title, "Pick Two Agents")
+        XCTAssertEqual(button("Launch", 1).title, "Pick One More Agent")
+        XCTAssertEqual(button("  ", 2).title, "Give It a Name")
+        XCTAssertFalse(button("  ", 2).ready)
+        XCTAssertEqual(button("Launch", 2).title, "Create Group")
+        XCTAssertTrue(button("Launch", 2).ready)
+        XCTAssertEqual(button("Launch", 20, new: false).title, "Save")
+        XCTAssertEqual(button("Launch", 2, connected: false).title, "Not Connected")
+        XCTAssertFalse(button("Launch", 2, connected: false).ready)
+    }
+
+    func testOnlyRealChangesNeedSaving() {
+        let group = GroupData(group_id: "g1", name: "Launch", members: ["coder", "writer"])
+        XCTAssertFalse(GroupWords.changed(group, name: " Launch ", members: ["writer", "coder"]))
+        XCTAssertTrue(GroupWords.changed(group, name: "Launch 2", members: ["writer", "coder"]))
+        XCTAssertTrue(GroupWords.changed(group, name: "Launch", members: ["coder"]))
+        XCTAssertFalse(GroupWords.changed(nil, name: " ", members: []))
+        XCTAssertTrue(GroupWords.changed(nil, name: "", members: ["coder"]))
+    }
+
+    func testAMembersSideInWords() async throws {
+        let gateway = try await connected()
+        let details = try await gateway.groupDetails("g1")
+        XCTAssertEqual(GroupWords.side(details.members[0], asked: true, failed: false),
+                       ["fast-model", "3% of 200k context", "Tokens: 12k in · 2k out"])
+        XCTAssertEqual(GroupWords.side(details.members[1], asked: true, failed: false), ["Nothing yet"])
+        XCTAssertEqual(GroupWords.side(nil, asked: false, failed: false), ["Asking Hermes…"])
+        XCTAssertEqual(GroupWords.side(nil, asked: false, failed: true), [])
+    }
 }

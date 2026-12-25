@@ -2,7 +2,8 @@ import SwiftUI
 
 // Group chats (docs/group-chats.md): making and changing a group, and @mentions while writing.
 
-/// New Group, or a group's settings: its name, which agents are in it, and Delete.
+/// New Group, or a group's settings: its name, who's in it, what it cost, each member's side, Status Updates
+/// and Delete. The one button at the bottom says what's still missing.
 struct GroupEditorView: View {
     @ObservedObject var gateway: GatewayClient
     /// nil: a new group.
@@ -11,166 +12,305 @@ struct GroupEditorView: View {
     var created: (GroupData) -> Void = { _ in }
 
     @Environment(\.dismiss) private var dismiss
-    @State private var name = ""
-    @State private var members: [String] = []
-    @State private var saving = false
-    @State private var failure: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var name: String
+    @State private var picked: Set<String>
+    /// The faces to pick from are open (always for a new group).
+    @State private var picking = false
+    /// What's on its way ("Creating…"): everything else waits.
+    @State private var busy: String?
+    @State private var problem: (title: String, words: String)?
     @State private var confirmingDelete = false
+    @State private var addingAgent = false
     @State private var details: GroupDetails?
-    @State private var loadingDetails = false
+    @State private var detailsProblem: String?
+    @State private var toast: LKToast?
 
-    private var canSave: Bool {
-        !name.trimmingCharacters(in: .whitespaces).isEmpty && members.count >= 2 && !saving
+    init(gateway: GatewayClient, group: GroupData?, created: @escaping (GroupData) -> Void = { _ in }) {
+        self.gateway = gateway
+        self.group = group
+        self.created = created
+        _name = State(initialValue: group?.name ?? "")
+        _picked = State(initialValue: Set(group?.members ?? []))
+    }
+
+    private var isConnected: Bool {
+        if case .connected = gateway.state { return true }
+        return false
+    }
+
+    private var instanceName: String { gateway.savedHost?.instanceName ?? "your Hermes instance" }
+
+    /// The picked agents that still exist, in the instance's order.
+    private var members: [String] { gateway.profiles.map(\.profile_id).filter { picked.contains($0) } }
+
+    private let deleting = "Deleting…"
+
+    private var changed: Bool { GroupWords.changed(group, name: name, members: picked) }
+
+    private var button: GroupWords.MainButton {
+        .init(isNew: group == nil, name: name, picked: members.count, connected: isConnected)
     }
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    TextField("Group Name", text: $name)
-                        .textInputAutocapitalization(.words)
-                }
-                Section {
-                    ForEach(gateway.profiles) { profile in
-                        Button {
-                            toggle(profile.profile_id)
-                        } label: {
-                            HStack(spacing: LK.Spacing.md) {
-                                LKAgentAvatar(id: profile.profile_id, palette: gateway.avatarPalettes[profile.profile_id], size: 32)
-                                Text(profile.name)
-                                    .foregroundStyle(.primary)
-                                Spacer()
-                                Image(systemName: members.contains(profile.profile_id) ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(members.contains(profile.profile_id) ? AnyShapeStyle(LK.Palette.accent) : AnyShapeStyle(.tertiary))
-                                    .font(.title3)
-                            }
-                        }
-                        .tint(.primary)
-                        .accessibilityAddTraits(members.contains(profile.profile_id) ? .isSelected : [])
+            LKPage(spacing: LK.Spacing.md) {
+                if group == nil, gateway.profiles.count < 2 {
+                    LKEmpty("A Group Needs Two Agents", "Add another agent, then bring them together here.",
+                            symbol: "person.2", button: "Add an Agent") { addingAgent = true }
+                } else {
+                    nameCard
+                    if !isConnected {
+                        LKNotice(.info, "Not connected to \(instanceName). You can change the group once Lekora can reach it.")
                     }
-                } header: {
-                    Text("Agents")
-                } footer: {
-                    Text("Pick two or more. In the group, @name talks to one agent; without an @mention, everyone answers.")
-                }
-                if let failure {
-                    Section {
-                        Text(failure).foregroundStyle(LK.Palette.danger)
-                    }
-                }
-                if let group {
-                    // How many of Hermes' own notices the group shows (docs/status-updates.md).
-                    StatusUpdatesSection(gateway: gateway, chat: group.key)
-                    detailsSection
-                }
-                if let group {
-                    Section {
-                        Button("Delete Group", role: .destructive) { confirmingDelete = true }
-                    } footer: {
-                        Text("Deletes \(group.name) and its messages, on every phone. The agents themselves stay.")
-                    }
+                    if let group { settings(group) } else { faces }
                 }
             }
+            .animation(LK.Motion.respecting(reduceMotion, LK.Motion.snap), value: picking)
+            .refreshable { await loadDetails() }
             .navigationTitle(group == nil ? "New Group" : "Group")
+            .navigationSubtitle(gateway.savedHost?.instanceName ?? "")
+            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    if saving {
-                        ProgressView()
-                    } else {
-                        Button(group == nil ? "Create" : "Save") { save() }
-                            .disabled(!canSave)
+                if group == nil || changed {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { dismiss() }.disabled(busy != nil)
+                    }
+                } else {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }.disabled(busy != nil)
                     }
                 }
             }
-            .confirmationDialog("Delete \(group?.name ?? "this group")?", isPresented: $confirmingDelete,
-                                titleVisibility: .visible) {
-                Button("Delete Group", role: .destructive) { delete() }
+            .lkToast($toast)
+            .modifier(MainBar(shows: group == nil ? gateway.profiles.count > 1 : changed) {
+                LKPrimaryButton(busy ?? button.title) { save() }
+                    .disabled(!button.ready || busy != nil)
+            })
+            .sheet(isPresented: $addingAgent) {
+                AddAgentView(gateway: gateway, instanceName: instanceName) { made in
+                    picked.formUnion([made.profile_id] + gateway.profiles.prefix(1).map(\.profile_id))
+                }
+            }
+            .alert(problem?.title ?? "", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(problem?.words ?? "")
+            }
+            .task(id: isConnected) { await loadDetails() }
+            // Changed on another phone while this is open: follow it, unless something is being changed here.
+            .onChange(of: group) { old, new in
+                guard let new else { return }
+                if !GroupWords.changed(old, name: name, members: picked) {
+                    name = new.name
+                    picked = Set(new.members)
+                }
+                Task { await loadDetails() }
+            }
+        }
+        .tint(LK.Palette.accent)
+        .interactiveDismissDisabled(busy != nil || changed)
+    }
+
+    /// The bottom button, only while there's something to do with it.
+    private struct MainBar<Bar: View>: ViewModifier {
+        let shows: Bool
+        @ViewBuilder let bar: Bar
+
+        func body(content: Content) -> some View {
+            if shows { content.lkBottomBar { bar } } else { content }
+        }
+    }
+
+    // MARK: - Its name
+
+    private var nameCard: some View {
+        HStack(spacing: 14) {
+            Group {
+                if members.isEmpty {
+                    Image(systemName: "person.3.fill").font(.title2).foregroundStyle(LK.Palette.accent)
+                        .dynamicTypeSize(...DynamicTypeSize.xxLarge)  // stays inside its circle
+                        .frame(width: 60, height: 60)
+                        .background(LK.Palette.accent.opacity(0.14), in: Circle())
+                        .accessibilityHidden(true)
+                } else {
+                    LKGroupAvatar(members: members, palettes: gateway.avatarPalettes, size: 60)
+                }
+            }
+            TextField("Group Name", text: $name)
+                .font(LK.Typography.title)
+                .submitLabel(.done)
+                #if os(iOS)
+                .textInputAutocapitalization(.words)
+                #endif
+                .frame(minHeight: 44)
+                .disabled(busy != nil)
+                .accessibilityLabel("Group name")
+            if group != nil {
+                Image(systemName: "pencil").foregroundStyle(LK.Palette.accent).accessibilityHidden(true)
+            }
+        }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // the whole prompt fits
+        .lkSoftCard()
+    }
+
+    // MARK: - Who's in it
+
+    /// Every agent on the instance as a big face; tap to add it, again to take it out.
+    @ViewBuilder
+    private var faces: some View {
+        if group == nil { LKSectionTitle("Who's in It?", count: members.isEmpty ? nil : members.count) }
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: GroupWords.columns(typeSize)), spacing: 10) {
+            ForEach(gateway.profiles) { profile in
+                let id = profile.profile_id
+                GroupFace(id: id, name: profile.name, palette: gateway.avatarPalettes[id], picked: picked.contains(id)) {
+                    if picked.remove(id) == nil { picked.insert(id) }
+                }
+            }
+        }
+        .disabled(busy != nil)
+        .sensoryFeedback(.selection, trigger: picked)
+        LKSectionNote("In the group, @name talks to one agent. Without an @mention, everyone answers.")
+    }
+
+    // MARK: - A group's settings
+
+    @ViewBuilder
+    private func settings(_ group: GroupData) -> some View {
+        // An agent that was deleted can leave a group with too few: it's read-only until someone joins.
+        let short = gateway.profiles.filter { group.members.contains($0.profile_id) }.count < 2
+        if short {
+            LKNotice(.warning, "This group has fewer than two agents left. Add someone below to keep talking.")
+        }
+        if details != nil || (isConnected && detailsProblem == nil) { costCard }
+        LKHeadRow {
+            LKSectionTitle("Members", count: members.count)
+        } button: {
+            if !short {
+                LKPillButton(picking ? "Show Details" : "Add or Remove",
+                             systemImage: picking ? "list.bullet" : "person.badge.plus") { picking.toggle() }
+                    .disabled(busy != nil)
+                    .fixedSize()  // its words whole, or under the title
+                    .padding(.top, LK.Spacing.md)
+            }
+        }
+        if picking || short {
+            faces
+        } else {
+            LKRowsCard {
+                ForEach(members, id: \.self) { id in memberRow(id) }
+            }
+            if let detailsProblem, details == nil {
+                LKHeadRow {
+                    Text(detailsProblem).font(LK.Typography.footnote).foregroundStyle(.secondary)
+                } button: {
+                    LKPillButton("Try Again") { Task { await loadDetails() } }
+                }
+                .padding(.horizontal, LK.Spacing.xs)
+            }
+        }
+        LKSectionTitle("Notices")
+        LKRowsCard {
+            // How many of Hermes' own notices the group shows (docs/status-updates.md).
+            let current = gateway.statusUpdates(for: group.key)
+            LKMenuRow("Status Updates", "bell", value: ChatSettingsWords.statusUpdates(current)) {
+                Picker("Status Updates", selection: Binding(get: { current }, set: { changeStatusUpdates($0, for: group) })) {
+                    ForEach(ChatSettingsWords.statusUpdatesChoices) { Text($0.title).tag($0.value) }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            }
+        }
+        .disabled(!isConnected)
+        LKSectionNote(ChatSettingsWords.statusUpdatesNote(gateway.statusUpdates(for: group.key)))
+        LKSecondaryButton(busy == deleting ? deleting : "Delete Group", systemImage: "trash", role: .destructive) { confirmingDelete = true }
+            .disabled(!isConnected || busy != nil)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            // On the button, so the question points at it.
+            .confirmationDialog("Delete \(group.name)?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+                Button("Delete Group", role: .destructive) { delete(group) }
             } message: {
                 Text("Its messages are deleted on every phone. The agents stay.")
             }
-            .onAppear {
-                name = group?.name ?? ""
-                members = group?.members ?? []
-            }
-        }
+            .padding(.top, LK.Spacing.lg)
+        LKSectionNote("Deletes the group and its messages, on every phone. The agents themselves stay.")
     }
 
     // MARK: - Details (owner, 2026-11-20): each agent's side of the group, from Hermes
 
-    @ViewBuilder
-    private var detailsSection: some View {
-        Section {
-            if let details {
-                LabeledContent("Cost", value: LKUsageText.cost(details.totals.cost_usd) ?? "—")
-                LabeledContent("Tokens", value: LKUsageText.tokens(in: details.totals.input_tokens,
-                                                                   out: details.totals.output_tokens) ?? "—")
-                ForEach(details.members) { member in
-                    memberRow(member)
-                }
-            } else if loadingDetails {
-                HStack { ProgressView(); Text("Asking Hermes…").foregroundStyle(.secondary) }
-            } else {
-                Text("Details are shown once the group is connected.").foregroundStyle(.secondary)
-            }
-        } header: {
-            Text("Details")
-        } footer: {
-            Text("Each agent has its own side of the group in Hermes, with its own context and cost. Totals add them up.")
+    private var costCard: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Cost So Far").font(LK.Typography.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            Text(LKUsageText.cost(details?.totals.cost_usd) ?? "—")
+                .font(.system(.title, design: .rounded).weight(.bold))
+                .monospacedDigit()
+                .contentTransition(.numericText())
+            Text(LKUsageText.tokens(in: details?.totals.input_tokens, out: details?.totals.output_tokens).map { "Tokens: \($0)" }
+                 ?? "Everyone's cost, added up")
+                .font(LK.Typography.subheadline).foregroundStyle(.secondary)
         }
-        .task(id: group?.group_id) { await loadDetails() }
+        .lkSoftCard(padding: 16)
+        .accessibilityElement(children: .combine)
     }
 
-    private func memberRow(_ member: GroupDetails.Member) -> some View {
-        HStack(alignment: .top, spacing: LK.Spacing.md) {
-            LKAgentAvatar(id: member.profile_id, palette: gateway.avatarPalettes[member.profile_id], size: 30)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack {
-                    Text(gateway.agentName(member.profile_id)).font(LK.Typography.headline)
-                    Spacer()
-                    Text(LKUsageText.cost(member.usage?.cost_usd) ?? "—")
-                        .font(LK.Typography.subheadline.monospacedDigit())
+    private func memberRow(_ id: String) -> some View {
+        let side = details?.members.first { $0.profile_id == id }
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: LK.Spacing.sm))
+            : AnyLayout(HStackLayout(alignment: side == nil ? .center : .top, spacing: LK.Spacing.md))
+        return layout {
+            LKAgentAvatar(id: id, palette: gateway.avatarPalettes[id], size: 44)
+            VStack(alignment: .leading, spacing: 3) {
+                LKHeadRow {
+                    Text(gateway.agentName(id)).font(LK.Typography.headline)
+                } button: {
+                    if let cost = LKUsageText.cost(side?.usage?.cost_usd) {
+                        Text(cost).font(LK.Typography.headline.monospacedDigit())
+                    }
                 }
-                if let title = member.title, !title.isEmpty {
-                    Text("“\(title)”").font(LK.Typography.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                if let title = side?.title, !title.isEmpty {
+                    Text("“\(title)”").font(LK.Typography.subheadline).foregroundStyle(.secondary).lineLimit(3)
                 }
-                Text([member.model?.components(separatedBy: "/").last,
-                      LKUsageText.context(member.usage),
-                      LKUsageText.tokens(in: member.usage?.input_tokens, out: member.usage?.output_tokens)]
-                        .compactMap { $0 }.joined(separator: " · "))
-                    .font(LK.Typography.caption)
-                    .foregroundStyle(.secondary)
+                ForEach(GroupWords.side(side, asked: details != nil, failed: detailsProblem != nil || !isConnected), id: \.self) { line in
+                    Text(line).font(LK.Typography.footnote).foregroundStyle(.secondary)
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .padding(.vertical, 12)
         .accessibilityElement(children: .combine)
     }
 
     private func loadDetails() async {
-        guard let group else { return }
-        loadingDetails = true
-        defer { loadingDetails = false }
-        details = try? await gateway.groupDetails(group.group_id)
+        guard let group, isConnected else { return }
+        do {
+            details = try await gateway.groupDetails(group.group_id)
+            detailsProblem = nil
+        } catch {
+            guard !Task.isCancelled else { return }
+            detailsProblem = "Couldn't get the details: \(error.localizedDescription)"
+            if details != nil { toast = LKToast(text: "Couldn't refresh the details") }
+        }
     }
 
-    private func toggle(_ id: String) {
-        if let index = members.firstIndex(of: id) {
-            members.remove(at: index)
-        } else {
-            members.append(id)
+    // MARK: - Changing it
+
+    private func changeStatusUpdates(_ value: String, for group: GroupData) {
+        Task {
+            if let problem = await gateway.saveStatusUpdates(value, for: group.key) { toast = LKToast(text: problem) }
         }
     }
 
     private func save() {
-        saving = true
-        failure = nil
-        let trimmed = name.trimmingCharacters(in: .whitespaces)
-        // Kept in the host's agent order.
-        let ordered = gateway.profiles.map(\.profile_id).filter { members.contains($0) }
+        LKKeyboard.dismiss()
+        busy = group == nil ? "Creating…" : "Saving…"
+        let trimmed = GroupWords.clean(name)
+        let ordered = members
         Task {
-            defer { saving = false }
+            defer { busy = nil }
             do {
                 if let group {
                     try await gateway.updateGroup(group.group_id, name: trimmed, members: ordered)
@@ -181,23 +321,123 @@ struct GroupEditorView: View {
                     created(made)
                 }
             } catch {
-                failure = error.localizedDescription
+                problem = (group == nil ? "Couldn't Create the Group" : "Couldn't Save the Group", error.localizedDescription)
             }
         }
     }
 
-    private func delete() {
-        guard let group else { return }
-        saving = true
+    private func delete(_ group: GroupData) {
+        busy = deleting
         Task {
-            defer { saving = false }
+            defer { busy = nil }
             do {
                 try await gateway.deleteGroup(group.group_id)
                 dismiss()
             } catch {
-                failure = error.localizedDescription
+                problem = ("Couldn't Delete the Group", error.localizedDescription)
             }
         }
+    }
+}
+
+/// An agent to pick for a group: its face big, its name, a tick when it's in. A wide row at the largest text sizes.
+private struct GroupFace: View {
+    let id: String
+    let name: String
+    let palette: Int?
+    let picked: Bool
+    let action: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: LK.Radius.card, style: .continuous)
+        Button(action: action) {
+            Group {
+                if typeSize.isAccessibilitySize {
+                    HStack(spacing: LK.Spacing.md) {
+                        LKAgentAvatar(id: id, palette: palette, size: 56)
+                        Text(name).font(LK.Typography.headline).multilineTextAlignment(.leading)
+                            .dynamicTypeSize(...DynamicTypeSize.accessibility3)  // words stay whole
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        tick
+                    }
+                    .padding(14)
+                } else {
+                    VStack(spacing: 6) {
+                        LKAgentAvatar(id: id, palette: palette, size: 66)
+                        Text(name).font(LK.Typography.subheadline.weight(.semibold))
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.8)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.top, 14)
+                    .padding(.bottom, 10)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay(alignment: .topTrailing) { tick.padding(8) }
+                }
+            }
+            .foregroundStyle(.primary)
+            .background {
+                shape.fill(LK.Canvas.card)
+                if picked { shape.fill(LK.Palette.accent.opacity(0.14)) }
+            }
+            .overlay { shape.strokeBorder(LK.Palette.accent, lineWidth: picked ? 2 : 0) }
+            .contentShape(shape)
+        }
+        .buttonStyle(.lkPressable)
+        .accessibilityLabel(name)
+        .accessibilityAddTraits(picked ? .isSelected : [])
+        .accessibilityHint(picked ? "Takes it out of the group" : "Adds it to the group")
+    }
+
+    private var tick: some View {
+        Image(systemName: picked ? "checkmark.circle.fill" : "circle")
+            .font(.title3)
+            .foregroundStyle(picked ? AnyShapeStyle(LK.Palette.accent) : AnyShapeStyle(.tertiary))
+            .contentTransition(.symbolEffect(.replace))
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)  // doesn't cover the face
+    }
+}
+
+/// A group's page in words.
+enum GroupWords {
+    /// The one button at the bottom: what it does, or what's still missing.
+    struct MainButton: Equatable {
+        let title: String
+        let ready: Bool
+
+        init(isNew: Bool, name: String, picked: Int, connected: Bool) {
+            let named = !GroupWords.clean(name).isEmpty
+            ready = connected && named && picked >= 2
+            title = !connected ? "Not Connected"
+                : picked == 0 ? (named ? "Pick Two Agents" : "Name It and Pick Two Agents")
+                : picked == 1 ? "Pick One More Agent"
+                : !named ? "Give It a Name"
+                : isNew ? "Create Group" : "Save"
+        }
+    }
+
+    static func clean(_ name: String) -> String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// Something here isn't saved yet.
+    static func changed(_ group: GroupData?, name: String, members: Set<String>) -> Bool {
+        guard let group else { return !clean(name).isEmpty || !members.isEmpty }
+        return clean(name) != group.name || members != Set(group.members)
+    }
+
+    /// Faces in a row: fewer as the text grows, so names stay whole.
+    static func columns(_ size: DynamicTypeSize) -> Int { size.isAccessibilitySize ? 1 : size >= .xxLarge ? 2 : 3 }
+
+    /// A member's side of the group: its model, then how full its memory is and its tokens.
+    static func side(_ member: GroupDetails.Member?, asked: Bool, failed: Bool) -> [String] {
+        guard let member else { return asked ? ["Nothing yet"] : failed ? [] : ["Asking Hermes…"] }
+        let model = member.model?.components(separatedBy: "/").last.flatMap { $0.isEmpty ? nil : $0 }
+        let lines = [model, LKUsageText.context(member.usage),
+                     LKUsageText.tokens(in: member.usage?.input_tokens, out: member.usage?.output_tokens).map { "Tokens: \($0)" }]
+            .compactMap { $0 }
+        return lines.isEmpty ? ["Nothing yet"] : lines
     }
 }
 

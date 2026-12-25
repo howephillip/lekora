@@ -163,4 +163,28 @@ final class AgentLifecycleTests: XCTestCase {
         XCTAssertEqual(phoneB.activeProfileId, "default")
         XCTAssertTrue(phoneB.timeline.entries(for: "bruce").isEmpty)
     }
+
+    // MARK: - Manage Agents in words (2026-12-24)
+
+    func testOnlyTheDefaultAgentStays() {
+        XCTAssertFalse(AgentChoice.canDelete("default"))
+        XCTAssertTrue(AgentChoice.canDelete("bruce"))
+        XCTAssertEqual(AgentChoice.deleteWarning("Bruce", on: "Studio"),
+                       "This deletes the Bruce agent on Studio, including its settings, memory and chats. A backup is saved on the Hermes instance first.")
+    }
+
+    func testTheHeadingCountsWhoShows() {
+        XCTAssertEqual(AgentChoice.heading(on: 1, of: 1), "On This iPhone")
+        XCTAssertEqual(AgentChoice.heading(on: 2, of: 20), "2 of 20 on This iPhone")
+        XCTAssertEqual(AgentChoice.heading(on: 3, of: 3), "All 3 on This iPhone")
+    }
+
+    func testAddAnAgentSaysWhatIsMissing() {
+        XCTAssertEqual(AgentChoice.addButton(name: " ", taken: []).title, "Give It a Name")
+        XCTAssertEqual(AgentChoice.addButton(name: "!!!", taken: []).title, "Use Letters or Numbers")
+        let taken = AgentChoice.addButton(name: "BRUCE", taken: ["default", "bruce"])
+        XCTAssertEqual(taken.title, "That Name Is Taken")
+        XCTAssertFalse(taken.ready)
+        XCTAssertTrue(AgentChoice.addButton(name: "Research Assistant", taken: ["bruce"]).ready)
+    }
 }
