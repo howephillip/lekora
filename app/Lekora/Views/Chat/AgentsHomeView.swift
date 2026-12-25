@@ -724,7 +724,7 @@ public struct AgentsHomeView: View {
             .disabled(connectedClients.isEmpty)
         } else {
             Menu {
-                Button("Add Agent", systemImage: "person.badge.plus") { addingAgentOn = hosts.clients.first }
+                Button("Add an Agent", systemImage: "person.badge.plus") { addingAgentOn = hosts.clients.first }
                 Button("New Group", systemImage: "person.3") { newGroupOn = hosts.clients.first }
                     .disabled((hosts.clients.first?.profiles.count ?? 0) < 2)
             } label: {
