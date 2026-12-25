@@ -26,6 +26,12 @@ A message you send either reaches your agent once, or stays on the phone and say
 - **Forgetting an instance** deletes its waiting messages and unsent text; the question says how many are waiting.
 - **A voice reply cut off by a restart** shows its text with a short explanation instead of loading for ever.
 
+## In the plugin
+- **One dead phone holds up nobody.** Each connection has its own queue and its own writer; saving a message and giving it to the agent never wait for a phone. A connection that takes nothing for 60 seconds is dropped. Of a reply being written, a slow phone gets only the latest version.
+- **The agent gets a chat's messages in the order they were sent**, also a text right after a photo or voice note, whose file is read first. None waits more than 10 seconds for the one before it. Other chats don't wait.
+- **When Hermes stops,** messages just saved are still given to the agent (at most 3 seconds).
+- **Known, both rare:** if Hermes is killed or the power fails right after a message is saved, the agent may not get it although the phone shows it as sent. If the agent can't take a message while the phone is offline, the phone doesn't hear about it.
+
 ## Protocol
 - `hello.ack` adds `resend_safe: true`: the plugin remembers every `chat.send` id for good, in its store, so sending one again is harmless. Without it the app never repeats a message by itself.
 - After the messages that follow `hello.ack`, the plugin sends `replay.done` `{ "rev": 380 }` (only to phones that sent `since_rev`). Only then does the phone save "I have everything up to 380". With `replay: "recent"` it swaps its old messages for the new ones at that moment, not before. For a plugin without `resend_safe` the app asks for an empty `history.page` right after `hello`; requests are answered in order, so its answer marks the same point.
@@ -37,5 +43,5 @@ A message you send either reaches your agent once, or stays on the phone and say
 - **Phone**, next to the chat cache and with the same protection: `outbox-<instance>.json` (each message with its `instance_id`, `profile_id`, id, text, files, voice details and state), `drafts-<instance>.json`, and `Outgoing/<instance>/<message id>/` with the copies of files still to be sent (not in backups). A message leaves the outbox when its `client_id` comes back. Each message is read on its own, whichever version of the app wrote it; what can't be understood is set aside as `outbox-<instance>.unreadable-….json`, and nothing is written over an outbox that can't be read yet.
 
 ## Tests
-- Plugin: `test_delivery.py`.
+- Plugin: `test_delivery.py`, `test_dead_phones_and_order.py`.
 - App: `MessageDeliveryTests` in `AutoReconnectTests.swift`, against `FakeHost` (with and without `resend_safe`).

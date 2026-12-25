@@ -23,6 +23,9 @@ _GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX_MESSAGE_BYTES = 1 << 20
 MAX_HEADER_BYTES = 8192
 HANDSHAKE_TIMEOUT = 5.0
+# A connection that takes nothing for this long is dead (a phone that lost its network says nothing).
+STALLED_AFTER = 60.0
+CLOSE_FRAME_WAIT = 1.0
 
 OP_CONT, OP_TEXT, OP_BINARY, OP_CLOSE, OP_PING, OP_PONG = 0x0, 0x1, 0x2, 0x8, 0x9, 0xA
 
@@ -80,8 +83,9 @@ class ServerConnection:
         if not self._close_sent:
             self._close_sent = True
             with contextlib.suppress(Exception):
-                await self._write_frame(
-                    OP_CLOSE, struct.pack(">H", code) + reason.encode("utf-8")[:120], force=True)
+                # Limited: on a stalled connection it would wait behind what's still on its way.
+                await asyncio.wait_for(self._write_frame(
+                    OP_CLOSE, struct.pack(">H", code) + reason.encode("utf-8")[:120], force=True), CLOSE_FRAME_WAIT)
         await self._finish(ConnectionClosed(code, reason))
 
     # ---- internals ---------------------------------------------------------
@@ -97,8 +101,9 @@ class ServerConnection:
         if not self._close_sent:
             self._close_sent = True
             with contextlib.suppress(Exception):
-                await self._write_frame(
-                    OP_CLOSE, struct.pack(">H", code) + reason.encode("utf-8")[:120], force=True)
+                # Limited: on a stalled connection it would wait behind what's still on its way.
+                await asyncio.wait_for(self._write_frame(
+                    OP_CLOSE, struct.pack(">H", code) + reason.encode("utf-8")[:120], force=True), CLOSE_FRAME_WAIT)
         with contextlib.suppress(Exception):
             await asyncio.wait_for(self._discard_incoming(4 * self._max), 1.0)
         await self._finish(ConnectionClosed(code, reason))
@@ -124,7 +129,10 @@ class ServerConnection:
                 raise self._closed or ConnectionClosed(1006)
             try:
                 self._w.write(header + payload)
-                await self._w.drain()
+                await asyncio.wait_for(self._w.drain(), STALLED_AFTER)
+            except asyncio.TimeoutError as exc:  # before OSError: from Python 3.11 it is one
+                self._w.transport.abort()
+                raise ConnectionClosed(1006, "the connection stalled") from exc
             except (ConnectionError, OSError) as exc:
                 raise ConnectionClosed(1006, str(exc)) from exc
 
@@ -139,8 +147,12 @@ class ServerConnection:
         if not self._w.is_closing():
             with contextlib.suppress(Exception):
                 self._w.close()
-        with contextlib.suppress(Exception):
+        try:
             await asyncio.wait_for(self._w.wait_closed(), 2)
+        except asyncio.TimeoutError:
+            self._w.transport.abort()  # what's still on its way isn't going to arrive
+        except Exception:
+            pass
 
     async def _read_frame(self) -> tuple[bool, int, bytes]:
         b1, b2 = await self._r.readexactly(2)
@@ -182,7 +194,8 @@ class ServerConnection:
                     if not self._close_sent:
                         self._close_sent = True
                         with contextlib.suppress(Exception):
-                            await self._write_frame(OP_CLOSE, data[:2], force=True)
+                            await asyncio.wait_for(
+                                self._write_frame(OP_CLOSE, data[:2], force=True), CLOSE_FRAME_WAIT)
                     await self._finish(ConnectionClosed(code, reason))
                     return
                 elif op in (OP_TEXT, OP_BINARY, OP_CONT):
@@ -247,9 +260,9 @@ class WSServer:
         self._server.close()
 
     async def wait_closed(self) -> None:
-        for c in list(self._conns):
-            with contextlib.suppress(Exception):
-                await c.close(1001, "server shutting down")
+        # All at once: a dead one takes its few seconds, and the others don't wait for it.
+        await asyncio.gather(*(c.close(1001, "server shutting down") for c in list(self._conns)),
+                             return_exceptions=True)
         await self._server.wait_closed()
 
 

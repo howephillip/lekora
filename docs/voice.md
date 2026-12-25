@@ -130,6 +130,6 @@ Owner's choice (2026-11-13): to cut the wait for the voice (1–2.3 s for the fi
 - **App** (`HearingRepliesTests`): sentences spoken as they arrive (nothing twice, the rest at the end), Markdown and code cleaned, speeds, settings loaded/saved/followed from another phone, Hermes' speech fetched.
 
 ## Tests (voice notes)
-- **Plugin:** a voice chat.send is stored with its details and handed to Hermes as a voice message; Hermes' transcript line is attached to the latest voice note (and every phone updated) instead of being shown; ordinary messages that start with 🎙️ but don't follow a voice note are left alone.
+- **Plugin:** a voice chat.send is stored with its details and handed to Hermes as a voice message; Hermes' transcript line is attached to the voice note it belongs to (of several sent within a minute, the oldest without one; every phone updated) instead of being shown; ordinary messages that start with 🎙️ but don't follow a voice note are left alone.
 - **App:** sending a voice note (upload + details), the transcript arriving on the bubble, decoding and caching voice details, waveform from a recording.
 - **Simulator** with the real plugin and a stand-in Hermes that echoes a transcript: record (simulator microphone), play, scrub, transcript under the bubble.

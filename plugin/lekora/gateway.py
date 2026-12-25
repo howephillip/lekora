@@ -20,7 +20,7 @@ import time
 import traceback
 import uuid
 from pathlib import Path
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
@@ -57,6 +57,11 @@ PROTO_VERSION = 1
 AUTH_TIMEOUT_SECONDS = 5.0
 HEARTBEAT_SECONDS = 30.0
 SENT_REVS_LIMIT = 512
+# A chat's messages reach the agent in the order they were sent, but none waits longer than this for the
+# one before it (docs/message-delivery.md).
+HANDOVER_WAIT = 10.0
+# Voice notes sent within this many seconds of each other are matched to Hermes' transcripts in order.
+NOTES_TOGETHER = 60.0
 # Chat history (docs/chat-history.md)
 RECENT_PER_PROFILE = 50   # a phone with no cache gets each agent's newest 50 messages
 MAX_CHANGES_REPLAY = 1000  # more changes than this waiting: send the recent ones instead
@@ -76,20 +81,79 @@ MAX_INSTANCE_NAME = 40
 MAX_USER_NAME = 80
 
 
+@dataclass(eq=False)
+class _Outgoing:
+    text: str
+    sent: asyncio.Future
+    key: Optional[str] = None
+
+
 @dataclass(eq=False)  # identity hashing: connections live in a set
 class _Conn:
+    """A phone's connection. Everything for it goes in its own queue, written by its own task: a phone
+    that lost its network without a word never holds up the agents or the other phones."""
     ws: ServerConnection
     device_id: Optional[str] = None
     # Highest change number (rev) the replay covered; live messages at or below it aren't sent twice.
     sent_rev: int = 0
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    # The change number last sent of each recent message (seq). Two messages saved at the same
-    # moment may be sent in either order: both go out, but never an older version of one after a newer.
+    # The change number last sent of each recent message (seq): never an older version after a newer.
     sent_revs: "OrderedDict[int, int]" = field(default_factory=OrderedDict)
+    queue: "deque[_Outgoing]" = field(default_factory=deque)
+    _unsent: dict[str, _Outgoing] = field(default_factory=dict)  # by key, only those still in the queue
+    _wake: asyncio.Event = field(default_factory=asyncio.Event)
+    _ended: Optional[ConnectionClosed] = None
 
     @property
     def authed(self) -> bool:
         return self.device_id is not None
+
+    def push(self, text: str, key: Optional[str] = None) -> asyncio.Future:
+        """Queues ``text`` and returns at once; the result is done when it's written, or fails with
+        ConnectionClosed. With a ``key``, it takes the place of an unsent one with the same key: of a reply
+        being written, a slow connection only needs the latest version."""
+        waiting = self._unsent.get(key) if key else None
+        if waiting is not None:
+            waiting.text = text
+            return waiting.sent
+        out = _Outgoing(text, asyncio.get_running_loop().create_future(), key)
+        out.sent.add_done_callback(lambda done: done.cancelled() or done.exception())  # nobody has to look
+        if self._ended is not None:
+            out.sent.set_exception(self._ended)
+            return out.sent
+        self.queue.append(out)
+        if key:
+            self._unsent[key] = out
+        self._wake.set()
+        return out.sent
+
+    async def write(self) -> None:
+        """Sends what's queued, in order, until the connection ends."""
+        current: Optional[_Outgoing] = None
+        why = ConnectionClosed(1006)
+        try:
+            while True:
+                while self.queue:
+                    current = self.queue.popleft()
+                    if current.key:
+                        self._unsent.pop(current.key, None)
+                    await self.ws.send(current.text)
+                    if not current.sent.done():
+                        current.sent.set_result(None)
+                    current = None
+                self._wake.clear()
+                await self._wake.wait()
+        except ConnectionClosed as exc:
+            why = exc
+        except Exception as exc:
+            log.error("Lekora: couldn't write to a phone: %s", _what_failed(exc))
+            why = ConnectionClosed(1011, "write failed")
+        finally:
+            self._ended = why
+            for out in ([current] if current else []) + list(self.queue):
+                if not out.sent.done():
+                    out.sent.set_exception(why)
+            self.queue.clear()
+            self._unsent.clear()
 
 
 MCP_REQUESTS = ("mcp.all", "mcp.catalog", "mcp.registry.search", "mcp.add", "mcp.copy", "mcp.enable", "mcp.remove",
@@ -143,8 +207,10 @@ class Gateway:
         self.kanban: Optional[Any] = None      # Kanban: Hermes' board (docs/kanban.md)
         self.schedules: Optional[Any] = None   # Schedules: agents' Hermes cron jobs (docs/scheduler.md)
         self.chats: Optional[Any] = None       # ChatSessions: past chats (docs/chats.md)
-        # The voice note waiting for Hermes' transcript, per chat (docs/voice.md).
-        self._awaiting_transcript: dict[str, int] = {}
+        # The voice notes waiting for Hermes' transcript, per chat, oldest first: (seq, when) (docs/voice.md).
+        self._awaiting_transcript: dict[str, list[tuple[int, float]]] = {}
+        # The last message of each chat still being given to the agent; the next one waits for it.
+        self._handing: dict[str, asyncio.Task] = {}
         self._dispatch = dispatch
         self._profiles = profiles
         self._endpoints = endpoints
@@ -196,10 +262,17 @@ class Gateway:
     async def stop(self) -> None:
         if self._server is not None:
             self._server.close()
+            await self._wait_briefly([conn.queue[-1].sent for conn in self._conns if conn.queue], 1.0)
             await self._server.wait_closed()
             self._server = None
+        await self._wait_briefly(list(self._handing.values()), 3.0)  # saved, so the agent should get them
         for t in list(self._tasks):
             t.cancel()
+
+    @staticmethod
+    async def _wait_briefly(what: list, seconds: float) -> None:
+        if what:
+            await asyncio.wait(what, timeout=seconds)
 
     # ---- envelopes ---------------------------------------------------------
 
@@ -218,8 +291,14 @@ class Gateway:
         return json.dumps(env)
 
     async def _send(self, conn: _Conn, text: str) -> None:
-        async with conn.lock:
-            await conn.ws.send(text)
+        """An answer to this phone; waits until it's written. For all phones: ``_tell_phones``."""
+        await conn.push(text)
+
+    def _tell_phones(self, payload: str, but: Optional[_Conn] = None, key: Optional[str] = None) -> None:
+        """To every connected phone (``but`` one), without waiting for any of them."""
+        for conn in list(self._conns):
+            if conn is not but and conn.authed and self.store.is_device_active(conn.device_id):
+                conn.push(payload, key)
 
     @staticmethod
     def _message_data(seq: int, role: str, text: str, rev: int,
@@ -491,7 +570,7 @@ class Gateway:
             except Exception:
                 log.exception("Lekora: voice reply failed")
         await self._broadcast_ephemeral(self._envelope(
-            "chat.draft", {"draft_id": draft_id, "text": text}, profile_id=profile_id))
+            "chat.draft", {"draft_id": draft_id, "text": text}, profile_id=profile_id), key=f"draft {draft_id}")
         if text and self.voice_replies is not None:
             await self._follow_reply(profile_id, draft_id, text, False)
         if text:
@@ -507,12 +586,8 @@ class Gateway:
             data["speaker"] = speaker
         await self._broadcast_ephemeral(self._envelope("chat.typing", data, profile_id=chat))
 
-    async def _broadcast_ephemeral(self, payload: str) -> None:
-        for conn in list(self._conns):
-            if not conn.authed or not self.store.is_device_active(conn.device_id):
-                continue
-            with contextlib.suppress(ConnectionClosed):
-                await self._send(conn, payload)
+    async def _broadcast_ephemeral(self, payload: str, key: Optional[str] = None) -> None:
+        self._tell_phones(payload, key=key)
 
     async def _broadcast(self, ev, draft_id: Optional[str] = None) -> None:
         if ev is None:
@@ -529,30 +604,28 @@ class Gateway:
             delegation=ev.payload.get("delegation"), speaker=ev.payload.get("speaker"),
             notice=ev.payload.get("notice"), from_app=ev.payload.get("from_app")),
             profile_id=ev.profile_id)
+        # Queued in the order they were saved, and nothing here waits for a phone.
         for conn in list(self._conns):
             if not conn.authed:
                 continue
-            try:
-                if not self.store.is_device_active(conn.device_id):
-                    # Revoked from the CLI while connected: send nothing more, drop it.
-                    await conn.ws.close(1008, "AUTH_FAILED")
-                    continue
-                async with conn.lock:
-                    if ev.rev <= max(conn.sent_rev, conn.sent_revs.get(ev.seq, 0)):
-                        continue  # already delivered, by the replay or as a newer version
-                    await conn.ws.send(payload)
-                    conn.sent_revs[ev.seq] = ev.rev
-                    conn.sent_revs.move_to_end(ev.seq)
-                    while len(conn.sent_revs) > SENT_REVS_LIMIT:
-                        conn.sent_revs.popitem(last=False)
-            except ConnectionClosed:
-                pass
+            if not self.store.is_device_active(conn.device_id):
+                # Revoked from the CLI while connected: send nothing more, drop it.
+                self._spawn(conn.ws.close(1008, "AUTH_FAILED"))
+                continue
+            if ev.rev <= max(conn.sent_rev, conn.sent_revs.get(ev.seq, 0)):
+                continue  # already delivered, by the replay or as a newer version
+            conn.push(payload)
+            conn.sent_revs[ev.seq] = ev.rev
+            conn.sent_revs.move_to_end(ev.seq)
+            while len(conn.sent_revs) > SENT_REVS_LIMIT:
+                conn.sent_revs.popitem(last=False)
 
     # ---- connection handling -----------------------------------------------
 
     async def _handle(self, ws: ServerConnection) -> None:
         conn = _Conn(ws)
         self._conns.add(conn)
+        writing = asyncio.create_task(conn.write())
         deadline = time.monotonic() + self.auth_timeout
         try:
             while True:
@@ -579,6 +652,7 @@ class Gateway:
             pass
         finally:
             self._conns.discard(conn)
+            writing.cancel()
             for profile_id, owner in list(self._live_owner.items()):
                 if owner is conn:  # the phone went away mid-call: end its live call
                     self._spawn(self._live_end(profile_id))
@@ -827,14 +901,14 @@ class Gateway:
         # created or deleted: then the list is about to change.
         ack["profiles"], ack["profile_op_running"] = self._profiles(), self._profile_ops > 0
         self._profile_ops_told = self._profile_ops_told or ack["profile_op_running"]
-        # Hold the connection lock so live broadcasts queue behind the replay.
-        async with conn.lock:
-            conn.sent_rev = max([rev_now] + [e.rev for e in replay])
-            await conn.ws.send(self._envelope("hello.ack", ack, msg_id=msg_id))
-            for ev in replay:
-                await conn.ws.send(self._event_json(ev))
-            if since_rev is not None:
-                await conn.ws.send(self._envelope("replay.done", {"rev": conn.sent_rev}, msg_id=msg_id))
+        # Queued in one go, so live messages come after the replay.
+        conn.sent_rev = max([rev_now] + [e.rev for e in replay])
+        last = conn.push(self._envelope("hello.ack", ack, msg_id=msg_id))
+        for ev in replay:
+            last = conn.push(self._event_json(ev))
+        if since_rev is not None:
+            last = conn.push(self._envelope("replay.done", {"rev": conn.sent_rev}, msg_id=msg_id))
+        await last
 
     async def _already_received(self, conn: _Conn, client_id: Optional[str]) -> bool:
         """A message sent again after a lost connection (docs/message-delivery.md): the agent doesn't get
@@ -915,16 +989,23 @@ class Gateway:
             with _agent_still_gets_it("updating the waiting cards"):
                 await self.prompts.user_message(profile_id, text)
         if voice:
-            self._awaiting_transcript[profile_id] = seq
+            self._awaiting_transcript.setdefault(profile_id, []).append((seq, time.monotonic()))
         if self.voice_replies is not None:
             with _agent_still_gets_it("preparing the voice reply"):
                 self.voice_replies.user_message(profile_id, bool(voice), bool(data.get("hands_free")))
         heard = data.get("heard") if bool(data.get("hands_free")) and isinstance(data.get("heard"), str) else None
         task = asyncio.create_task(self._run_dispatch(conn, msg_id, profile_id, for_agent, attachments,
                                                       spoken=bool(data.get("hands_free")) and not voice,
-                                                      in_call=bool(data.get("hands_free")), heard=heard))
+                                                      in_call=bool(data.get("hands_free")), heard=heard,
+                                                      after=self._handing.get(profile_id)))
         self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        self._handing[profile_id] = task
+        task.add_done_callback(lambda done: self._handed(profile_id, done))
+
+    def _handed(self, profile_id: str, task: asyncio.Task) -> None:
+        self._tasks.discard(task)
+        if self._handing.get(profile_id) is task:
+            del self._handing[profile_id]
 
     def _known_profile(self, profile_id: Any, msg_id: Optional[str]) -> str:
         """An agent's id, or a group's chat (docs/group-chats.md)."""
@@ -1096,11 +1177,7 @@ class Gateway:
             return
         payload = self._envelope("chat.read", {"seq": self.store.read_marker(profile_id)},
                                  profile_id=profile_id)
-        for other in list(self._conns):
-            if other is conn or not other.authed or not self.store.is_device_active(other.device_id):
-                continue
-            with contextlib.suppress(ConnectionClosed):
-                await self._send(other, payload)
+        self._tell_phones(payload, but=conn)
 
     async def _status_updates_set(self, conn: _Conn, msg_id: Optional[str], profile_id: Any, data: dict) -> None:
         """A chat's Status Updates setting (docs/status-updates.md): saved here, told to every phone."""
@@ -1113,11 +1190,7 @@ class Gateway:
         await self._send(conn, self._envelope("status_updates.set.result", {"value": value},
                                               msg_id=msg_id, profile_id=chat))
         payload = self._envelope("status_updates.changed", {"value": value}, profile_id=chat)
-        for other in list(self._conns):
-            if other is conn or not other.authed or not self.store.is_device_active(other.device_id):
-                continue
-            with contextlib.suppress(ConnectionClosed):
-                await self._send(other, payload)
+        self._tell_phones(payload, but=conn)
 
     def _spawn(self, coro) -> None:
         task = asyncio.create_task(coro)
@@ -1184,9 +1257,17 @@ class Gateway:
         return {"duration": duration, "waveform": waveform}
 
     async def attach_transcript(self, profile_id: str, text: str) -> bool:
-        """Hermes' transcript of the latest voice note in this chat goes on that message
-        (every phone updated) instead of showing as its own line. False if none is waiting."""
-        seq = self._awaiting_transcript.pop(profile_id, None)
+        """Hermes' transcript of a voice note in this chat goes on that message (every phone updated)
+        instead of showing as its own line. False if none is waiting.
+
+        Hermes doesn't say which note it heard, but hears them in order: of several sent together it's the
+        oldest. It says nothing about a note it couldn't make out, so one left over from earlier doesn't
+        count: it would take the words of the next."""
+        waiting = self._awaiting_transcript.pop(profile_id, [])
+        waiting = [note for note in waiting if waiting[-1][1] - note[1] <= NOTES_TOGETHER]
+        seq = waiting.pop(0)[0] if waiting else None
+        if waiting:
+            self._awaiting_transcript[profile_id] = waiting
         event = self.store.get_event(seq) if seq is not None else None
         if event is None or not event.payload.get("voice"):
             return False
@@ -1297,11 +1378,7 @@ class Gateway:
                 await self._send(conn, self._envelope(type_ + ".result", result, msg_id=msg_id, profile_id=profile_id))
                 # Every other phone drops it too.
                 gone = self._envelope("chat.deleted", {"session_id": session_id}, profile_id=profile_id)
-                for other in list(self._conns):
-                    if other is conn or not other.authed or not self.store.is_device_active(other.device_id):
-                        continue
-                    with contextlib.suppress(ConnectionClosed):
-                        await self._send(other, gone)
+                self._tell_phones(gone, but=conn)
                 return
             elif type_ == "chat.rename":
                 # Owner, 2026-12-24: any chat, from any app, renamed with Hermes' own title setter.
@@ -1312,11 +1389,7 @@ class Gateway:
                 await self._send(conn, self._envelope(type_ + ".result", result, msg_id=msg_id, profile_id=profile_id))
                 # Every phone shows the new name (this one too: its other screens update from it).
                 renamed = self._envelope("chat.renamed", result, profile_id=profile_id)
-                for other in list(self._conns):
-                    if not other.authed or not self.store.is_device_active(other.device_id):
-                        continue
-                    with contextlib.suppress(ConnectionClosed):
-                        await self._send(other, renamed)
+                self._tell_phones(renamed)
                 return
             else:
                 try:
@@ -1762,11 +1835,7 @@ class Gateway:
                 result = {"settings": settings}
                 # Every other phone uses the new voice straight away.
                 payload = self._envelope("voice.settings.changed", result, profile_id=profile_id)
-                for other in list(self._conns):
-                    if other is conn or not other.authed or not self.store.is_device_active(other.device_id):
-                        continue
-                    with contextlib.suppress(ConnectionClosed):
-                        await self._send(other, payload)
+                self._tell_phones(payload, but=conn)
             else:
                 try:
                     seq = int(data.get("seq"))
@@ -1829,11 +1898,7 @@ class Gateway:
         # Every other phone shows the new name straight away.
         payload = self._envelope("instance.changed", {"instance_name": name,
                                                       "user_name": self.store.get_user_name()})
-        for other in list(self._conns):
-            if other is conn or not other.authed or not self.store.is_device_active(other.device_id):
-                continue
-            with contextlib.suppress(ConnectionClosed):
-                await self._send(other, payload)
+        self._tell_phones(payload, but=conn)
 
     async def _user_name_set(self, conn: _Conn, msg_id: Optional[str], data: dict) -> None:
         """What this instance's agents call you (docs/your-name.md); "" clears it."""
@@ -1849,26 +1914,22 @@ class Gateway:
         await self._send(conn, self._envelope("user.name.set.result", {"user_name": name}, msg_id=msg_id))
         payload = self._envelope("instance.changed", {"instance_name": self.store.get_instance_name(),
                                                       "user_name": name})
-        for other in list(self._conns):
-            if other is conn or not other.authed or not self.store.is_device_active(other.device_id):
-                continue
-            with contextlib.suppress(ConnectionClosed):
-                await self._send(other, payload)
+        self._tell_phones(payload, but=conn)
 
     async def broadcast_profiles(self) -> None:
         """Tell every connected phone the agent list changed."""
         payload = self._envelope("profiles.changed", {"profiles": self._profiles(),
                                                       "profile_op_running": self._profile_ops > 0})
-        for conn in list(self._conns):
-            if not conn.authed or not self.store.is_device_active(conn.device_id):
-                continue
-            with contextlib.suppress(ConnectionClosed):
-                await self._send(conn, payload)
+        self._tell_phones(payload)
 
     async def _run_dispatch(self, conn: _Conn, msg_id: Optional[str],
                             profile_id: str, text: str, files: Optional[list] = None,
-                            spoken: bool = False, in_call: bool = False, heard: Optional[str] = None) -> None:
+                            spoken: bool = False, in_call: bool = False, heard: Optional[str] = None,
+                            after: Optional[asyncio.Task] = None) -> None:
         try:
+            if after is not None and not after.done():
+                # A photo or voice note is read from disk first; the text sent after it stays after it.
+                await asyncio.wait({after}, timeout=HANDOVER_WAIT)
             extra: dict[str, Any] = {}
             if files:  # only when needed: bridges from before take (profile, text, id)
                 extra["files"] = files
