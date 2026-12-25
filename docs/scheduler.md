@@ -34,3 +34,10 @@ Owner's request (2026-11-15): schedule what agents do, with simple pickers and p
 - **Offline:** needs the instance; offline it says so.
 - **Protocol:** `protocol.md` §21.
 - **Tests:** plugin `test_schedules.py` (stand-in Hermes: list, preview, create with Lekora delivery, edit, pause/resume, run now, delete, history and output, refusals, change watching, gateway messages) and `test_schedules_hermes.py` (the same against Hermes' real cron code in a throwaway Hermes home); app `ScheduleTests` (what goes in which part of the list and in what order, search, times in plain words, the form makes and changes only what it should, the pickers make the right Hermes schedule, every action, live refresh). Simulator: menu, list, create with pickers and words, advanced, run history.
+
+## Adding and editing without surprises (2026-12-24)
+- **A lost reply:** Lekora says the cron job may have been added. "Check and Add" looks at the agent's list first, so it never runs twice (`protocol.md`, "Trying again").
+- **Editing** sends only what you changed. If the same thing was changed elsewhere meanwhile, both are shown and you choose which stays.
+- **The page** loads again when the connection returns; an open editor stays as it is.
+- **Cancel** asks "Discard your changes?" when something was typed or changed.
+- **Model:** picked from the list tasks use, or typed as an ID. With the updated plugin the job also keeps the model's provider.

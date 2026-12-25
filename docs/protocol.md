@@ -441,6 +441,8 @@ Requests with `profile_id` set, answered with `<type>.result`:
 - `chat.resume` `{session_id}` → `chat.resume.result` `{session_id}`: the plugin sends Hermes' own `/resume <id>`. Error `UNKNOWN_CHAT` for a conversation that isn't this agent's.
 
 ## 20. Board (spec: `kanban.md`)
+
+**Trying again.** `kanban.create`, `kanban.comment`, `kanban.answer`, `kanban.attach` and `schedule.create` take `request_id?` (8 to 100 characters, the same on every try of one form). The plugin does a request once and answers a repeat with the first result; refusals aren't remembered. It keeps the newest 200 in memory. An older plugin ignores the field, so the app also looks at the list before it sends again.
 No `profile_id`: boards are shared by every agent on the instance. `board` is a board slug; omitted or empty means Hermes' current (main) board. Times are seconds since 1970. Fields marked † are new with the rebuilt Board: an older plugin leaves them out, and answers the message types marked † with `INVALID_MESSAGE`.
 
 **Reading**
@@ -480,8 +482,8 @@ Errors: `KANBAN_UNAVAILABLE` (Hermes without a board, or without that feature), 
 - `schedules.list` `{}` (no `profile_id`: every agent's) → `schedules.list.result` `{jobs: [job]}`. A job: `{id, profile_id, name, prompt, schedule: {kind: cron|interval|once, display, expr?, minutes?, run_at?}, state (scheduled|paused|completed|error|running), enabled, next_run_at?, last_run_at?, last_status?, last_error?, deliver, repeat: {times?, completed}, model?, skills: [], script: bool}` (times ISO 8601 with offset).
 - `schedule.preview` `{schedule}` → `{kind, display, expr?, minutes?, run_at?, next: [ISO…] (up to 3)}`; error `INVALID_SCHEDULE` with Hermes' hint.
 - `schedule.draft` `{description}` (up to 2000 characters) → `{name?, prompt, schedule, preview}` (preview as `schedule.preview`): a cron job drafted by Hermes' model from the user's words; nothing is created. Errors `DRAFT_UNAVAILABLE`, `DRAFT_FAILED`.
-- `schedule.create` `{name?, prompt, schedule, deliver? ("lekora" = this agent's Lekora chat, the default; "local"; or a Hermes target), repeat? (int), model?, skills?}` → `{job}`.
-- `schedule.update` `{job_id, changes: {name?, prompt?, schedule?, deliver?, repeat? (null = forever), model? (null = default), skills?}}` → `{job}`.
+- `schedule.create` `{name?, prompt, schedule, deliver? ("lekora" = this agent's Lekora chat, the default; "local"; or a Hermes target), repeat? (int), model?, provider?, skills?, request_id?}` → `{job}`.
+- `schedule.update` `{job_id, changes: {name?, prompt?, schedule?, deliver?, repeat? (null = forever), model? (null = default), skills?}, provider?}` → `{job}`. `provider` goes with a changed `model` ("" = none chosen); it sits beside `changes` because an older plugin refuses changes it doesn't know.
 - `schedule.pause` / `schedule.resume` / `schedule.run` `{job_id}` → `{job}` (`schedule.run`: the next scheduler tick; refused while paused).
 - `schedule.delete` `{job_id}` → `{job_id}`.
 - `schedule.runs` `{job_id}` → `{runs: [{id, started_at, ended_at?, status: ok|failed|running, title}]}`, newest first (up to 30).
@@ -520,7 +522,7 @@ A group's chat key is `group:<group_id>`; it is used as `profile_id` on every me
 - `skill.install` `{identifier}` → `{skill}`; error `INSTALL_REFUSED` with Hermes' reason.
 - `skill.remove` `{name}` → `{name, backup?}`.
 - `skill.draft` `{description}` → `{name, description, category?, content}` (nothing saved).
-- `skill.save` `{name, content, category?, create: bool}` → `{skill}`; errors `INVALID_SKILL`, `SKILL_EXISTS`, `UNKNOWN_SKILL`.
+- `skill.save` `{name, content, category?, create: bool, base?}` → `{skill}`; errors `INVALID_SKILL`, `SKILL_EXISTS`, `UNKNOWN_SKILL`, `SKILL_CHANGED`. `base`: SHA-256 (hex) of the content an edit started from; when the file is different now, nothing is saved. Without it, saved as before.
 - Errors: `UNKNOWN_PROFILE`, `UNKNOWN_SKILL`, `SKILLS_UNAVAILABLE`, `DRAFT_UNAVAILABLE`, `DRAFT_FAILED`.
 
 ## 26. MCP servers (spec: `mcp.md`)
@@ -533,7 +535,7 @@ A group's chat key is `group:<group_id>`; it is used as `profile_id` on every me
 - `mcp.enable` `{name, enabled}` → `{name, enabled}`. `mcp.remove` `{name}` → `{name}` (confirmed in the app). Both back up the agent's config first.
 - `mcp.test` `{name}` → `{ok, tools?: [{name, description}], failure?, error?, sign_in?}`.
 - `mcp.signin.start` `{name, redirect_uri: lekora://mcp-oauth | http://127.0.0.1:<port>/callback, share_with?: [profile_id]}` → `{flow_id, status: starting|authorization_required|approved|error, authorization_url?, error?}`.
-- `mcp.signin.finish` `{flow_id, callback_url}` → `{status, tools?, error?}` (on approval the sign-in is also copied to `share_with`). `mcp.signin.cancel` `{flow_id}` → `{cancelled}`.
+- `mcp.signin.finish` `{flow_id, callback_url}` → `{status, tools?, error?}` (on approval the sign-in is also copied to `share_with`). Sent again within 10 minutes, it gets the same outcome. `mcp.signin.cancel` `{flow_id}` → `{cancelled}`.
 - Errors: `UNKNOWN_PROFILE`, `UNKNOWN_SERVER`, `UNKNOWN_FLOW`, `REJECTED` (Hermes' safety check), `MCP_UNAVAILABLE`, `MCP_FAILED`.
 
 ## 27. Calls, polished (spec: `voice.md` §3)

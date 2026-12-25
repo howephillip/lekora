@@ -10,10 +10,10 @@ Opened from the menu. Home's canvas, soft cards, agents' bots, glass only on con
 
 - **Search** at the top looks through every task on the board, finished ones too: titles, descriptions, results, comments and ids (a whole id, not a few letters of one). Open ones come first, then finished ones, newest first; the matching words are picked out. Archived tasks are not searched.
 - **Boards:** with more than one, a row of capsules (emoji or colour, name, open tasks); one tap switches.
-- **Four numbers:** Needs You (blocked, in Triage, or to review when no agent here is reviewing it), Working (running, or being reviewed by an agent here), Up Next (ready, todo, scheduled) and Done Today. Tapping one shows only those; again shows everything.
+- **Four numbers:** Needs You (waiting for your answer, to sort out, or to review when no agent here is reviewing it), Working (running, or being reviewed by an agent here), Up Next (ready, todo, scheduled) and Done Today. Tapping one shows only those; again shows everything.
 - **Agents:** the bots of everyone with open tasks, with how many. Tapping one shows only theirs, "Nobody" the unassigned ones.
 - **Lanes:** the same four, one under another, the first few of each with "Show all". Overdue tasks come first, then the most important. The whole Done lane loads older finished tasks as you ask, back to the first.
-- **A card:** the agent's bot, the title, and the one thing worth knowing now: what a blocked task needs from you (in the words of whoever blocked it), how long a running one has been going and its newest summary, or what came out of a finished one. Under it: status, due date (red when late), importance, how many of the tasks it waits on are done, files, comments, agent. The next step is a button on the card: **Answer** (blocked), **Approve** and **Send Back** (review), **Start** or **Choose Agent** (Triage).
+- **A card:** the agent's bot, the title, and the one thing worth knowing now: what a blocked task needs from you (in the words of whoever blocked it), how long a running one has been going and its newest summary, or what came out of a finished one. Under it: status, due date (red when late), importance, how many of the tasks it waits on are done, files, comments, agent. The next step is a button on the card: **Answer** (blocked), **Approve** and **Send Back** (review), **Start** or **Choose Agent** (To Sort Out).
 - **Answer** sends your words as a comment and lets the task go on, in one step.
 - **Press and hold** a card: answer, assign, every move Hermes allows, delete.
 - **Columns** (a button at the top; remembered): every status side by side; swipe or tap a status to get there, and drag a card to another column to move it. A move Hermes doesn't allow says why and changes nothing.
@@ -29,13 +29,13 @@ Cards on the canvas, washed at the top in the status's colour.
 - Hermes' own warnings about a task in trouble.
 - Agent, due date, importance, model and thinking for this one task: each changed with a tap where it stands. A new model or thinking level counts from the next run.
 - Description, newest summary, result and last problem; files (open, add from Photos or Files, remove after asking); the tasks it waits on, with progress, and the ones waiting on it; comments (signed with your name); runs; the worker's log (the end of what it printed); history (Hermes' own bookkeeping left out).
-- Menu: edit the title and description, every allowed move, stop (a running task then waits as Blocked), archive, delete.
+- Menu: edit the title and description, every allowed move, stop (a running task then waits under “Waiting for Your Answer”), archive, delete.
 
 ## A new task
-"What needs doing?", details, who it's for, when it's due, how important, and files. Under More Options: the tasks it waits on, model, thinking, skills (of the chosen agent), a time limit, "Keep going until it's done" (Hermes' goal mode) and "Hold it for now" (Triage). A task with files is held in Triage until they are all on it, so no agent starts without them; then it goes on by itself.
+"What needs doing?", details, who it's for, when it's due, how important, and files. Under More Options: the tasks it waits on, model, thinking, skills (of the chosen agent), a time limit, "Keep going until it's done" (Hermes' goal mode) and "Hold it for now" (To Sort Out). A task with files is held in “To Sort Out” until they are all on it, so no agent starts without them; then it goes on by itself.
 
 ## AI helpers
-Hermes can write up a vague task, split it into several (both only in Triage), and guess a task's size. Each asks a model, so each costs a little: they run only when you tap them, are labelled as using AI, and never run by themselves from Lekora.
+Hermes can write up a vague task, split it into several (both only in “To Sort Out”), and guess a task's size. Each asks a model, so each costs a little: they run only when you tap them, are labelled as using AI, and never run by themselves from Lekora.
 
 ## Deleting
 Always asks first. Before Hermes deletes a task, the plugin writes a copy (the task, its comments, runs and history, and the names of its files, not the files themselves) to `<Hermes>/lekora-backups/tasks/<board>/<task>-<UTC time>.json`. If the copy can't be written, nothing is deleted. A running task must be stopped first. Archiving is the gentler way and doesn't ask.
@@ -52,6 +52,14 @@ Always asks first. Before Hermes deletes a task, the plugin writes a copy (the t
 - **Exporting and importing a board:** Hermes works with files on its own machine, not on the phone.
 - **Workspace folders, branches and projects:** paths on the Hermes machine; tasks get the board's own defaults.
 - **Chat notifications about a task** (Hermes' subscriptions): push is out of scope for now.
+
+## Adding and editing without surprises (2026-12-24)
+- **Names:** Hermes' Triage, Blocked and Review are "To Sort Out", "Waiting for Your Answer" and "To Review" everywhere in Lekora. The worker's log is "Log".
+- **A lost reply:** when the connection drops while a task, comment or answer is on its way, Lekora says it may have been added. Trying again looks at the board (or the task) first and only sends it if it isn't there (`protocol.md`, "Trying again").
+- **Editing the title or description** sends only what you changed. If the same thing was changed elsewhere meanwhile, both are shown and you choose which stays.
+- **An open task** loads again when the connection returns. An open editor stays open with your words.
+- **Cancel** asks "Discard your changes?" when something was typed or chosen.
+- **Giving a running task to someone else** asks first and names the agent whose work stops, also when several tasks are chosen.
 
 ## Tests
 - Plugin: `test_kanban.py` (a stand-in board: every action, checks, refusals with reasons, search, files, deleting with a copy, several at once, boards, helpers only when asked, gateway messages) and `test_kanban_hermes.py` (the same against Hermes' real kanban code, in a throwaway Hermes home, on a machine with Hermes; no model is called).

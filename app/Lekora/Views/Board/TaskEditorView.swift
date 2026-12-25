@@ -1,6 +1,39 @@
 import PhotosUI
 import SwiftUI
 
+/// The words of a task you're editing: what they were when you opened them, and what changed on each side.
+struct TaskWordsEdit: Equatable {
+    var title: String
+    var body: String
+
+    init(title: String, body: String) {
+        self.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.body = body.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    init(_ task: KanbanCard) { self.init(title: task.title, body: task.body ?? "") }
+
+    /// Only what you changed: the rest stays as it is on the board, whoever wrote it.
+    func edit(from opened: TaskWordsEdit) -> KanbanEdit {
+        KanbanEdit(title: title == opened.title ? nil : title, body: body == opened.body ? nil : body)
+    }
+
+    /// What you changed that's different on the board now too.
+    func clashes(opened: TaskWordsEdit, now: TaskWordsEdit) -> [EditClash] {
+        [("title", "Title", \TaskWordsEdit.title), ("body", "Description", \TaskWordsEdit.body)].compactMap { id, name, field in
+            let mine = self[keyPath: field], newer = now[keyPath: field]
+            guard mine != opened[keyPath: field], newer != opened[keyPath: field], newer != mine else { return nil }
+            return EditClash(id: id, title: name, mine: mine, newer: newer)
+        }
+    }
+
+    /// Yours on top of what's on the board now, except where the newer one stays.
+    func onto(_ now: TaskWordsEdit, opened: TaskWordsEdit, newer: Set<String>) -> TaskWordsEdit {
+        TaskWordsEdit(title: title == opened.title || newer.contains("title") ? now.title : title,
+                      body: body == opened.body || newer.contains("body") ? now.body : body)
+    }
+}
+
 /// A new task (docs/kanban.md): what needs doing and who for, with everything else one tap away. Or, for
 /// a task that's there, its title and description (the rest is changed on its own page).
 struct TaskEditorView: View {
@@ -13,8 +46,13 @@ struct TaskEditorView: View {
     let saved: (KanbanCard) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var title = ""
     @State private var details = ""
+    /// Editing: the words as they were when you opened them (the page behind may load newer ones meanwhile).
+    @State private var opened: TaskWordsEdit?
+    /// Changed on the board too, since: which to keep?
+    @State private var clash: Clash?
     @State private var assignee: String?
     @State private var priority = 0
     @State private var due: Date?
@@ -40,12 +78,38 @@ struct TaskEditorView: View {
     @State private var problem: String?
     /// Added, though a file didn't make it: trying again only sends the files.
     @State private var made: KanbanCard?
+    /// One id for this form, however often it's tried.
+    @StateObject private var adding = OneAdd()
+    /// The board as it was before the first try.
+    @State private var before: [KanbanCard] = []
+    /// A file whose reply was lost: it may be on the task.
+    @State private var unsureFile: UUID?
     @FocusState private var titleFocused: Bool
     @FocusState private var detailsFocused: Bool
 
     private var isNew: Bool { task == nil }
     private var cleanTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var canSave: Bool { !cleanTitle.isEmpty && saving == nil && fetching == 0 }
+    /// It's on the board, or may be: what was sent stays as it is until that's settled.
+    private var settled: Bool { made != nil || adding.unsure }
+    private var words: TaskWordsEdit { TaskWordsEdit(title: title, body: details) }
+
+    private struct Clash: Identifiable {
+        let now: TaskWordsEdit
+        let clashes: [EditClash]
+        let id = UUID()
+    }
+
+    /// Something was typed or chosen that Cancel would lose.
+    private var changed: Bool {
+        if let opened { return words != opened }
+        guard isNew else { return false }
+        let typed: Bool = !words.title.isEmpty || !words.body.isEmpty || !files.isEmpty
+        let chose: Bool = assignee != starting || priority != 0 || due != nil || !waitsOn.isEmpty
+        let more: Bool = triage || goal || minutes != nil || model != nil || effort != nil
+        return typed || chose || more
+    }
+    private var starting: String? { startsFor.flatMap { id in gateway.profiles.contains { $0.profile_id == id } ? id : nil } }
 
     var body: some View {
         NavigationStack {
@@ -61,15 +125,19 @@ struct TaskEditorView: View {
                             .focused($detailsFocused)
                     }
                     .lkSoftCard(padding: 16)
+                    .disabled(settled)
                     if isNew {
-                        who
-                        when
-                        importance
+                        Group {
+                            who
+                            when
+                            importance
+                        }
+                        .disabled(settled)
                         attachments
-                        moreOptions
+                        moreOptions.disabled(settled)
                     }
                     if let problem { LKNotice(.warning, problem) }
-                    LKPrimaryButton(saving ?? (isNew ? "Add Task" : "Save")) { save() }.disabled(!canSave)
+                    LKPrimaryButton(saving ?? (adding.unsure ? "Check and Add" : isNew ? "Add Task" : "Save")) { save() }.disabled(!canSave)
                 }
                 .padding(LK.Spacing.lg)
             }
@@ -80,7 +148,7 @@ struct TaskEditorView: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { FormCancelButton(changed: changed) { dismiss() }.disabled(saving != nil) }
                 // Up here too, so a quick task needs no scrolling past the keyboard.
                 ToolbarItem(placement: .confirmationAction) { Button(isNew ? "Add" : "Save") { save() }.disabled(!canSave) }
             }
@@ -93,20 +161,32 @@ struct TaskEditorView: View {
             .sheet(isPresented: $choosingSkills) {
                 if let assignee { TaskSkillsSheet(gateway: gateway, profileId: assignee, chosen: skills) { skills = $0 } }
             }
+            .sheet(item: $clash) { clash in
+                EditClashSheet(what: "This task", clashes: clash.clashes) { newer in
+                    guard let opened else { return }
+                    let kept = words.onto(clash.now, opened: opened, newer: newer)
+                    title = kept.title
+                    details = kept.body
+                    self.opened = clash.now
+                    save()
+                }
+            }
             .modifier(TaskFilePicking(photos: $photos, choosingPhotos: $choosingPhotos, choosingFiles: $choosingFiles,
                                       fetching: $fetching, add: { files.append($0) }, failed: { problem = $0 }))
             .onAppear {
                 if let task {
+                    guard opened == nil else { return }
                     title = task.title
                     details = task.body ?? ""
+                    opened = TaskWordsEdit(task)
                 } else {
-                    assignee = startsFor.flatMap { id in gateway.profiles.contains { $0.profile_id == id } ? id : nil }
+                    assignee = starting
                     titleFocused = true
                 }
             }
             .onChange(of: assignee) { _, _ in skills = [] }  // skills are each agent's own
         }
-        .interactiveDismissDisabled(isNew && !cleanTitle.isEmpty || saving != nil)
+        .interactiveDismissDisabled(changed || saving != nil)
     }
 
     private func heading(_ text: String) -> some View {
@@ -137,11 +217,14 @@ struct TaskEditorView: View {
                     .padding(5)
                     .overlay { Circle().strokeBorder(LK.Palette.accent, lineWidth: picked ? 2.5 : 0) }
                 Text(name).font(LK.Typography.caption.weight(picked ? .semibold : .regular))
-                    .foregroundStyle(picked ? .primary : .secondary).lineLimit(1).frame(maxWidth: 76)
+                    .foregroundStyle(picked ? .primary : .secondary).lineLimit(1)
+                    .frame(maxWidth: typeSize.isAccessibilitySize ? 180 : 76)
             }
         }
         .buttonStyle(.lkPressable)
-        .accessibilityAddTraits(picked ? .isSelected : [])
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(name)
+        .accessibilityAddTraits(picked ? [.isButton, .isSelected] : .isButton)
     }
 
     private var when: some View {
@@ -250,7 +333,7 @@ struct TaskEditorView: View {
                 Toggle(isOn: $triage) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Hold it for now")
-                        Text("It waits in Triage until you start it.").font(LK.Typography.caption).foregroundStyle(.secondary)
+                        Text("It waits in “To Sort Out” until you start it.").font(LK.Typography.caption).foregroundStyle(.secondary)
                     }
                 }
                 .padding(.vertical, 10)
@@ -267,42 +350,87 @@ struct TaskEditorView: View {
     }
 
     private func save() {
-        let body = details.trimmingCharacters(in: .whitespacesAndNewlines)
-        saving = isNew ? "Adding…" : "Saving…"
+        guard canSave else { return }
+        hideKeyboard()
+        saving = isNew ? (adding.unsure ? "Checking the board…" : "Adding…") : "Saving…"
         problem = nil
         Task {
             defer { saving = nil }
-            do {
-                if let task {
-                    saved(try await gateway.editTask(task.id, on: board.board, KanbanEdit(title: cleanTitle, body: body)))
-                    return dismiss()
-                }
-                var card: KanbanCard
-                if let made {
-                    card = made
-                } else {
-                    card = try await gateway.createTask(
-                        on: board.board, title: cleanTitle, body: body.isEmpty ? nil : body, assignee: assignee, priority: priority,
-                        // With files, it waits in Triage until they're on it, so no agent starts without them.
-                        waitsOn: waitsOn.sorted(), triage: triage || !files.isEmpty, due: due, model: model?.model, provider: model?.provider,
-                        effort: effort, goal: goal, maxMinutes: minutes, skills: skills.sorted())
-                    made = card
-                }
-                let total = files.count
-                while let file = files.first {
-                    saving = total == 1 ? "Sending the file…" : "Sending \(total - files.count + 1) of \(total)…"
+            if let task { await change(task.id) } else { await add() }
+        }
+    }
+
+    /// Sends only the words you changed, after a look at the task as it is now.
+    private func change(_ id: String) async {
+        guard let opened else { return }
+        do {
+            guard words != opened else { return dismiss() }
+            let fresh = try await gateway.kanbanTask(id, board: board.board).task
+            let now = TaskWordsEdit(fresh)
+            let clashes = words.clashes(opened: opened, now: now)
+            guard clashes.isEmpty else { return clash = Clash(now: now, clashes: clashes) }
+            saved(try await gateway.editTask(id, on: board.board, words.edit(from: opened)))
+            dismiss()
+        } catch {
+            problem = OneAdd.replyLost(error) ? "The connection dropped, so this may not be saved yet. Your words are still here: tap Save again."
+                : error.localizedDescription
+        }
+    }
+
+    private func add() async {
+        do {
+            var card = try await onTheBoard()
+            made = card
+            let total = files.count
+            while let file = files.first {
+                saving = total == 1 ? "Sending the file…" : "Sending \(total - files.count + 1) of \(total)…"
+                do {
                     card = try await gateway.attachToTask(card.id, on: board.board, file)
-                    files.removeAll { $0.id == file.id }
+                } catch {
+                    if OneAdd.replyLost(error) { unsureFile = file.id }
+                    throw error
                 }
-                if card.status == "triage" && !triage {
-                    card = try await gateway.moveTask(card.id, on: board.board, to: waitsOn.isEmpty ? "ready" : "todo")
-                }
-                saved(card)
-                dismiss()
-            } catch {
-                problem = made == nil ? error.localizedDescription
-                    : "The task is on the board (held in Triage), but something didn't finish: \(error.localizedDescription) Tap Add Task to try again."
+                files.removeAll { $0.id == file.id }
             }
+            if card.status == "triage" && !triage {
+                card = try await gateway.moveTask(card.id, on: board.board, to: waitsOn.isEmpty ? "ready" : "todo")
+            }
+            saved(card)
+            dismiss()
+        } catch {
+            if made != nil {
+                problem = "The task is on the board (held in “To Sort Out”), but something didn't finish: \(error.localizedDescription) Tap Add Task to try again."
+            } else if adding.unsure {
+                problem = "It may have been added: the connection dropped before Hermes answered. Check and Add looks at the board first, so you don't get it twice."
+            } else {
+                problem = error.localizedDescription
+            }
+        }
+    }
+
+    /// The task, added now or by an earlier try.
+    private func onTheBoard() async throws -> KanbanCard {
+        if let made {
+            // What an earlier try got done, though the reply was lost: the file, or starting it.
+            let now = try await gateway.kanbanTask(made.id, board: board.board)
+            if let file = files.first(where: { $0.id == unsureFile }),
+               now.attachments?.contains(where: { $0.name == file.name && $0.size == file.size }) == true {
+                files.removeAll { $0.id == file.id }
+            }
+            unsureFile = nil
+            return now.task
+        }
+        if !adding.unsure { before = board.tasks }
+        let body = words.body
+        return try await adding.add(on: gateway) {
+            KanbanBoard.added(cleanTitle, for: assignee, priority: priority, among: try await gateway.kanbanBoard(board.board).tasks, before: before)
+        } send: { id in
+            saving = "Adding…"
+            return try await gateway.createTask(
+                on: board.board, title: cleanTitle, body: body.isEmpty ? nil : body, assignee: assignee, priority: priority,
+                // With files, it waits in “To Sort Out” until they're on it, so no agent starts without them.
+                waitsOn: waitsOn.sorted(), triage: triage || !files.isEmpty, due: due, model: model?.model, provider: model?.provider,
+                effort: effort, goal: goal, maxMinutes: minutes, skills: skills.sorted(), requestId: id)
         }
     }
 }
@@ -359,9 +487,12 @@ struct TaskModelChoice: Equatable {
     var name: String { model.split(separator: "/").last.map(String.init) ?? model }
 }
 
-/// Which model does this one task (nil: the agent's own).
+/// Which model does this one task, or this cron job (nil: the agent's own).
 struct TaskModelSheet: View {
     let gateway: GatewayClient
+    var title = "Model for This Task"
+    /// Any model's ID can be typed too.
+    var takesIDs = false
     let current: String?
     let pick: (TaskModelChoice?) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -369,11 +500,23 @@ struct TaskModelSheet: View {
     @State private var problem: String?
     @State private var query = ""
 
+    /// What's typed, when it could be an ID the list doesn't have.
+    private var typed: String? {
+        let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard takesIDs, !words.isEmpty, !words.contains(where: \.isWhitespace),
+              providers?.contains(where: { $0.models.contains(words) }) != true else { return nil }
+        return words
+    }
+    private var nothing: Bool {
+        guard let providers, !query.isEmpty, typed == nil else { return false }
+        return !providers.contains { provider in provider.models.contains { LKModelText.matches(query, in: [$0, provider.name]) } }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: LK.Spacing.sm) {
-                    LKSearchField("Search models", text: $query).padding(.bottom, 4)
+                    LKSearchField(takesIDs ? "Search, or type a model's ID" : "Search models", text: $query).padding(.bottom, 4)
                     if query.isEmpty {
                         row("The agent's own", nil, picked: current == nil)
                     }
@@ -386,6 +529,14 @@ struct TaskModelSheet: View {
                             }
                         }
                     }
+                    if let typed {
+                        LKDayHeader("By ID")
+                        row("Use “\(typed)”", TaskModelChoice(model: typed, provider: ""), picked: typed == current)
+                    } else if takesIDs, query.isEmpty, let current, let providers, !providers.contains(where: { $0.models.contains(current) }) {
+                        LKDayHeader("By ID")
+                        row(current, TaskModelChoice(model: current, provider: ""), picked: true)
+                    }
+                    if nothing { Text("No models with “\(query)”.").foregroundStyle(.secondary).padding(.vertical, LK.Spacing.xl) }
                     if let problem { LKNotice(.warning, problem) }
                     if providers == nil && problem == nil { ProgressView().frame(maxWidth: .infinity).padding(LK.Spacing.xl) }
                 }
@@ -393,13 +544,17 @@ struct TaskModelSheet: View {
             }
             .scrollDismissesKeyboard(.immediately)
             .background(LK.Canvas.page.ignoresSafeArea())
-            .navigationTitle("Model for This Task")
+            .navigationTitle(title)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
             .task {
-                do { providers = try await gateway.taskModels() } catch { problem = error.localizedDescription }
+                do { providers = try await gateway.taskModels() } catch {
+                    problem = (error as? HostError)?.code == "INVALID_MESSAGE"
+                        ? "Update the Lekora plugin on your Hermes instance to see its models here.\(takesIDs ? " You can still type an ID." : "")"
+                        : error.localizedDescription + (takesIDs ? " You can still type an ID." : "")
+                }
             }
         }
     }
@@ -417,6 +572,7 @@ struct TaskModelSheet: View {
             .lkSoftCard()
         }
         .buttonStyle(.lkPressable)
+        .accessibilityAddTraits(picked ? .isSelected : [])
     }
 }
 
@@ -455,9 +611,17 @@ private struct TaskSkillsSheet: View {
                             .lkSoftCard()
                         }
                         .buttonStyle(.lkPressable)
+                        .accessibilityAddTraits(picked.contains(skill.name) ? .isSelected : [])
                     }
-                    if let problem { LKNotice(.warning, problem) }
-                    if skills == nil && problem == nil { ProgressView().padding(LK.Spacing.xl) }
+                    if let problem {
+                        LKEmpty.failed("Couldn't Load Skills", problem) { Task { await load() } }
+                    } else if skills == nil {
+                        LKLoading()
+                    } else if skills?.contains(where: \.enabled) != true {
+                        LKEmpty("No Skills", "This agent has none yet.", symbol: "sparkles")
+                    } else if !query.isEmpty, skills?.contains(where: { $0.enabled && LKModelText.matches(query, in: [$0.name, $0.description]) }) != true {
+                        Text("No skills with “\(query)”.").foregroundStyle(.secondary).padding(.vertical, LK.Spacing.xl)
+                    }
                 }
                 .padding(LK.Spacing.lg)
             }
@@ -473,8 +637,13 @@ private struct TaskSkillsSheet: View {
             }
             .task {
                 picked = chosen
-                do { skills = try await gateway.skills(for: profileId) } catch { problem = error.localizedDescription }
+                await load()
             }
         }
+    }
+
+    private func load() async {
+        problem = nil
+        do { skills = try await gateway.skills(for: profileId) } catch { problem = error.localizedDescription }
     }
 }

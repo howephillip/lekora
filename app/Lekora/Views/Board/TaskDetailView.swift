@@ -15,6 +15,8 @@ struct TaskDetailView: View {
     @State private var detail: KanbanTaskResult?
     @State private var failure: String?
     @State private var problem: String?
+    /// "It may have been added": the reply to a comment or a file was lost.
+    @State private var unsure: String?
     /// Something worth knowing after an action ("Split into 3 tasks").
     @State private var notice: String?
     /// What's going on now ("specify", "stop", …): its button is busy, the others wait.
@@ -24,10 +26,13 @@ struct TaskDetailView: View {
 
     @State private var comment = ""
     @State private var sending = false
+    /// What's on its way, kept while it's unsure whether it arrived.
+    @State private var words: TaskWords?
     @State private var continues = true
     @FocusState private var composing: Bool
 
-    @State private var editing = false
+    /// The task as it was when you opened its editor: a reload behind it, or its deletion, doesn't close it.
+    @State private var editing: KanbanCard?
     @State private var assigning = false
     @State private var pickingDue = false
     @State private var pickingModel = false
@@ -76,7 +81,8 @@ struct TaskDetailView: View {
             .quickLookPreview($preview)
             .modifier(TaskFilePicking(photos: $photos, choosingPhotos: $choosingPhotos, choosingFiles: $choosingFiles,
                                       fetching: $fetching, add: attach, failed: { problem = $0 }))
-            .task { await load() }
+            // Again when the connection is back: what's shown may be old by then.
+            .task(id: gateway.isOnline) { if gateway.isOnline || detail == nil { await load() } }
             .task(id: gateway.kanbanChanges) {
                 guard detail != nil, let change = gateway.lastKanbanChange, change.board == boardSlug,
                       change.task_ids.contains(taskId) || change.task_ids.contains(where: linked.contains) else { return }
@@ -118,19 +124,16 @@ struct TaskDetailView: View {
             .scrollDismissesKeyboard(.interactively)
             .refreshable { await load() }
             .background { wash(detail.task.status) }
-        } else if let failure {
-            ContentUnavailableView {
-                Label("Couldn't Load It", systemImage: "exclamationmark.triangle")
-            } description: {
-                Text(failure)
-            } actions: {
-                Button("Try Again") { Task { await load() } }
-            }
-            .background(LK.Canvas.page.ignoresSafeArea())
         } else {
-            ProgressView()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(LK.Canvas.page.ignoresSafeArea())
+            LKPage {
+                if !gateway.isOnline {
+                    LKEmpty.notConnected("This task is", gateway.savedHost?.instanceName)
+                } else if let failure {
+                    LKEmpty.failed("Couldn't Load It", failure) { Task { await load() } }
+                } else {
+                    LKLoading()
+                }
+            }
         }
     }
 
@@ -381,7 +384,7 @@ struct TaskDetailView: View {
             HStack {
                 heading("Description")
                 Spacer()
-                Button { editing = true } label: {
+                Button { editing = task } label: {
                     Image(systemName: "pencil").font(.body.weight(.semibold)).foregroundStyle(LK.Palette.accent)
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
@@ -492,7 +495,12 @@ struct TaskDetailView: View {
                     changes += 1
                     await load()
                 } catch {
-                    problem = plain(error)
+                    if OneAdd.replyLost(error) {
+                        unsure = "The connection dropped while “\(next.name)” was on its way. Look under Files before you add it again."
+                        await load()
+                    } else {
+                        problem = plain(error)
+                    }
                 }
                 uploading.removeAll { $0.id == next.id }
             }
@@ -557,7 +565,7 @@ struct TaskDetailView: View {
 
     /// You (your name, or "user" before you chose one), an agent's name, or as Hermes has it.
     private func author(_ who: String) -> String {
-        if who == "user" || (gateway.userName?.isEmpty == false && who == gateway.userName) { return "You" }
+        if gateway.isMe(who) { return "You" }
         return KanbanBoard.agentName(who, among: gateway.profiles) ?? who
     }
 
@@ -602,7 +610,7 @@ struct TaskDetailView: View {
                     }
                 }
                 if detail.has_log == true {
-                    LKPillButton("Worker Log", systemImage: "text.alignleft") { showingLog = true }
+                    LKPillButton("Log", systemImage: "text.alignleft") { showingLog = true }
                 }
             }
             .lkSoftCard(padding: 16)
@@ -725,21 +733,20 @@ struct TaskDetailView: View {
     private func send(answering: Bool) {
         let text = clean(comment)
         guard !text.isEmpty, !sending else { return }
+        // The same words again after a lost reply: the same comment, not a second one.
+        let say = words.flatMap { $0.unsure && $0.text == text && $0.continues == answering ? $0 : nil } ?? TaskWords(text, continues: answering)
+        words = say
         sending = true
         Task {
             defer { sending = false }
             do {
-                if answering {
-                    try await gateway.answerTask(taskId, on: boardSlug, text)
-                } else {
-                    try await gateway.commentOnTask(taskId, on: boardSlug, text)
-                }
+                try await say.send(to: taskId, on: boardSlug, known: detail?.comments, through: gateway)
                 comment = ""
                 composing = false
                 changes += 1
                 await load()
             } catch {
-                problem = plain(error)
+                if say.unsure { unsure = TaskWords.unsureWords } else { problem = plain(error) }
             }
         }
     }
@@ -857,7 +864,7 @@ struct TaskDetailView: View {
     private func actionsMenu(_ task: KanbanCard) -> some View {
         Menu {
             Section {
-                Button("Edit", systemImage: "pencil") { editing = true }.disabled(known == nil)
+                Button("Edit", systemImage: "pencil") { editing = task }.disabled(known == nil)
                 if task.status != KanbanBoard.archived {
                     Button("Assign To…", systemImage: "person") { assigning = true }
                 }
@@ -898,7 +905,7 @@ struct TaskDetailView: View {
                     change("stop") { try await gateway.stopTask(taskId, on: boardSlug) }
                 }
             } message: {
-                Text("Hermes stops the agent working on it. The task waits as Blocked until you move it again.")
+                Text("Hermes stops the agent working on it. The task then waits under “Waiting for Your Answer” until you move it on.")
             }
             .confirmationDialog("Delete this task?", isPresented: $confirmingDelete, titleVisibility: .visible) {
                 Button("Delete", role: .destructive) { delete() }
@@ -913,16 +920,21 @@ struct TaskDetailView: View {
             } message: { file in
                 Text("“\(file.name)” is deleted from the task on the Hermes instance.")
             }
-            .alert("Why Is It Blocked?", isPresented: $blocking) {
-                TextField("A reason (optional)", text: $reason)
+            .alert("What Is It Waiting For?", isPresented: $blocking) {
+                TextField("In your words (optional)", text: $reason)
                 Button("Cancel", role: .cancel) { reason = "" }
-                Button("Block") {
+                Button("Move") {
                     let words = clean(reason)
                     reason = ""
                     move(to: "blocked", note: words.isEmpty ? nil : words)
                 }
             } message: {
-                Text("It waits until you answer it or move it on.")
+                Text("It goes under “Waiting for Your Answer” until you answer it or move it on.")
+            }
+            .alert("It May Have Been Added", isPresented: Binding(get: { unsure != nil }, set: { if !$0 { unsure = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(unsure ?? "")
             }
             .alert("Couldn't Do That", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
                 Button("OK", role: .cancel) {}
@@ -933,8 +945,8 @@ struct TaskDetailView: View {
 
     private func sheets<V: View>(_ content: V) -> some View {
         content
-            .sheet(isPresented: $editing) {
-                if let known, let task = detail?.task {
+            .sheet(item: $editing) { task in
+                if let known {
                     TaskEditorView(gateway: gateway, board: known, task: task) { _ in
                         changes += 1
                         Task { await load() }
@@ -942,7 +954,7 @@ struct TaskDetailView: View {
                 }
             }
             .sheet(isPresented: $assigning) {
-                TaskAgentSheet(gateway: gateway, current: detail?.task.assignee) { agent in
+                TaskAgentSheet(gateway: gateway, current: detail?.task.assignee, tasks: detail.map { [$0.task] } ?? []) { agent in
                     guard let task = detail?.task, agent != task.assignee else { return }
                     change("assign") {
                         try await gateway.assignTask(taskId, on: boardSlug, to: agent, stopFirst: task.status == "running")
@@ -1084,14 +1096,14 @@ private struct TaskLogSheet: View {
                         .padding(LK.Spacing.lg)
                     }
                     .defaultScrollAnchor(.bottom)
-                } else if let problem {
-                    ContentUnavailableView("No Log", systemImage: "text.alignleft", description: Text(problem))
                 } else {
-                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    LKPage {
+                        if let problem { LKEmpty.failed("Couldn't Load the Log", problem) { Task { await load() } } } else { LKLoading() }
+                    }
                 }
             }
             .background(LK.Canvas.page.ignoresSafeArea())
-            .navigationTitle("Worker Log")
+            .navigationTitle("Log")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif

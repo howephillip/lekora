@@ -390,6 +390,8 @@ struct ScheduleForm: Equatable {
     var times = 1
     var deliver = "lekora"
     var model = ""
+    /// Who runs the model, when it was picked from the list ("" for a typed ID).
+    var provider = ""
     var skills: [String] = []
 
     init() {}
@@ -399,6 +401,7 @@ struct ScheduleForm: Equatable {
         prompt = job.prompt
         deliver = Self.destination(of: job)
         model = job.model ?? ""
+        provider = job.provider ?? ""
         skills = job.skills
         if let times = job.repeat.times, job.schedule.kind != "once" {
             limited = true
@@ -482,7 +485,7 @@ struct ScheduleForm: Equatable {
     func made() -> ScheduleCreateData {
         ScheduleCreateData(name: cleanName.isEmpty ? nil : cleanName, prompt: cleanPrompt, schedule: scheduleText, deliver: deliver,
                            repeat: limited && !isOnce ? times : nil, model: cleanModel.isEmpty ? nil : cleanModel,
-                           skills: skills.isEmpty ? nil : skills)
+                           skills: skills.isEmpty ? nil : skills, provider: cleanModel.isEmpty || provider.isEmpty ? nil : provider)
     }
 
     /// Only what's different from the job as it is.
@@ -497,9 +500,110 @@ struct ScheduleForm: Equatable {
         // A one-off's single run is Hermes' own count, until it becomes a repeating one.
         let newTimes: Int? = limited ? times : nil
         if !isOnce, !wasOnce || rescheduled, newTimes != job.repeat.times { changes.repeatTimes = .some(newTimes) }
-        if cleanModel != (job.model ?? "") { changes.model = .some(cleanModel.isEmpty ? nil : cleanModel) }
+        if cleanModel != (job.model ?? "") || (!cleanModel.isEmpty && provider != (job.provider ?? "")) {
+            changes.model = .some(cleanModel.isEmpty ? nil : cleanModel)
+            changes.provider = cleanModel.isEmpty ? nil : provider
+        }
         if skills != job.skills { changes.skills = skills }
         return changes
+    }
+
+    // MARK: Changed on both sides
+
+    enum Field: String, CaseIterable {
+        case name = "Name", prompt = "What to Do", schedule = "When", deliver = "Results", times = "Runs", model = "Model", skills = "Skills"
+    }
+
+    /// The fields you changed since you opened it.
+    func changed(from opened: ScheduleJob) -> Set<Field> {
+        let changes = self.changes(from: opened)
+        var fields: Set<Field> = []
+        if changes.name != nil { fields.insert(.name) }
+        if changes.prompt != nil { fields.insert(.prompt) }
+        if changes.schedule != nil { fields.insert(.schedule) }
+        if changes.deliver != nil { fields.insert(.deliver) }
+        if changes.repeatTimes != nil { fields.insert(.times) }
+        if changes.model != nil { fields.insert(.model) }
+        if changes.skills != nil { fields.insert(.skills) }
+        return fields
+    }
+
+    /// What you changed that's different on the job now too.
+    func clashes(opened: ScheduleJob, now: ScheduleJob) -> [EditClash] {
+        let before = ScheduleForm(opened), newer = ScheduleForm(now)
+        return Field.allCases.filter(changed(from: opened).contains).compactMap { field in
+            let mine = says(field), theirs = newer.says(field)
+            guard theirs != before.says(field), theirs != mine else { return nil }
+            return EditClash(id: field.rawValue, title: field.rawValue, mine: reads(field), newer: newer.reads(field))
+        }
+    }
+
+    /// Yours on top of the job as it is now, except where the newer one stays.
+    func onto(_ now: ScheduleJob, opened: ScheduleJob, newer: Set<String>) -> ScheduleForm {
+        var form = ScheduleForm(now)
+        for field in changed(from: opened) where !newer.contains(field.rawValue) {
+            switch field {
+            case .name: form.name = name
+            case .prompt: form.prompt = prompt
+            case .deliver: form.deliver = deliver
+            case .times: form.limited = limited; form.times = times
+            case .model: form.model = model; form.provider = provider
+            case .skills: form.skills = skills
+            case .schedule:
+                form.kind = kind; form.everyCount = everyCount; form.everyHours = everyHours; form.time = time; form.days = days
+                form.monthDay = monthDay; form.onceAt = onceAt; form.words = words; form.cron = cron
+            }
+        }
+        return form
+    }
+
+    /// A field as it's kept, to compare.
+    private func says(_ field: Field) -> String {
+        switch field {
+        case .name: return cleanName
+        case .prompt: return cleanPrompt
+        case .schedule: return scheduleText
+        case .deliver: return deliver
+        case .times: return limited && !isOnce ? "\(times)" : ""
+        case .model: return cleanModel
+        case .skills: return skills.joined(separator: "\n")
+        }
+    }
+
+    /// A field as you read it.
+    private func reads(_ field: Field) -> String {
+        switch field {
+        case .schedule:
+            guard !usesCron, let choice else { return scheduleText }
+            return ScheduleWords.describe(choice)
+        case .deliver: return ScheduleWords.destination(deliver)
+        case .times: return limited && !isOnce ? (times == 1 ? "1 run" : "\(times) runs") : "Goes on until you stop it"
+        case .model: return cleanModel.isEmpty ? "The agent's own" : cleanModel
+        case .skills: return skills.isEmpty ? "None extra" : skills.joined(separator: ", ")
+        case .name, .prompt: return says(field)
+        }
+    }
+}
+
+/// Adding a cron job, once: a second one would run every time too.
+@MainActor
+final class ScheduleAdd: ObservableObject {
+    private let adding = OneAdd()
+    /// The agent's jobs before the first try.
+    private var before: Set<String> = []
+    var unsure: Bool { adding.unsure }
+
+    func add(_ data: ScheduleCreateData, for agent: String, on gateway: GatewayClient) async throws -> ScheduleJob {
+        if !unsure { before = Set(try await gateway.schedules(for: agent).map(\.id)) }
+        return try await adding.add(on: gateway) {
+            try await gateway.schedules(for: agent).first {
+                !before.contains($0.id) && $0.prompt == data.prompt && (data.name == nil || $0.name == data.name)
+            }
+        } send: { id in
+            var data = data
+            data.request_id = id
+            return try await gateway.createSchedule(data, for: agent)
+        }
     }
 }
 

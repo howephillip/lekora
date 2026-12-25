@@ -314,4 +314,62 @@ final class ScheduleTests: XCTestCase {
         XCTAssertEqual(gateway.schedulesChanges, before + 1)
         XCTAssertEqual(gateway.lastSchedulesChange, "default")
     }
+
+    // MARK: - Trying again, and changed on both sides
+
+    @MainActor
+    func testACronJobWhoseReplyWasLostIsNotAddedTwice() async throws {
+        let host = try FakeHost()
+        try await host.start()
+        defer { host.stop() }
+        let store = InMemoryCredentialStore()
+        try SavedHost(instanceId: host.instanceId, instanceName: host.instanceName, deviceId: "dev_1",
+                      deviceToken: host.acceptedDeviceToken, endpoints: [host.endpoint],
+                      enabledProfileIds: ["default"], activeProfileId: "default").save(to: store)
+        let gateway = GatewayClient(keychain: store, requireTLS: false)
+        await gateway.resumeSavedSession()
+        let wish = ScheduleCreateData(name: "Morning", prompt: "Summarise my inbox", schedule: "every 2h", deliver: "lekora")
+        _ = try await gateway.createSchedule(wish, for: "carl")
+
+        let form = ScheduleAdd()
+        host.loseReplies = ["schedule.create"]
+        do {
+            _ = try await form.add(wish, for: "carl", on: gateway)
+            XCTFail("the reply was lost")
+        } catch {}
+        XCTAssertTrue(form.unsure)
+        let back = await gateway.comesBack()
+        XCTAssertTrue(back)
+        let found = try await form.add(wish, for: "carl", on: gateway)
+        XCTAssertEqual(found.id, "j2", "the one just added, not the older one with the same words")
+        XCTAssertEqual(host.received(type: "schedule.create").count, 2, "one before, one now")
+        let id = (host.received(type: "schedule.create").last?["data"] as? [String: Any])?["request_id"] as? String
+        XCTAssertNotNil(id)
+    }
+
+    func testAJobChangedOnBothSides() throws {
+        let opened = try job("a"), now = try job("a", ["name": "Theirs", "prompt": "Their words", "skills": ["golf"]])
+        var form = ScheduleForm(opened)
+        form.name = "Mine"
+        XCTAssertEqual(form.changes(from: opened), ScheduleChanges(name: "Mine"), "only what you changed")
+        XCTAssertEqual(form.clashes(opened: opened, now: now).map(\.id), ["Name"])
+        let mine = form.onto(now, opened: opened, newer: [])
+        XCTAssertEqual(mine.changes(from: now), ScheduleChanges(name: "Mine"), "their words and skills stay")
+        XCTAssertTrue(form.onto(now, opened: opened, newer: ["Name"]).changes(from: now).isEmpty)
+        form = ScheduleForm(opened)
+        form.kind = .weekdays
+        XCTAssertEqual(form.clashes(opened: opened, now: now), [], "different things changed")
+        XCTAssertNotNil(form.onto(now, opened: opened, newer: []).changes(from: now).schedule)
+    }
+
+    func testAPickedModelTakesItsProviderAlong() throws {
+        var form = ScheduleForm(try job("a"))
+        form.model = "gpt-x"
+        form.provider = "openai"
+        let changes = form.changes(from: try job("a"))
+        XCTAssertEqual(changes.model, .some("gpt-x"))
+        XCTAssertEqual(changes.provider, "openai")
+        let sent = try JSONSerialization.jsonObject(with: JSONEncoder().encode(changes)) as? [String: Any]
+        XCTAssertNil(sent?["provider"], "an older plugin refuses a change it doesn't know: it goes beside them")
+    }
 }
