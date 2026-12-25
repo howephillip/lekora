@@ -248,6 +248,7 @@ private struct TryAgainButton: View {
         }
         .disabled(trying)
         .accessibilityLabel(trying ? "Trying to connect to \(InstanceWords.name(gateway))" : "Try \(InstanceWords.name(gateway)) again")
+        .accessibilityInputLabels([trying ? "Trying…" : "Try Again"])  // Voice Control: the words on it
     }
 }
 

@@ -90,7 +90,7 @@ public struct LKPillLabel: View {
 
     public var body: some View {
         HStack(spacing: 6) {
-            if let systemImage { Image(systemName: systemImage).imageScale(.small) }
+            if let systemImage { Image(systemName: systemImage).imageScale(.small).accessibilityHidden(!title.isEmpty) }
             Text(title).lineLimit(1)
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // one line, whole
@@ -179,7 +179,11 @@ public struct LKBlockingProgress: View {
             }
             .padding(LK.Spacing.xl)
             .glassEffect(LK.Glass.bar, in: RoundedRectangle(cornerRadius: LK.Radius.card, style: .continuous))
+            .accessibilityElement(children: .combine)
         }
-        .accessibilityElement(children: .combine)
+        // VoiceOver stays here too, and says what it's waiting for.
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .onChange(of: title, initial: true) { LKSpoken.now(title) }
     }
 }

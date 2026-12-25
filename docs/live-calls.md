@@ -21,6 +21,8 @@ For every call, with your own agent (docs/voice.md §3) or a live engine. Readab
 - **Muted is always said**, also while the agent thinks or talks.
 - **An approval or question** shows its whole card on the call screen; the call goes on around it. Answering it
   there is the same as in the chat. Before, the call screen didn't show it at all.
+- **VoiceOver** goes to a new card's title, and says by itself only what's wrong with the call (reconnecting, the microphone
+  is off, the call failed) and when that's over. Never Listening, Thinking or Speaking: the microphone is open.
 - **Mute and End** are big and always on screen, also with the largest text.
 - **The smaller controls** are one row above them: **Engine**, **Voice** (Plain or Personality, with a Hermes voice)
   and **Call Model**. With a live engine only Engine is there: the others are your own agent's.
