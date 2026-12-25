@@ -297,6 +297,10 @@ public final class GatewayClient: ObservableObject {
 
     /// Unsent text per agent, kept while switching between chats (as Messages does).
     public var drafts: [String: String] = [:]
+    /// The user's own voice personality per agent while it couldn't be saved (docs/voice.md).
+    public var unsavedVoiceWords: [String: String] = [:]
+    /// Counts New Chats per agent, so the chat on screen stops reading the old one aloud.
+    @Published public private(set) var newChatStarts: [String: Int] = [:]
 
     /// The agents this phone uses, most recent conversation first; agents with no messages
     /// keep the host's order at the end (docs/agents-home.md).
@@ -421,9 +425,12 @@ public final class GatewayClient: ObservableObject {
     /// `stoppingWork`. Returns once the chat has moved on, or after a few seconds.
     public func startNewChat(in profileId: String, stoppingWork: Bool = false) async throws {
         guard stoppingWork || !isBusy(profileId) else { throw NewChatWouldStopWork() }
+        // Which chat this is, if it isn't known yet: else learning it later would look like the fresh one.
+        if currentChat[profileId] == nil { await loadChats(for: profileId) }
         var session = currentChat[profileId]
         let earlier = Set(questions(about: "/new", in: profileId).map(\.id))
         try await runChatAction("new", in: profileId)
+        newChatStarts[profileId, default: 0] += 1
         var answered = false
         for _ in 0..<60 {
             if !answered, let card = questions(about: "/new", in: profileId).first(where: { !earlier.contains($0.id) }) {

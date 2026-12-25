@@ -17,8 +17,6 @@ struct VoiceOptionsView: View {
     @State private var speed: Double?
     @State private var sliding = false
     @State private var speedWait: Task<Void, Never>?
-    /// The user's own personality when it couldn't be saved: still there on going back.
-    @State private var unsavedWords: String?
     @State private var toast: LKToast?
 
     private enum Page: String, Identifiable, Hashable {
@@ -169,12 +167,12 @@ struct VoiceOptionsView: View {
         case .personality:
             PersonalityVoiceView(agentName: agentName, settings: voice,
                                  presets: gateway.chatSettings[profileId]?.personality?.options.map(\.name) ?? [],
-                                 draft: unsavedWords, toast: $toast) { updated in
+                                 draft: gateway.unsavedVoiceWords[profileId], toast: $toast) { updated in
                 do {
                     try await changes.make(in: gateway, for: profileId) { $0.takePersonality(from: updated) }
-                    unsavedWords = nil
+                    gateway.unsavedVoiceWords[profileId] = nil
                 } catch {
-                    unsavedWords = updated.style_instructions
+                    gateway.unsavedVoiceWords[profileId] = updated.style_instructions
                     fail(error)
                     throw error
                 }

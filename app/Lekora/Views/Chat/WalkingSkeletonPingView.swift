@@ -102,6 +102,8 @@ public struct WalkingSkeletonPingView: View {
     @State private var pumping: Set<String> = []
     /// Replies the iPhone voice is reading (followed to the end, whatever changes meanwhile).
     @State private var iphoneReading: Set<String> = []
+    /// Replies the user cut off by turning voice replies off, or with New Chat: no more of them is played by itself.
+    @State private var silenced: Set<String> = []
     /// Hands-free conversation, full screen (docs/voice.md §3); it plays replies itself meanwhile.
     @State private var handsFree = false
     /// The artifact open full screen (docs/artifacts.md).
@@ -314,7 +316,10 @@ public struct WalkingSkeletonPingView: View {
                 }
                 // Voice replies, one tap away (docs/voice.md §2).
                 ToolbarItem(placement: .primaryAction) {
-                    ChatVoiceButton(settings: voiceSettings, connected: isConnected, choose: setVoiceMode)
+                    ChatVoiceButton(settings: voiceSettings,
+                                    ready: isConnected && gateway.voiceSettings[gateway.activeProfileId] != nil,
+                                    hasHermesVoice: gateway.hermesVoice[gateway.activeProfileId]?.available != false,
+                                    choose: setVoiceMode)
                 }
                 // Everything else (docs/chat-screen.md).
                 ToolbarItem(placement: .primaryAction) {
@@ -406,6 +411,8 @@ public struct WalkingSkeletonPingView: View {
                 speaker.stop()
             }
             .onChange(of: scenePhase) { _, _ in updateVisibility() }
+            // The old chat folds away with its pause button: it doesn't talk on.
+            .onChange(of: gateway.newChatStarts[gateway.activeProfileId]) { _, _ in hush() }
             // Speak replies by themselves, as the agent's settings say (docs/voice.md §2).
             .onChange(of: newestReply) { _, reply in
                 if let reply { autoSpeak(reply) }
@@ -693,8 +700,21 @@ public struct WalkingSkeletonPingView: View {
 
     /// Voice replies off (nil), or on in this style (tts | personality).
     private func setVoiceMode(_ style: String?) {
-        if style == nil { speaker.stop(); player.stop() }
-        saveVoice(voiceSettings.replying(in: style))
+        // Off and on again keeps "To My Voice Notes".
+        let lastOn = "voice.lastOn.\(gateway.savedHost?.instanceId ?? "").\(gateway.activeProfileId)"
+        if style == nil {
+            hush()
+            if voiceSettings.repliesOn { UserDefaults.standard.set(voiceSettings.speak, forKey: lastOn) }
+        }
+        saveVoice(voiceSettings.replying(in: style, lastOn: UserDefaults.standard.string(forKey: lastOn)))
+    }
+
+    /// Quiet now, and for the rest of a reply that's still being spoken.
+    private func hush() {
+        if let reply = messages.last(where: { $0.role == .agent }) { silenced.insert(reply.id) }
+        iphoneReading.removeAll()
+        speaker.stop()
+        player.stop()
     }
 
     /// Voice Style in the "…" menu: only the style, as in Chat Settings; voice replies stay as they are.
@@ -706,6 +726,8 @@ public struct WalkingSkeletonPingView: View {
 
     private func saveVoice(_ settings: AgentVoiceSettings, done: String? = nil) {
         let profileId = gateway.activeProfileId
+        // All of them are saved together: never over ones the instance hasn't sent yet.
+        guard gateway.voiceSettings[profileId] != nil else { return }
         Task {
             do {
                 try await gateway.setVoiceSettings(settings, for: profileId)
@@ -745,7 +767,7 @@ public struct WalkingSkeletonPingView: View {
         guard !handsFree, scenePhase == .active, !recorder.isRecording, recorder.draft == nil,
               let entry = messages.last(where: { $0.id == live.id }),
               entry.status == .streaming || (entry.date ?? .distantPast) > openedAt,
-              !pumping.contains(live.id) else { return }
+              !pumping.contains(live.id), !silenced.contains(live.id) else { return }
         pumping.insert(live.id)
         Task {
             defer { pumping.remove(live.id) }
@@ -754,6 +776,7 @@ public struct WalkingSkeletonPingView: View {
                 let next = appendedParts[live.id, default: 0]
                 guard next < parts.count else { break }
                 guard let url = try? await gateway.fileURL(for: parts[next]) else { break }
+                guard !silenced.contains(live.id) else { break }  // turned off meanwhile
                 player.expectsMore = isLiveSpoken(entry) || next + 1 < parts.count
                 player.append(id: live.id, url: url)
                 appendedParts[live.id] = next + 1
@@ -768,6 +791,7 @@ public struct WalkingSkeletonPingView: View {
     }
 
     private func autoSpeak(_ reply: SpeakableReply) {
+        guard !silenced.contains(reply.id) else { return }
         // Once the iPhone voice started a reply, it reads it to the end.
         if iphoneReading.contains(reply.id) {
             speaker.follow(id: reply.id, text: reply.text, final: reply.final, settings: voiceSettings)

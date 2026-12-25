@@ -121,7 +121,7 @@ struct DirectVoiceView: View {
             LKSectionTitle("OpenAI-compatible")
             LKRowsCard {
                 McpField(title: "Service Address", words: "Any service with OpenAI's speech API, also one of your own.",
-                         prompt: "https://api.openai.com/v1", keyboard: .URL, text: binding(\.openai.base_url))
+                         prompt: "https://api.openai.com/v1", problem: DirectVoiceWords.addressProblem(settings), keyboard: .URL, text: binding(\.openai.base_url))
                 McpField(title: "Model", prompt: "gpt-4o-mini-tts", text: binding(\.openai.model))
                 McpField(title: "Voice", prompt: "alloy", text: binding(\.openai.voice))
             }
@@ -185,8 +185,15 @@ struct DirectVoiceView: View {
         }
     }
 
+    /// The plugin would use OpenAI's own address instead, and send it the key.
+    private var addressIsFine: Bool {
+        guard let settings, let problem = DirectVoiceWords.addressProblem(settings) else { return true }
+        toast = LKToast(text: problem)
+        return false
+    }
+
     private func save(clearingKey: Bool = false) {
-        guard let sent = settings, !saving else { return }
+        guard let sent = settings, !saving, addressIsFine else { return }
         typing = false
         saving = true
         let typed = typedKey
@@ -209,7 +216,7 @@ struct DirectVoiceView: View {
 
     /// It speaks with what's chosen here, so that's saved first.
     private func test() {
-        guard !testing else { return }
+        guard !testing, addressIsFine else { return }
         typing = false
         testing = true
         Task {
@@ -233,6 +240,14 @@ struct DirectVoiceView: View {
 
 /// Direct Voice's words.
 enum DirectVoiceWords {
+    /// An address the plugin can't use; empty means OpenAI's own.
+    static func addressProblem(_ settings: DirectVoiceSettings) -> String? {
+        let address = settings.openai.base_url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard settings.source == "openai", !address.isEmpty,
+              !address.hasPrefix("http://"), !address.hasPrefix("https://") else { return nil }
+        return "Start the address with http:// or https://"
+    }
+
     /// What the choice means, when its row doesn't say it all.
     static func note(_ source: String, agentName: String, streaming: String?) -> String? {
         switch source {

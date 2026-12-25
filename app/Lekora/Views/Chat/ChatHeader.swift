@@ -236,10 +236,10 @@ extension AgentVoiceSettings {
     var repliesOn: Bool { speak != "off" }
     var isPersonality: Bool { style == "personality" }
 
-    /// Voice replies off (nil), or on in this style (tts | personality).
-    func replying(in style: String?) -> AgentVoiceSettings {
+    /// Voice replies off (nil), or on in this style (tts | personality): the way they were last on.
+    func replying(in style: String?, lastOn: String? = nil) -> AgentVoiceSettings {
         var changed = self
-        changed.speak = style == nil ? "off" : (speak == "off" ? "always" : speak)
+        changed.speak = style == nil ? "off" : (speak == "off" ? lastOn ?? "always" : speak)
         if let style { changed.style = style }
         return changed
     }
@@ -255,7 +255,10 @@ extension AgentVoiceSettings {
 /// Voice replies, one tap away (docs/voice.md §2). Tap: on or off. Hold: off, plain voice or personality voice.
 struct ChatVoiceButton: View {
     let settings: AgentVoiceSettings
-    let connected: Bool
+    /// Connected, and the instance has said how this agent's voice is set.
+    let ready: Bool
+    /// Without a Hermes voice there's only the iPhone's: no personality to choose.
+    let hasHermesVoice: Bool
     /// nil = off; else on, in this style.
     let choose: (String?) -> Void
 
@@ -265,8 +268,10 @@ struct ChatVoiceButton: View {
         Menu {
             Button("Voice Replies Off", systemImage: on ? "speaker.slash" : "checkmark") { choose(nil) }
             Button("Plain Voice", systemImage: on && !settings.isPersonality ? "checkmark" : "speaker.wave.2") { choose("tts") }
-            Button("Personality Voice", systemImage: on && settings.isPersonality ? "checkmark" : "theatermasks") {
-                choose("personality")
+            if hasHermesVoice {
+                Button("Personality Voice", systemImage: on && settings.isPersonality ? "checkmark" : "theatermasks") {
+                    choose("personality")
+                }
             }
         } label: {
             // The same size on and off, so nothing beside it moves.
@@ -281,14 +286,15 @@ struct ChatVoiceButton: View {
                 }
             }
             .frame(width: 28, height: 28)
-            .opacity(connected || !on ? 1 : 0.4)
+            .opacity(ready || !on ? 1 : 0.4)
         } primaryAction: {
             choose(on ? nil : settings.style)
         }
         .sensoryFeedback(.selection, trigger: on)
-        .disabled(!connected)
+        .disabled(!ready)
         .accessibilityLabel(on ? "Voice replies on" : "Voice replies off")
-        .accessibilityValue(on && settings.isPersonality ? "Personality Voice" : "")
+        .accessibilityValue([settings.speak == "voice_notes" ? "To my voice notes" : nil,
+                             on && settings.isPersonality ? "Personality Voice" : nil].compactMap { $0 }.joined(separator: ", "))
         .accessibilityHint("Replies come as voice notes")
     }
 }
@@ -345,6 +351,6 @@ struct ChatMoreMenu: View {
         return Toggle(title, systemImage: symbol, isOn: Binding(get: { current }, set: { _ in
             if !current { chooseStyle(value) }
         }))
-        .disabled(!connected)
+        .disabled(!connected || gateway.voiceSettings[profileId] == nil)
     }
 }

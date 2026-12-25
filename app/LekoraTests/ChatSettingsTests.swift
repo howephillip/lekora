@@ -109,6 +109,18 @@ final class ChatSettingsTests: XCTestCase {
         try await start.value
     }
 
+    /// The instance would use OpenAI's own address instead, and send it another service's key.
+    func testAnAddressWithoutHttpIsCaught() {
+        func settings(_ source: String, _ address: String) -> DirectVoiceSettings {
+            .init(source: source, fish: .init(voice_id: "", model: "", speed: 1), elevenlabs: .init(voice_id: "", model_id: ""),
+                  openai: .init(base_url: address, model: "", voice: ""))
+        }
+        XCTAssertNotNil(DirectVoiceWords.addressProblem(settings("openai", "192.168.1.10:8880/v1")))
+        XCTAssertNil(DirectVoiceWords.addressProblem(settings("openai", " http://192.168.1.10:8880/v1")))
+        XCTAssertNil(DirectVoiceWords.addressProblem(settings("openai", "")), "OpenAI's own")
+        XCTAssertNil(DirectVoiceWords.addressProblem(settings("fish", "nonsense")), "not used")
+    }
+
     /// Waiting for an approval is work too, though Hermes sends no signs of life meanwhile.
     func testAnOpenQuestionCountsAsWork() async throws {
         let host = try FakeHost()

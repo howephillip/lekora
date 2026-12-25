@@ -228,6 +228,7 @@ final class ChatTopBarTests: XCTestCase {
         let off = AgentVoiceSettings(speak: "off", style: "personality")
         XCTAssertEqual(off.replying(in: off.style).speak, "always", "a tap turns it on")
         XCTAssertTrue(off.replying(in: off.style).isPersonality, "in the style it had")
+        XCTAssertEqual(off.replying(in: off.style, lastOn: "voice_notes").speak, "voice_notes", "as it was last on")
         XCTAssertFalse(off.styled("tts").repliesOn, "choosing a style doesn't turn replies on")
         XCTAssertFalse(off.styled("tts").isPersonality)
         let notes = AgentVoiceSettings(speak: "voice_notes")
