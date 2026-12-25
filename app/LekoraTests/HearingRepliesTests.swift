@@ -181,3 +181,88 @@ final class HearingRepliesTests: XCTestCase {
         XCTAssertEqual(heard[0].rate, 24000)
     }
 }
+
+/// More Voice Options (docs/voice.md): saving, the words, and the iPhone's voices in their groups.
+@MainActor
+final class VoiceOptionsTests: XCTestCase {
+    private func connected() async throws -> (GatewayClient, FakeHost) {
+        let host = try FakeHost()
+        host.profiles = [["profile_id": "default", "name": "Default", "avatar": "sparkles"]]
+        try await host.start()
+        let store = InMemoryCredentialStore()
+        try SavedHost(instanceId: host.instanceId, instanceName: host.instanceName, deviceId: "dev_1",
+                      deviceToken: host.acceptedDeviceToken, endpoints: [host.endpoint],
+                      enabledProfileIds: ["default"], activeProfileId: "default").save(to: store)
+        let gateway = GatewayClient(keychain: store, requireTLS: false)
+        await gateway.resumeSavedSession()
+        await gateway.loadVoiceSettings(for: "default")
+        return (gateway, host)
+    }
+
+    func testChangesAreSavedOneAfterAnotherAndShowAtOnce() async throws {
+        let (gateway, host) = try await connected()
+        defer { host.stop() }
+        let changes = VoiceChanges()
+        let first = Task { try await changes.make(in: gateway, for: "default") { $0.style = "personality" } }
+        let second = Task { try await changes.make(in: gateway, for: "default") { $0.rate = 0.7 } }
+        await Task.yield()
+        await Task.yield()
+        let shown = changes.shown(try XCTUnwrap(gateway.voiceSettings["default"]))
+        XCTAssertEqual(shown.style, "personality")
+        XCTAssertEqual(shown.rate, 0.7, "the second shows before the first is saved")
+        try await first.value
+        try await second.value
+        XCTAssertEqual(host.voiceSettings["style"] as? String, "personality", "neither undid the other")
+        XCTAssertEqual(host.voiceSettings["rate"] as? Double, 0.7)
+    }
+
+    func testAChangeThatFailsGoesBackAndTheNextOneStillWorks() async throws {
+        let (gateway, host) = try await connected()
+        let changes = VoiceChanges()
+        try await changes.make(in: gateway, for: "default") { $0.rate = 0.6 }
+        host.stop()
+        _ = await waitUntil { if case .connected = gateway.state { return false } else { return true } }
+        do {
+            try await changes.make(in: gateway, for: "default") { $0.rate = 0.8 }
+            XCTFail("nothing can be saved now")
+        } catch {}
+        XCTAssertEqual(changes.shown(try XCTUnwrap(gateway.voiceSettings["default"])).rate, 0.6, "it shows what's saved")
+    }
+
+    func testAPersonalityChangesOnlyItsOwnPart() {
+        var saved = AgentVoiceSettings(speak: "always", engine: "hermes", rate: 0.6, style: "personality")
+        saved.takePersonality(from: AgentVoiceSettings(speak: "off", style: "tts", style_source: "custom", style_instructions: "A surfer", pace: 2))
+        XCTAssertEqual(saved, AgentVoiceSettings(speak: "always", engine: "hermes", rate: 0.6, style: "personality",
+                                                 style_source: "custom", style_instructions: "A surfer", pace: 2))
+        XCTAssertEqual(VoiceWords.personality(saved, agentName: "Juniper"), "My Own")
+        XCTAssertEqual(VoiceWords.personality(AgentVoiceSettings(style_source: "preset", style_preset: "hype"), agentName: "Juniper"), "Hype")
+        XCTAssertEqual(VoiceWords.personality(.standard, agentName: "Juniper"), "Juniper's Own")
+    }
+
+    func testSpeedInWords() {
+        let words = stride(from: 0.2, through: 0.81, by: 0.05).map(VoiceWords.speed)
+        XCTAssertEqual(words, ["Very Slow", "Very Slow", "Very Slow", "Slow", "Slow", "Slow", "Normal", "Fast", "Fast", "Fast",
+                               "Very Fast", "Very Fast", "Very Fast"])
+    }
+
+    func testDirectVoiceSaysWhoseKeyAndWhatAutomaticDoes() {
+        XCTAssertTrue(DirectVoiceWords.key("fish", origin: "FISH_API_KEY", agentName: "Juniper").contains("FISH_API_KEY from Juniper's"))
+        XCTAssertTrue(DirectVoiceWords.key("fish", origin: "app", agentName: "Juniper").contains("you saved"))
+        XCTAssertTrue(DirectVoiceWords.key("openai", origin: "", agentName: "Juniper").contains("may not need one"))
+        XCTAssertEqual(DirectVoiceWords.note("auto", agentName: "Juniper", streaming: "Hermes (elevenlabs)"), "Streamed by Hermes (elevenlabs).")
+        XCTAssertTrue(DirectVoiceWords.note("auto", agentName: "Juniper", streaming: nil)?.contains("a sentence at a time") == true)
+        XCTAssertNil(DirectVoiceWords.note("off", agentName: "Juniper", streaming: nil))
+    }
+
+    func testVoicesAreGroupedYoursFirstThenTheBest() {
+        let voices = [LKPhoneVoice(id: "1", name: "Zoe", language: "en-US", quality: "Premium"),
+                      LKPhoneVoice(id: "2", name: "Ava", language: "en-US", quality: "Premium"),
+                      LKPhoneVoice(id: "3", name: "Sam", language: "en-GB"),
+                      LKPhoneVoice(id: "4", name: "Anna", language: "de-DE", quality: "Enhanced"),
+                      LKPhoneVoice(id: "5", name: "Me", language: "en-US", personal: true)]
+        let mine = LKPhoneVoice.groups(voices, language: "en")
+        XCTAssertEqual(mine.map(\.title), ["Personal Voice", "Premium", "Standard"])
+        XCTAssertEqual(mine[1].voices.map(\.name), ["Ava", "Zoe"])
+        XCTAssertEqual(LKPhoneVoice.groups(voices, language: nil).map(\.title), ["Personal Voice", "Premium", "Enhanced", "Standard"])
+    }
+}
