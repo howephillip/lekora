@@ -1,6 +1,7 @@
 """Message delivery (docs/message-delivery.md): repeats are recognised for good, and the phone is told
 when it has caught up."""
 import asyncio
+import sqlite3
 
 import pytest
 
@@ -139,3 +140,134 @@ async def test_a_voice_reply_cut_off_by_a_restart_says_so(gw, store):
     assert store.get_event(failed).payload["voice_problem"] == "No sound"
     assert "voice_problem" not in store.get_event(fine).payload and "voice_problem" not in store.get_event(text).payload
     assert replies.expire_leftovers() == 0
+
+
+# ---- when something goes wrong on the instance -------------------------------------------
+
+
+def dispatched(gw):
+    """What the agent gets, instead of answering."""
+    got = []
+
+    async def dispatch(profile_id, text, message_id, **extra):
+        got.append((profile_id, text, message_id))
+    gw._dispatch = dispatch
+    return got
+
+
+async def test_a_message_that_cant_be_saved_is_answered_and_the_connection_stays(gw, store, monkeypatch, caplog):
+    """Closing it would have the phone send the same message again on every new connection."""
+    got = dispatched(gw)
+    ws, _, _, _ = await connect(gw, store)
+    append = store.append_event
+
+    def full(*args, **kwargs):
+        raise sqlite3.OperationalError("database or disk is full")
+    monkeypatch.setattr(store, "append_event", full)
+    await ws.send(env(store, "chat.send", {"text": "My secret plan"}, profile_id="assistant", msg_id="m1"))
+    answer = await recv(ws)
+    assert (answer["type"], answer["id"], answer["data"]["code"]) == ("error", "m1", "UNAVAILABLE")
+    assert answer["data"]["recoverable"] is True
+    assert "database or disk is full" in caplog.text and "secret" not in caplog.text
+
+    monkeypatch.setattr(store, "append_event", append)
+    await ws.send(env(store, "chat.send", {"text": "My secret plan"}, profile_id="assistant", msg_id="m1"))
+    assert (await recv(ws))["data"]["client_id"] == "m1", "the same connection, and the same id goes through now"
+    await asyncio.sleep(0.05)
+    assert got == [("assistant", "My secret plan", "m1")] and len(users(store)) == 1
+    await ws.close()
+
+
+async def test_an_errors_own_words_never_reach_the_log(gw, store, monkeypatch, caplog):
+    ws, _, _, _ = await connect(gw, store)
+
+    def quotes(profile_id, type_, payload, *args):
+        raise ValueError(f"can't store {payload['text']}")
+    monkeypatch.setattr(store, "append_event", quotes)
+    await ws.send(env(store, "chat.send", {"text": "My secret plan"}, profile_id="assistant", msg_id="m1"))
+    assert (await recv(ws))["type"] == "error"
+    assert "ValueError" in caplog.text and "secret" not in caplog.text
+    await ws.close()
+
+
+async def test_a_half_saved_message_is_undone(gw, store):
+    """Else the next save would complete it, after the phone was told it wasn't delivered."""
+    store._db.execute("ALTER TABLE received_messages RENAME TO away")
+    with pytest.raises(sqlite3.OperationalError):
+        store.append_event("assistant", "chat.message", {"role": "user", "text": "Hi", "client_id": "m1"})
+    store._db.execute("ALTER TABLE away RENAME TO received_messages")
+    store.append_event("assistant", "chat.message", {"role": "assistant", "text": "Next"})
+    assert [e.payload["text"] for e in store.fetch_events_since(0)] == ["Next"]
+    assert store.received_seq("m1") is None
+
+
+@pytest.mark.parametrize("broken", ["broadcast", "cards", "voice"])
+async def test_a_saved_message_always_goes_to_the_agent(gw, store, monkeypatch, caplog, broken):
+    got = dispatched(gw)
+    ws, _, _, _ = await connect(gw, store)
+
+    class Cards:
+        async def user_message(self, chat_id, text):
+            raise RuntimeError(f"no cards for {text}")
+
+    class Voice:
+        quiet = set()
+
+        def user_message(self, *args):
+            raise RuntimeError("no voice")
+
+        async def turn_instructions(self, profile_id):
+            return None
+
+    async def no_broadcast(*args, **kwargs):
+        raise RuntimeError("no phones")
+    if broken == "broadcast":
+        monkeypatch.setattr(gw, "_broadcast", no_broadcast)
+    elif broken == "cards":
+        gw.prompts = Cards()
+    else:
+        gw.voice_replies = Voice()
+    await ws.send(env(store, "chat.send", {"text": "My secret plan"}, profile_id="assistant", msg_id="m1"))
+    await asyncio.sleep(0.1)
+    assert got == [("assistant", "My secret plan", "m1")] and len(users(store)) == 1
+    assert "the agent gets the message anyway" in caplog.text and "secret" not in caplog.text
+    await ws.send(env(store, "chat.send", {"text": "My secret plan"}, profile_id="assistant", msg_id="m1"))
+    assert (await recv(ws))["data"]["client_id"] == "m1", "the connection is still there"
+    assert len(got) == 1
+    await ws.close()
+
+
+def test_ids_an_older_plugin_didnt_remember_are_filled_in_at_the_next_start(db_path, clock):
+    store = Store(db_path, clock=clock)
+    store.append_event("assistant", "chat.message", {"role": "user", "text": "New", "client_id": "m1"})
+    # Back to the older plugin for a while: it saves messages and knows nothing of the table.
+    store._db.execute(
+        "INSERT INTO events (instance_id, profile_id, event_type, payload_json, created_at, rev) VALUES (?,?,?,?,?,?)",
+        (store.instance_id, "coder", "chat.message", '{"role": "user", "text": "Old", "client_id": "m2"}',
+         "2026-11-07T12:00:00Z", 2))
+    store._db.commit()
+    store.close()
+    for _ in range(2):  # and starting again changes nothing
+        store = Store(db_path, clock=clock)
+        assert (store.received_seq("m1"), store.received_seq("m2")) == (1, 2)
+        assert store._db.execute("SELECT COUNT(*) FROM received_messages").fetchone()[0] == 2
+        store.close()
+
+
+async def test_a_card_answer_that_goes_wrong_in_the_background_is_answered(gw, store, caplog):
+    class Cards:
+        last_warning = None
+
+        async def respond(self, profile_id, data):
+            raise RuntimeError("Hermes went away")
+    gw.prompts = Cards()
+    ws, _, _, _ = await connect(gw, store)
+    await ws.send(env(store, "prompt.respond", {"card_id": "c1", "model": "x/fast-1", "provider": "openrouter"},
+                      profile_id="assistant", msg_id="r1"))
+    answer = await recv(ws)
+    assert (answer["type"], answer["id"], answer["data"]["code"]) == ("error", "r1", "UNAVAILABLE")
+    assert "answering a card failed" in caplog.text
+    gw.prompts = None
+    await ws.send(env(store, "chat.send", {"text": "Ping"}, profile_id="assistant", msg_id="m1"))
+    assert (await recv(ws))["data"]["client_id"] == "m1", "the connection is still there"
+    await ws.close()

@@ -191,6 +191,27 @@ async def test_words_said_in_a_live_call_are_a_chat_turn_with_the_call_note(live
     assert live_gw.reply_listeners["coder"] == [], "nothing left listening"
 
 
+@pytest.mark.parametrize("cards_work", [True, False])
+async def test_words_said_in_a_live_call_settle_older_questions_first(live_gw, cards_work):
+    """Like a typed message: a spoken "yes" never answers a question left open before (e.g. a model's cost)."""
+    order = []
+
+    class Cards:
+        async def user_message(self, chat_id, text):
+            order.append(("cards", chat_id, text))
+            if not cards_work:
+                raise RuntimeError("no cards")
+    answer = live_gw._dispatch
+
+    async def dispatch(profile_id, text, message_id, **extra):
+        order.append(("agent", profile_id, text))
+        await answer(profile_id, text, message_id, **extra)
+    live_gw.prompts, live_gw._dispatch = Cards(), dispatch
+    pieces = [p async for p in live_gw.live_agent_turn("coder", "yes")]
+    assert order == [("cards", "coder", "yes"), ("agent", "coder", "yes")]
+    assert pieces == ["Your next meeting is at three.", "It's with Ada."]
+
+
 async def test_the_phone_picks_an_engine_and_a_live_call_ends_with_the_phone(live_gw, store):
     ws_events = FakeOpenAI()
 
