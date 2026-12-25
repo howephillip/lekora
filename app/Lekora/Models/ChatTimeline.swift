@@ -17,6 +17,9 @@ public struct ChatEntry: Identifiable, Equatable, Codable {
         case sending
         case sent
         case failed(String)
+        /// The connection was lost while it was being sent: it may or may not have arrived
+        /// (docs/message-delivery.md).
+        case unconfirmed
         /// An agent reply still being written (live text from the host, not saved yet).
         case streaming
     }
@@ -154,7 +157,7 @@ public struct ChatTimeline: Equatable {
         var kept: [ChatEntry] = []
         var counts: [String: Int] = [:]
         var trimmed: Set<String> = []
-        for entry in entries.reversed() where entry.seq != nil && entry.status == .sent {
+        for entry in entries.reversed() where entry.seq != nil && entry.status != .streaming {
             let count = counts[entry.profileId, default: 0]
             if count >= perProfile {
                 trimmed.insert(entry.profileId)
@@ -203,9 +206,28 @@ public struct ChatTimeline: Equatable {
     }
 
     public mutating func addOutgoing(id: String, profileId: String, text: String, files: [ChatFile]? = nil,
-                                     voice: VoiceDetails? = nil, about: ArtifactCard? = nil, review: [ReviewComment]? = nil) {
+                                     voice: VoiceDetails? = nil, about: ArtifactCard? = nil, review: [ReviewComment]? = nil,
+                                     date: Date = Date(), status: ChatEntry.Status = .sending) {
         entries.append(ChatEntry(id: id, profileId: profileId, role: .user, text: text,
-                                 status: .sending, date: Date(), files: files, voice: voice, about: about, review: review))
+                                 status: status, date: date, files: files, voice: voice, about: about, review: review))
+    }
+
+    /// One of our messages not on the instance yet: how it's doing, and its files (which get their real ids once uploaded).
+    public mutating func updateOutgoing(id: String, status: ChatEntry.Status, files: [ChatFile]?) {
+        guard let index = entries.firstIndex(where: { $0.id == id && $0.seq == nil }) else { return }
+        if entries[index].status != status { entries[index].status = status }
+        if entries[index].files != files { entries[index].files = files }
+    }
+
+    /// The user deleted a message that never went out, or it was deleted on the instance since.
+    public mutating func removeOutgoing(id: String) {
+        entries.removeAll { $0.id == id && $0.seq == nil }
+    }
+
+    /// The agent couldn't take a saved message and it's being sent anew: this one is just a message again.
+    public mutating func clearFailure(id: String) {
+        guard let index = entries.firstIndex(where: { $0.id == id }), case .failed = entries[index].status else { return }
+        entries[index].status = .sent
     }
 
     public mutating func markSent(id: String) {
@@ -280,12 +302,14 @@ public struct ChatTimeline: Equatable {
             return
         }
 
-        // Our own message coming back with its seq: by its chat.send id, else by text.
-        if role == "user",
-           let index = entries.firstIndex(where: { clientId != nil && $0.id == clientId && $0.seq == nil })
-            ?? entries.firstIndex(where: {
-               $0.role == .user && $0.seq == nil && $0.profileId == profileId && $0.text == text
-           }) {
+        // Our own message coming back with its seq: by its chat.send id. By its text only when the host is so old
+        // that it sends no id (then sent messages count as sent straight away): the same words from another phone
+        // or app never pass for one that's still on its way.
+        if role == "user", let index = entries.firstIndex(where: {
+            guard $0.role == .user, $0.seq == nil else { return false }
+            if let clientId { return $0.id == clientId }
+            return $0.status == .sent && $0.profileId == profileId && $0.text == text
+        }) {
             entries[index].seq = seq
             if let files { entries[index].files = files }
             if let about { entries[index].about = about }

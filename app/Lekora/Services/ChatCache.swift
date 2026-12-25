@@ -69,3 +69,201 @@ public struct ChatCacheStore: Sendable {
         try? FileManager.default.removeItem(at: url(for: instanceId))
     }
 }
+
+// MARK: - Messages on their way (docs/message-delivery.md)
+
+/// A photo, file or recording that goes with a message.
+public struct OutgoingFile: Codable, Equatable, Sendable {
+    /// Its id in the chat until the instance has it.
+    public let localId: String
+    public let name: String
+    public let mime: String
+    public let size: Int
+    /// The phone's copy, inside the message's folder; nil when it was on the instance already.
+    public var stored: String?
+    /// Set once the instance has the file.
+    public var uploaded: ChatFile?
+
+    static let localPrefix = "local-"
+
+    public init(name: String, mime: String, size: Int, stored: String?) {
+        localId = Self.localPrefix + UUID().uuidString
+        self.name = name
+        self.mime = mime
+        self.size = size
+        self.stored = stored
+    }
+
+    public init(uploaded: ChatFile) {
+        self.init(name: uploaded.name, mime: uploaded.mime, size: uploaded.size, stored: nil)
+        self.uploaded = uploaded
+    }
+
+    /// As the chat shows it.
+    public var shown: ChatFile {
+        if let uploaded { return uploaded }
+        let kind = ["image", "video", "audio"].first { mime.hasPrefix($0 + "/") } ?? "document"
+        return ChatFile(file_id: localId, name: name, mime: mime, size: size, kind: kind)
+    }
+}
+
+/// A message written on this phone, kept until the instance says it has it.
+public struct OutgoingMessage: Codable, Equatable, Identifiable, Sendable {
+    public enum State: String, Codable, Sendable {
+        /// Not sent yet, or safe to send again: goes out by itself as soon as it can.
+        case waiting
+        /// Given to a connection; the instance hasn't answered yet.
+        case handed
+        /// The connection was lost before the answer, and sending it again could do it twice: the user decides.
+        case unsure
+        /// Refused, or its file couldn't be sent: the user decides.
+        case failed
+    }
+
+    /// The `chat.send` id, which comes back as `client_id`.
+    public let id: String
+    public let instanceId: String
+    public let profileId: String
+    public let createdAt: Date
+    public let text: String
+    public var files: [OutgoingFile] = []
+    public var voice: VoiceDetails?
+    /// Said in a hands-free call that's still going.
+    public var handsFree = false
+    public var heard: String?
+    public var about: ArtifactCard?
+    public var review: [ReviewComment]?
+    /// An approval or an answer to a question: never sent later by itself, when it could answer something else.
+    public var onlyByHand = false
+    public var state: State = .waiting
+    /// Given to a connection at least once.
+    public var handedBefore = false
+    public var reason: String?
+
+    public init(id: String = UUID().uuidString, instanceId: String, profileId: String, createdAt: Date = Date(), text: String) {
+        self.id = id
+        self.instanceId = instanceId
+        self.profileId = profileId
+        self.createdAt = createdAt
+        self.text = text
+    }
+
+    /// How its bubble looks.
+    var status: ChatEntry.Status {
+        switch state {
+        case .waiting, .handed: return .sending
+        case .unsure: return .unconfirmed
+        case .failed: return .failed(reason ?? "it couldn't be sent")
+        }
+    }
+}
+
+/// Unsent text, for one agent's or group's chat.
+struct DraftText: Codable, Equatable {
+    let instanceId: String
+    let profileId: String
+    let text: String
+}
+
+/// Keeps the messages still on their way, copies of their files, and unsent text: per instance, next to the
+/// chat cache and protected the same way.
+public struct DeliveryStore: Sendable {
+    public let directory: URL
+
+    public init(directory: URL) {
+        self.directory = directory
+    }
+
+    private static let writing: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+    private static let protection: [FileAttributeKey: Any] = [
+        .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication,
+    ]
+
+    private static func safe(_ id: String) -> String {
+        id.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
+    }
+
+    private func outboxURL(_ instanceId: String) -> URL { directory.appendingPathComponent("outbox-\(Self.safe(instanceId)).json") }
+    private func draftsURL(_ instanceId: String) -> URL { directory.appendingPathComponent("drafts-\(Self.safe(instanceId)).json") }
+
+    private var filesRoot: URL { directory.appendingPathComponent("Outgoing", isDirectory: true) }
+
+    private func folder(_ message: OutgoingMessage) -> URL {
+        filesRoot.appendingPathComponent(Self.safe(message.instanceId), isDirectory: true)
+            .appendingPathComponent(Self.safe(message.id), isDirectory: true)
+    }
+
+    // MARK: Messages
+
+    func messages(instanceId: String) -> [OutgoingMessage] {
+        guard let data = try? Data(contentsOf: outboxURL(instanceId)),
+              let saved = try? JSONDecoder().decode([OutgoingMessage].self, from: data) else { return [] }
+        return saved.filter { $0.instanceId == instanceId }
+    }
+
+    func save(_ messages: [OutgoingMessage], instanceId: String) {
+        let data = try? JSONEncoder().encode(messages)
+        write(messages.isEmpty ? nil : data, to: outboxURL(instanceId))
+    }
+
+    // MARK: Files
+
+    /// Copies a file into the message's folder (it stays where it was, too). Throws when there's no room for it.
+    func keep(_ source: URL, name: String, mime: String, for message: OutgoingMessage) throws -> OutgoingFile {
+        let manager = FileManager.default
+        let inner = UUID().uuidString
+        let place = folder(message).appendingPathComponent(inner, isDirectory: true)
+        try manager.createDirectory(at: place, withIntermediateDirectories: true, attributes: Self.protection)
+        var root = filesRoot
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? root.setResourceValues(values)
+        let last = name.replacingOccurrences(of: "/", with: "_")
+        let target = place.appendingPathComponent(last.isEmpty ? "file" : last)
+        try manager.copyItem(at: source, to: target)
+        try? manager.setAttributes(Self.protection, ofItemAtPath: target.path)
+        let size = (try manager.attributesOfItem(atPath: target.path)[.size] as? NSNumber)?.intValue ?? 0
+        return OutgoingFile(name: name, mime: mime, size: size, stored: inner + "/" + target.lastPathComponent)
+    }
+
+    func url(of file: OutgoingFile, in message: OutgoingMessage) -> URL? {
+        guard let stored = file.stored else { return nil }
+        let url = folder(message).appendingPathComponent(stored)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    func deleteFiles(of message: OutgoingMessage) {
+        try? FileManager.default.removeItem(at: folder(message))
+    }
+
+    // MARK: Unsent text
+
+    func drafts(instanceId: String) -> [String: String] {
+        guard let data = try? Data(contentsOf: draftsURL(instanceId)),
+              let saved = try? JSONDecoder().decode([DraftText].self, from: data) else { return [:] }
+        return Dictionary(saved.filter { $0.instanceId == instanceId }.map { ($0.profileId, $0.text) }, uniquingKeysWith: { _, b in b })
+    }
+
+    func save(drafts: [String: String], instanceId: String) {
+        let kept = drafts.filter { !$0.value.isEmpty }.sorted { $0.key < $1.key }
+            .map { DraftText(instanceId: instanceId, profileId: $0.key, text: $0.value) }
+        let data = try? JSONEncoder().encode(kept)
+        write(kept.isEmpty ? nil : data, to: draftsURL(instanceId))
+    }
+
+    /// The instance was forgotten on purpose.
+    func deleteEverything(instanceId: String) {
+        try? FileManager.default.removeItem(at: outboxURL(instanceId))
+        try? FileManager.default.removeItem(at: draftsURL(instanceId))
+        try? FileManager.default.removeItem(at: filesRoot.appendingPathComponent(Self.safe(instanceId), isDirectory: true))
+    }
+
+    private func write(_ data: Data?, to url: URL) {
+        guard let data else {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? data.write(to: url, options: Self.writing)
+    }
+}

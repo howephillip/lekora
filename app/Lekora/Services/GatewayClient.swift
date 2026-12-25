@@ -102,6 +102,8 @@ public final class GatewayClient: ObservableObject {
     private var pendingReplies: [String: CheckedContinuation<Data, Error>] = [:]
     /// Where chats are kept between launches; nil = memory only (most tests).
     private let cacheStore: ChatCacheStore?
+    /// Messages still on their way, their files, and unsent text (docs/message-delivery.md).
+    private let delivery: DeliveryStore
     private var cacheSaveTask: Task<Void, Never>?
 
     /// Which paired computer a client is for (docs/multiple-instances.md).
@@ -125,6 +127,8 @@ public final class GatewayClient: ObservableObject {
         self.requireTLS = requireTLS
         self.sessionFactory = sessionFactory
         self.cacheStore = cacheStore
+        self.delivery = DeliveryStore(directory: cacheStore?.directory ?? FileManager.default.temporaryDirectory
+            .appendingPathComponent("lekora-outgoing-\(UUID().uuidString)", isDirectory: true))
         let saved: SavedHost?
         switch start {
         case .firstSaved: saved = SavedHost.load(from: keychain)
@@ -140,7 +144,7 @@ public final class GatewayClient: ObservableObject {
             self.savedHost = saved
             if let saved {
                 loadCache(for: saved)
-                restoreQueuedSends()
+                restoreUnsent(for: saved)
             }
         }
     }
@@ -175,6 +179,7 @@ public final class GatewayClient: ObservableObject {
 
     /// Writes the cache now (also called when the app goes to the background).
     public func saveCacheNow() {
+        saveDraftsNow()
         guard let cacheStore, let host = savedHost else { return }
         let kept = timeline.cacheSnapshot(perProfile: ChatCache.messagesPerAgent)
         cacheStore.save(ChatCache(
@@ -201,51 +206,375 @@ public final class GatewayClient: ObservableObject {
     /// messages that go out once it's back (owner, 2026-11-15: a gateway restart threw him out).
     public var canWorkOffline: Bool { hasCachedChats && !pairingProblem }
 
-    /// Messages written while offline, sent in order once connected again. Kept on the phone, so
-    /// quitting the app before they go doesn't lose them.
-    private var queuedSends: [Envelope<ChatSendData>] = [] {
-        didSet { saveQueuedSends() }
+    // MARK: - Messages on their way (docs/message-delivery.md)
+
+    /// Everything written here that the instance hasn't confirmed, oldest first. On disk too: a message leaves it
+    /// only when the instance answers with it, or the user deletes it.
+    @Published public private(set) var outbox: [OutgoingMessage] = []
+    /// How far a message's files are on their way (message id -> 0…1).
+    @Published public private(set) var uploadProgress: [String: Double] = [:]
+    /// The plugin recognises a message it already has, so one may be sent again without asking.
+    private var resendSafe = false
+    /// The host answers a message with its id (hosts with chat history).
+    private var confirmsMessages = false
+    /// Messages given to the current connection.
+    private var handedNow: Set<String> = []
+    /// Chats whose waiting messages are going out right now, one after the other.
+    private var sendingChats: Set<String> = []
+    private var isShutDown = false
+
+    /// Catching up after `hello`: until it's done, this phone doesn't claim to have everything, and "recent"
+    /// messages are held back, so the ones shown are only replaced when all the new ones are here.
+    private enum CatchUp { case changes, recent }
+    private var catchUp: CatchUp?
+    private var heldMessages: [Data] = []
+
+    /// How often the connection is checked, and how long the answer may take.
+    var heartbeatInterval: TimeInterval = 30
+    var pingTimeout: TimeInterval = 20
+    /// A message still unconfirmed after this long has the connection checked straight away.
+    var confirmationWait: TimeInterval = 5
+    private var lastHeard = Date.distantPast
+    private var openChecks: Set<UUID> = []
+
+    /// How many messages haven't reached the instance yet.
+    public var queuedCount: Int { outbox.count }
+
+    /// A message of this phone's that isn't on the instance yet, as far as it knows.
+    public func isOnlyHere(_ messageId: String) -> Bool { outbox.contains { $0.id == messageId } }
+
+    private func saveOutbox() {
+        guard !isShutDown, let instanceId = savedHost?.instanceId else { return }
+        delivery.save(outbox, instanceId: instanceId)
     }
 
-    private var queueKey: String? { savedHost.map { "lekora.queued.\($0.instanceId)" } }
-
-    private func saveQueuedSends() {
-        guard let queueKey else { return }
-        if queuedSends.isEmpty {
-            UserDefaults.standard.removeObject(forKey: queueKey)
-        } else if let data = try? JSONEncoder().encode(queuedSends) {
-            UserDefaults.standard.set(data, forKey: queueKey)
-        }
-    }
-
-    /// After a relaunch: the waiting messages, back in their chats.
-    private func restoreQueuedSends() {
-        guard let queueKey, let data = UserDefaults.standard.data(forKey: queueKey),
-              let saved = try? JSONDecoder().decode([Envelope<ChatSendData>].self, from: data) else { return }
-        for envelope in saved where !timeline.entries.contains(where: { $0.id == envelope.id }) {
-            timeline.addOutgoing(id: envelope.id, profileId: envelope.profile_id ?? activeProfileId, text: envelope.data.text)
-        }
-        queuedSends = saved
-    }
-
-    /// How many messages are waiting for the connection.
-    public var queuedCount: Int { queuedSends.count }
-
-    private func flushQueuedSends(on wsTask: URLSessionWebSocketTask) {
-        guard !queuedSends.isEmpty else { return }
-        let waiting = queuedSends
-        queuedSends = []
-        Task { [weak self] in
-            for envelope in waiting {
-                guard let self else { return }
-                do {
-                    try await self.send(envelope, on: wsTask)
-                    self.timeline.markSent(id: envelope.id)
-                } catch {
-                    self.queuedSends.append(envelope)  // dropped again: next time
+    /// After a launch or a new pairing: the messages still waiting, back in their chats, and unsent text.
+    private func restoreUnsent(for host: SavedHost) {
+        drafts = delivery.drafts(instanceId: host.instanceId)
+        var saved = delivery.messages(instanceId: host.instanceId)
+        // Written offline in a version from before the outbox.
+        let oldKey = "lekora.queued.\(host.instanceId)"
+        if let data = UserDefaults.standard.data(forKey: oldKey) {
+            for old in (try? JSONDecoder().decode([Envelope<ChatSendData>].self, from: data)) ?? []
+            where !saved.contains(where: { $0.id == old.id }) {
+                var message = OutgoingMessage(id: old.id, instanceId: host.instanceId,
+                                              profileId: old.profile_id ?? activeProfileId, text: old.data.text)
+                if let about = old.data.about {
+                    message.about = ArtifactCard(artifact_id: about.artifact_id, title: "Artifact", kind: "text", version: 1)
                 }
+                message.review = old.data.review
+                message.onlyByHand = Self.isTypedAnswer(old.data.text)
+                saved.append(message)
             }
         }
+        saved.removeAll { message in
+            // Confirmed just before the app was closed.
+            guard timeline.entries.contains(where: { $0.id == message.id && $0.seq != nil }) else { return false }
+            delivery.deleteFiles(of: message)
+            return true
+        }
+        for index in saved.indices {
+            saved[index].handsFree = false  // that call is over: an ordinary message now
+            saved[index].heard = nil
+        }
+        outbox = saved
+        for message in saved where !timeline.entries.contains(where: { $0.id == message.id }) {
+            timeline.addOutgoing(id: message.id, profileId: message.profileId, text: message.text, files: Self.shownFiles(message),
+                                 voice: message.voice, about: message.about, review: message.review,
+                                 date: message.createdAt, status: message.status)
+        }
+        saveOutbox()
+        UserDefaults.standard.removeObject(forKey: oldKey)
+    }
+
+    private static func shownFiles(_ message: OutgoingMessage) -> [ChatFile]? {
+        message.files.isEmpty ? nil : message.files.map(\.shown)
+    }
+
+    /// `/approve` and the like answer whatever is waiting when they arrive.
+    private static func isTypedAnswer(_ text: String) -> Bool {
+        let command = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return ["approve", "deny", "always", "cancel"].contains { command.hasPrefix("/" + $0) || command.hasPrefix("!" + $0) }
+    }
+
+    /// A typed approval, or anything typed while the agent waits for an answer.
+    private func isAnswer(_ text: String, in chat: String) -> Bool {
+        Self.isTypedAnswer(text) || timeline.entries.contains {
+            $0.profileId == chat && ($0.card?.kind == .question || $0.card?.kind == .confirm) && $0.card?.isOpen() == true
+        }
+    }
+
+    private func change(_ id: String, _ edit: (inout OutgoingMessage) -> Void) {
+        guard let index = outbox.firstIndex(where: { $0.id == id }) else { return }
+        edit(&outbox[index])
+        timeline.updateOutgoing(id: id, status: outbox[index].status, files: Self.shownFiles(outbox[index]))
+        saveOutbox()
+    }
+
+    /// Kept on the phone first and shown in its chat; `sendWaiting` sends it as soon as it can be.
+    private func add(_ message: OutgoingMessage) {
+        var message = message
+        message.onlyByHand = isAnswer(message.text, in: message.profileId)
+        if message.onlyByHand, openConnection == nil { Self.refuseLater(&message) }
+        outbox.append(message)
+        saveOutbox()
+        timeline.addOutgoing(id: message.id, profileId: message.profileId, text: message.text, files: Self.shownFiles(message),
+                             voice: message.voice, about: message.about, review: message.review,
+                             date: message.createdAt, status: message.status)
+    }
+
+    private static func refuseLater(_ message: inout OutgoingMessage) {
+        message.state = .failed
+        message.reason = "you were offline, and an answer isn't sent later by itself"
+    }
+
+    private var openConnection: URLSessionWebSocketTask? {
+        guard case .connected = state else { return nil }
+        return webSocketTask
+    }
+
+    private func sendAllWaiting() {
+        for chat in Set(outbox.map(\.profileId)) { Task { [weak self] in await self?.sendWaiting(in: chat) } }
+    }
+
+    /// The chat's next message to send. While catching up, messages wait behind one whose fate isn't known yet.
+    private func nextToSend(in chat: String) -> OutgoingMessage? {
+        let messages = outbox.filter { $0.profileId == chat }
+        if catchUp != nil, messages.contains(where: {
+            $0.handedBefore && !handedNow.contains($0.id) && ($0.state == .handed || $0.state == .waiting)
+        }) { return nil }
+        return messages.first { $0.state == .waiting }
+    }
+
+    /// Sends a chat's waiting messages in the order they were written, files first.
+    private func sendWaiting(in chat: String) async {
+        guard !sendingChats.contains(chat) else { return }
+        sendingChats.insert(chat)
+        defer { sendingChats.remove(chat) }
+        while let wsTask = openConnection, let next = nextToSend(in: chat) {
+            guard await uploadFiles(of: next) else { continue }
+            // Still wanted, and still the same connection, after what may have been a long upload.
+            guard webSocketTask === wsTask, let ready = outbox.first(where: { $0.id == next.id && $0.state == .waiting }) else { continue }
+            let envelope = Self.makeChatSendEnvelope(
+                text: ready.text, instanceId: ready.instanceId, profileId: ready.profileId,
+                files: ready.files.isEmpty ? nil : ready.files.compactMap { $0.uploaded?.file_id }, voice: ready.voice,
+                handsFree: ready.handsFree, about: ready.about?.artifact_id, review: ready.review, heard: ready.heard, id: ready.id)
+            handedNow.insert(ready.id)
+            change(ready.id) {  // on disk before it leaves
+                $0.state = .handed
+                $0.handedBefore = true
+            }
+            do {
+                try await send(envelope, on: wsTask)
+                if confirmsMessages {
+                    checkConnection(ifUnconfirmed: ready.id, on: wsTask)
+                } else {
+                    timeline.updateOutgoing(id: ready.id, status: .sent, files: Self.shownFiles(ready))
+                    confirm(ready.id)  // a host from before chat history never answers with the id
+                }
+            } catch {
+                dropConnection(wsTask)
+            }
+        }
+    }
+
+    /// Puts a message's files on the instance. False: not now (disconnected), or it can't be sent.
+    private func uploadFiles(of message: OutgoingMessage) async -> Bool {
+        let total = message.files.count
+        defer { uploadProgress[message.id] = nil }
+        for (index, file) in message.files.enumerated() where file.uploaded == nil {
+            guard let source = delivery.url(of: file, in: message) else {
+                fail(message.id, reason: "\(file.name) isn't on this iPhone any more")
+                return false
+            }
+            guard let wsTask = openConnection else { return false }
+            do {
+                let done = try await uploadFile(at: source, name: file.name, mime: file.mime, to: message.profileId) { [weak self] value in
+                    self?.uploadProgress[message.id] = (Double(index) + value) / Double(total)
+                }
+                change(message.id) { $0.files[index].uploaded = done }
+            } catch let error as HostError where error.code == "DISCONNECTED" {
+                return false  // goes on once connected again
+            } catch let error as HostError where error.code == "TIMEOUT" {
+                // The connection may be dead: then it goes on once connected again.
+                checkConnection()
+                try? await Task.sleep(nanoseconds: UInt64((pingTimeout + 1) * 1_000_000_000))
+                if webSocketTask === wsTask { fail(message.id, reason: error.reason) }
+                return false
+            } catch let error as HostError {
+                fail(message.id, reason: error.reason)
+                return false
+            } catch {
+                if [NSURLErrorDomain, NSPOSIXErrorDomain].contains((error as NSError).domain) {
+                    dropConnection(wsTask)  // the connection's fault, not the file's
+                } else if webSocketTask === wsTask {
+                    fail(message.id, reason: error.localizedDescription)
+                }
+                return false
+            }
+        }
+        return true
+    }
+
+    private func fail(_ id: String, reason: String) {
+        change(id) {
+            $0.state = .failed
+            $0.reason = reason
+        }
+    }
+
+    /// The instance has it: nothing of it needs keeping here.
+    private func confirm(_ id: String) {
+        guard let index = outbox.firstIndex(where: { $0.id == id }) else { return }
+        delivery.deleteFiles(of: outbox.remove(at: index))
+        saveOutbox()
+    }
+
+    /// Everything the instance had for this phone is here, so a message it hasn't answered with didn't arrive
+    /// (or can't be told from one that did, by an older plugin).
+    private func settleUnconfirmed() {
+        for message in outbox where !handedNow.contains(message.id) {
+            guard message.state == .handed else { continue }
+            let goesAgain = resendSafe && !message.onlyByHand
+            change(message.id) { $0.state = goesAgain ? .waiting : .unsure }
+        }
+        sendAllWaiting()
+    }
+
+    private func beginCatchUp(_ ack: HelloAckData) {
+        resendSafe = ack.resend_safe == true
+        confirmsMessages = ack.rev != nil
+        handedNow = []
+        heldMessages = []
+        catchUp = ack.rev == nil ? nil : (ack.replay == "recent" ? .recent : .changes)
+        // An approval or answer that never got out before the connection was lost: not by itself now.
+        for message in outbox where message.state == .waiting && message.onlyByHand {
+            change(message.id) { Self.refuseLater(&$0) }
+        }
+    }
+
+    /// Requests are answered in order, so an answer means every missed message was sent before it. For plugins
+    /// that don't say `replay.done`.
+    private func askWhetherCaughtUp(rev: Int, on wsTask: URLSessionWebSocketTask) async {
+        do {
+            _ = try await request(type: "history.fetch", profileId: profiles.first?.profile_id ?? "default",
+                                  data: HistoryFetchData(before_seq: 1, limit: 1), reply: HistoryPageData.self, timeout: 600)
+        } catch let error as HostError where error.code != "DISCONNECTED" && error.code != "TIMEOUT" {
+            // Any answer will do.
+        } catch {
+            dropConnection(wsTask)
+            return
+        }
+        if webSocketTask === wsTask { caughtUp(rev: rev) }
+    }
+
+    private func caughtUp(rev: Int) {
+        guard let how = catchUp else { return }
+        catchUp = nil
+        if how == .recent {
+            let held = heldMessages
+            heldMessages = []
+            timeline.replaceSavedWithRecent()
+            for message in held { handleIncoming(message) }
+        }
+        currentRev = max(currentRev, rev)
+        if fillsInTimes { fillInMissingTimes() }
+        settleUnconfirmed()
+        markActiveChatRead()
+        cacheChanged()
+    }
+    private var fillsInTimes = false
+
+    /// Try Again under a message that wasn't delivered or may not have arrived.
+    public func sendAgain(_ messageId: String) async {
+        guard canSendAgain(messageId) else { return }
+        guard let message = outbox.first(where: { $0.id == messageId }) else {
+            // It was saved, but the agent couldn't take it: the same words as a new message.
+            guard let entry = timeline.entries.first(where: { $0.id == messageId }), case .failed = entry.status else { return }
+            timeline.clearFailure(id: messageId)
+            await sendMessage(entry.text, files: entry.files ?? [], voice: entry.voice, about: entry.about, review: entry.review,
+                              to: entry.profileId)
+            return
+        }
+        guard message.state == .failed || message.state == .unsure else { return }
+        change(messageId) {
+            if $0.state == .failed {
+                // The instance may not have kept its files: they go again.
+                for index in $0.files.indices where $0.files[index].stored != nil { $0.files[index].uploaded = nil }
+            }
+            $0.state = .waiting
+            $0.reason = nil
+        }
+        await sendWaiting(in: message.profileId)
+    }
+
+    /// Approvals and answers go only while connected (never later by themselves).
+    public func canSendAgain(_ messageId: String) -> Bool {
+        guard let message = outbox.first(where: { $0.id == messageId }) else { return openConnection != nil }
+        return !message.onlyByHand || openConnection != nil
+    }
+
+    /// Delete under such a message: it goes from the phone only (it isn't anywhere else, as far as Lekora knows).
+    public func deleteUnsent(_ messageId: String) {
+        guard let message = outbox.first(where: { $0.id == messageId }), message.state == .failed || message.state == .unsure else { return }
+        confirm(messageId)
+        timeline.removeOutgoing(id: messageId)
+    }
+
+    /// The hands-free call ended: words still on their way go as an ordinary message.
+    func callEnded(in chat: String) {
+        for message in outbox where message.profileId == chat && message.handsFree {
+            change(message.id) {
+                $0.handsFree = false
+                $0.heard = nil
+            }
+        }
+    }
+
+    /// A chat that no longer exists: its messages can't go anywhere.
+    private func dropChat(_ chat: String) {
+        timeline.removeEntries(for: chat)
+        for message in outbox where message.profileId == chat { confirm(message.id) }
+    }
+
+    // MARK: Is the connection still there?
+
+    /// Asks the instance for a sign of life. A check that fails, or gets no answer while nothing else arrives
+    /// either, counts as disconnected.
+    private func checkConnection() {
+        guard let wsTask = webSocketTask else { return }
+        let check = UUID()
+        let asked = Date()
+        openChecks.insert(check)
+        wsTask.sendPing { [weak self] error in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.openChecks.remove(check)
+                if error != nil { self.dropConnection(wsTask) }
+            }
+        }
+        let wait = pingTimeout
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            guard let self, self.openChecks.remove(check) != nil, self.lastHeard < asked else { return }
+            self.dropConnection(wsTask)
+        }
+    }
+
+    private func checkConnection(ifUnconfirmed id: String, on wsTask: URLSessionWebSocketTask) {
+        let wait = confirmationWait
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            guard let self, self.webSocketTask === wsTask, self.isOnlyHere(id) else { return }
+            self.checkConnection()
+        }
+    }
+
+    /// The connection is dead, whatever iOS thinks.
+    private func dropConnection(_ wsTask: URLSessionWebSocketTask) {
+        guard webSocketTask === wsTask else { return }
+        wsTask.cancel(with: .goingAway, reason: nil)
+        handleDisconnection()
     }
 
     // MARK: - Unread (docs/chat-history.md)
@@ -309,8 +638,30 @@ public final class GatewayClient: ObservableObject {
     /// Colours used by the agents of computers paired before this one (set by `HostsModel`).
     var palettesTakenElsewhere: () -> Set<Int> = { [] }
 
-    /// Unsent text per agent, kept while switching between chats (as Messages does).
-    public var drafts: [String: String] = [:]
+    /// Unsent text per agent, kept while switching between chats (as Messages does) and after quitting.
+    public var drafts: [String: String] = [:] {
+        didSet { if drafts != oldValue { saveDraftsSoon() } }
+    }
+    private var draftSaveTask: Task<Void, Never>?
+
+    private func saveDraftsSoon() {
+        guard savedHost != nil, !isShutDown, draftSaveTask == nil else { return }
+        draftSaveTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled else { return }
+            self?.saveDraftsNow()
+        }
+    }
+
+    private func saveDraftsNow() {
+        draftSaveTask?.cancel()
+        draftSaveTask = nil
+        guard !isShutDown, let instanceId = savedHost?.instanceId else { return }
+        delivery.save(drafts: drafts, instanceId: instanceId)
+    }
+
+    /// Photos and files chosen but not sent yet, per agent, while the app runs.
+    public var draftAttachments: [String: [LKPendingAttachment]] = [:]
     /// The user's own voice personality per agent while it couldn't be saved (docs/voice.md).
     public var unsavedVoiceWords: [String: String] = [:]
     /// Counts New Chats per agent, so the chat on screen stops reading the old one aloud.
@@ -322,8 +673,8 @@ public final class GatewayClient: ObservableObject {
         // Notices the chat hides don't move it up (docs/status-updates.md).
         let shown = timeline.entries.filter { !StatusUpdates.hides($0, setting: statusUpdates[$0.profileId]) }
         let newest = Dictionary(grouping: shown, by: \.profileId).mapValues { entries in
-            // An unsent message counts as the newest of all.
-            entries.map { $0.seq ?? Int.max }.max() ?? Int.min
+            // A message on its way counts as the newest of all (one that failed doesn't keep its chat on top).
+            entries.compactMap { $0.seq ?? (Self.isOnItsWay($0) ? Int.max : nil) }.max() ?? Int.min
         }
         return enabledProfiles.enumerated().sorted { a, b in
             let left = newest[a.element.profile_id] ?? Int.min
@@ -332,10 +683,17 @@ public final class GatewayClient: ObservableObject {
         }.map(\.element)
     }
 
+    private static func isOnItsWay(_ entry: ChatEntry) -> Bool {
+        switch entry.status {
+        case .failed, .unconfirmed: return false
+        default: return true
+        }
+    }
+
     /// When an agent's chat last changed, for ordering agents across computers (seq numbers
     /// are per computer). An unsent message counts as now; nil = no dated messages.
     public func newestActivity(for profileId: String) -> Date? {
-        visibleEntries(for: profileId).compactMap { $0.seq == nil ? Date() : $0.date }.max()
+        visibleEntries(for: profileId).compactMap { $0.seq == nil && Self.isOnItsWay($0) ? Date() : $0.date }.max()
     }
 
     /// The chat screen tells the client when it's on screen with the app in front.
@@ -394,7 +752,7 @@ public final class GatewayClient: ObservableObject {
                     type: "history.fetch", profileId: profileId,
                     data: HistoryFetchData(before_seq: nil, limit: 100),
                     reply: HistoryPageData.self, timeout: 20) else { continue }
-                self.timeline.applyPage(profileId: profileId, messages: page.messages, hasMore: page.has_more)
+                self.applyPage(page.messages, hasMore: page.has_more, for: profileId)
             }
         }
     }
@@ -656,7 +1014,7 @@ public final class GatewayClient: ObservableObject {
         // Deleted groups: their chats go.
         let keys = Set(list.map(\.key))
         for gone in Set(timeline.entries.map(\.profileId)) where GroupData.isKey(gone) && !keys.contains(gone) {
-            timeline.removeEntries(for: gone)
+            dropChat(gone)
         }
         cacheChanged()
     }
@@ -926,7 +1284,12 @@ public final class GatewayClient: ObservableObject {
     }
 
     public func applyOlderPage(_ page: HistoryPageData, for profileId: String) {
-        timeline.applyPage(profileId: profileId, messages: page.messages, hasMore: page.has_more)
+        applyPage(page.messages, hasMore: page.has_more, for: profileId)
+    }
+
+    private func applyPage(_ messages: [ChatMessageData], hasMore: Bool, for profileId: String) {
+        timeline.applyPage(profileId: profileId, messages: messages, hasMore: hasMore)
+        for id in messages.compactMap(\.client_id) { confirm(id) }
     }
 
     /// A fresh session for the next connection, pinned to `pin`; the previous one is released.
@@ -1033,6 +1396,7 @@ public final class GatewayClient: ObservableObject {
             try host.save(to: keychain)
             savedHost = host
             onPaired?(self)
+            restoreUnsent(for: host)  // the same instance paired again: what was waiting still goes
 
             await completeSessionHandshake(wsTask: wsTask, host: host)
         } catch {
@@ -1127,19 +1491,16 @@ public final class GatewayClient: ObservableObject {
             // Agents deleted while this phone was away.
             let current = Set(ack.profiles.map(\.profile_id))
             for gone in Set(timeline.entries.map(\.profileId)).subtracting(current) where !GroupData.isKey(gone) {
-                timeline.removeEntries(for: gone)  // a group's chat is checked when the groups arrive
+                dropChat(gone)  // a group's chat is checked when the groups arrive
             }
-            if ack.replay == "recent" {
-                timeline.replaceSavedWithRecent()  // each agent's newest messages follow
-            }
-            if let rev = ack.rev { currentRev = max(currentRev, rev) }
+            beginCatchUp(ack)  // the missed messages follow; `currentRev` moves once they're all here
             mergeReadMarkers(ack.read)
             if let settings = ack.status_updates, settings != statusUpdates {
                 statusUpdates = settings
                 cacheChanged()
             }
             if let allowed = ack.continuity_allowed { continuityAllowed = allowed }
-            if ack.message_times == true { fillInMissingTimes() }
+            fillsInTimes = ack.message_times == true
             agentActivity = [:]
             let activeName = activeProfile?.name ?? ack.profiles.first?.name ?? "Hermes Agent"
             state = .connected(instanceName: ack.instance_name, profileName: activeName)
@@ -1148,7 +1509,12 @@ public final class GatewayClient: ObservableObject {
 
             startHeartbeat()
             startReceiveLoop(wsTask: wsTask)
-            flushQueuedSends(on: wsTask)  // what was written while offline
+            if let rev = ack.rev {
+                sendAllWaiting()  // written while offline; the unconfirmed ones follow once it's known they didn't arrive
+                if !resendSafe { Task { await self.askWhetherCaughtUp(rev: rev, on: wsTask) } }
+            } else {
+                settleUnconfirmed()
+            }
             markActiveChatRead()
             cacheChanged()  // the agent list and change number may be new
             Task { await self.loadGroups() }
@@ -1184,6 +1550,7 @@ public final class GatewayClient: ObservableObject {
         let outcome = await requestUnpair(host: host, endpoints: SavedHost.orderedEndpoints(preferred: nil, preferred, host.endpoints))
 
         forgetLocally()
+        delivery.deleteEverything(instanceId: host.instanceId)  // the user was asked (docs/message-delivery.md)
         if outcome == .hostUnreachable {
             state = .error("This phone forgot \(host.instanceName), but couldn't reach it to remove this phone from its list. On the Hermes machine, `hermes lekora devices` can revoke it.")
         }
@@ -1273,6 +1640,15 @@ public final class GatewayClient: ObservableObject {
         cacheSaveTask?.cancel()
         cacheSaveTask = nil
         agentActivity = [:]
+        // Only here: what was waiting stays on disk, for when this instance is paired again.
+        draftSaveTask?.cancel()
+        draftSaveTask = nil
+        outbox = []
+        uploadProgress = [:]
+        drafts = [:]
+        draftAttachments = [:]
+        catchUp = nil
+        heldMessages = []
         timeline = ChatTimeline()
         profiles = []
         currentSeq = 0
@@ -1364,7 +1740,7 @@ public final class GatewayClient: ObservableObject {
         let removed = Set(profiles.map(\.profile_id)).subtracting(newProfiles.map(\.profile_id))
         profiles = newProfiles
         for id in removed {
-            timeline.removeEntries(for: id)
+            dropChat(id)
             readMarkers[id] = nil
         }
         reconcileProfileChoice()
@@ -1574,8 +1950,10 @@ public final class GatewayClient: ObservableObject {
                                                         handsFree: Bool = false,
                                                         about: String? = nil,
                                                         review: [ReviewComment]? = nil,
-                                                        heard: String? = nil) -> Envelope<ChatSendData> {
+                                                        heard: String? = nil,
+                                                        id: String = UUID().uuidString) -> Envelope<ChatSendData> {
         Envelope(
+            id: id,
             type: "chat.send",
             instance_id: instanceId,
             profile_id: profileId,
@@ -1585,8 +1963,8 @@ public final class GatewayClient: ObservableObject {
         )
     }
 
-    /// Sends `text` to `chat` (the open one when not given). The message appears in the timeline straight
-    /// away; a failed send is marked on that bubble instead of dropping the connection.
+    /// Sends `text` to `chat` (the open one when not given). It shows in the chat straight away, is kept on the
+    /// phone until the instance has it, and goes once connected (docs/message-delivery.md).
     public func sendMessage(_ text: String, files: [ChatFile] = [], voice: VoiceDetails? = nil,
                             handsFree: Bool = false, about: ArtifactCard? = nil,
                             review: [ReviewComment]? = nil, heard: String? = nil, to chat: String? = nil) async {
@@ -1598,30 +1976,35 @@ public final class GatewayClient: ObservableObject {
               let instanceId = savedHost?.instanceId else {
             return
         }
-        guard case .connected = state, let wsTask = webSocketTask else {
-            // Offline: kept on the phone and sent once connected (voice notes and files need the
-            // connection to upload, so they aren't queued).
-            guard files.isEmpty, voice == nil, !handsFree else { return }
-            let envelope = Self.makeChatSendEnvelope(text: trimmed, instanceId: instanceId, profileId: chat,
-                                                     about: about?.artifact_id, review: review)
-            timeline.addOutgoing(id: envelope.id, profileId: chat, text: trimmed, about: about, review: review)
-            queuedSends.append(envelope)
-            return
+        var message = OutgoingMessage(instanceId: instanceId, profileId: chat, text: trimmed)
+        message.files = files.map(OutgoingFile.init(uploaded:))
+        message.voice = voice
+        message.handsFree = handsFree
+        message.heard = handsFree ? heard : nil
+        message.about = about
+        message.review = review
+        add(message)
+        await sendWaiting(in: chat)
+    }
+
+    /// Sends photos and files on the phone, with or without text, to `chat`. Throws, with nothing sent, when the
+    /// phone can't keep its own copies; after that the originals aren't needed any more.
+    public func sendFiles(_ files: [LKPendingAttachment], text: String, to chat: String) throws {
+        guard let instanceId = savedHost?.instanceId, !files.isEmpty else { return }
+        if let big = files.first(where: { $0.size > Self.maxFileBytes }) {
+            throw HostError(code: "FILE_TOO_LARGE", reason: "\(big.name) is too big: files can be up to 100 MB.")
         }
-
-        let envelope = Self.makeChatSendEnvelope(text: trimmed, instanceId: instanceId, profileId: chat,
-                                                 files: files.isEmpty ? nil : files.map(\.file_id), voice: voice,
-                                                 handsFree: handsFree, about: about?.artifact_id, review: review,
-                                                 heard: heard)
-        timeline.addOutgoing(id: envelope.id, profileId: chat, text: trimmed,
-                             files: files.isEmpty ? nil : files, voice: voice, about: about, review: review)
-
+        var message = OutgoingMessage(instanceId: instanceId, profileId: chat,
+                                      text: text.trimmingCharacters(in: .whitespacesAndNewlines))
         do {
-            try await send(envelope, on: wsTask)
-            timeline.markSent(id: envelope.id)
+            for file in files { message.files.append(try delivery.keep(file.url, name: file.name, mime: file.mime, for: message)) }
         } catch {
-            timeline.markFailed(id: envelope.id, reason: error.localizedDescription)
+            delivery.deleteFiles(of: message)
+            throw error
         }
+        add(message)
+        let chat = message.profileId
+        Task { [weak self] in await self?.sendWaiting(in: chat) }
     }
 
     // MARK: - Files (docs/files.md)
@@ -1649,6 +2032,13 @@ public final class GatewayClient: ObservableObject {
 
     /// The file on the phone, if it's here already.
     public func cachedFileURL(_ file: ChatFile) -> URL? {
+        if file.file_id.hasPrefix(OutgoingFile.localPrefix) {
+            // Not on the instance yet: the copy waiting to be sent.
+            for message in outbox {
+                if let waiting = message.files.first(where: { $0.localId == file.file_id }) { return delivery.url(of: waiting, in: message) }
+            }
+            return nil
+        }
         let url = localFileURL(file)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
@@ -1735,16 +2125,26 @@ public final class GatewayClient: ObservableObject {
         return done.file
     }
 
-    /// Sends a recording as a voice note: uploaded, then sent with its length and waveform;
-    /// Hermes transcribes it (docs/voice.md). Throws if the upload fails.
+    /// Sends a recording as a voice note to `chat` (the open one when not given): uploaded, then sent with its length
+    /// and waveform; Hermes transcribes it (docs/voice.md). Throws, with nothing sent, when the phone can't keep its
+    /// own copy; after that the recording isn't needed any more.
     public func sendVoiceNote(at recording: URL, duration: Double, waveform: [Double],
-                              handsFree: Bool = false, to chat: String? = nil) async throws {
-        let profileId = chat ?? activeProfileId
-        let file = try await uploadFile(at: recording, name: recording.lastPathComponent, mime: "audio/mp4", to: profileId)
-        // A call's words are only for the chat it's in; a voice note goes where it was recorded.
-        guard !handsFree || profileId == activeProfileId else { return }
-        await sendMessage("", files: [file], voice: VoiceDetails(duration: duration, waveform: waveform),
-                          handsFree: handsFree, to: profileId)
+                              handsFree: Bool = false, to chat: String? = nil) throws {
+        guard let instanceId = savedHost?.instanceId else {
+            throw HostError(code: "DISCONNECTED", reason: "Not connected to the Hermes instance.")
+        }
+        var message = OutgoingMessage(instanceId: instanceId, profileId: chat ?? activeProfileId, text: "")
+        message.voice = VoiceDetails(duration: duration, waveform: waveform)
+        message.handsFree = handsFree
+        do {
+            message.files = [try delivery.keep(recording, name: recording.lastPathComponent, mime: "audio/mp4", for: message)]
+        } catch {
+            delivery.deleteFiles(of: message)
+            throw error
+        }
+        add(message)
+        let chat = message.profileId
+        Task { [weak self] in await self?.sendWaiting(in: chat) }
     }
 
     // MARK: - Hearing replies (docs/voice.md §2)
@@ -1787,7 +2187,7 @@ public final class GatewayClient: ObservableObject {
     /// from before learn which one they're in (so nothing from another conversation shows).
     private func loadConversation(_ sessionId: String, in profileId: String) async {
         guard let messages = try? await chatHistory(sessionId, in: profileId) else { return }
-        timeline.applyPage(profileId: profileId, messages: messages, hasMore: true)
+        applyPage(messages, hasMore: true, for: profileId)
         cacheChanged()
     }
 
@@ -2500,7 +2900,19 @@ public final class GatewayClient: ObservableObject {
             guard let envelope = try? decoder.decode(Envelope<ChatRename>.self, from: data),
                   let profileId = envelope.profile_id else { return }
             chatRenamed(envelope.data.session_id, to: envelope.data.title, in: profileId)
+        case "replay.done":
+            guard let envelope = try? decoder.decode(Envelope<ReplayDoneData>.self, from: data) else { return }
+            caughtUp(rev: envelope.data.rev)
+        case "chat.received":
+            // It arrived the first time, and was deleted there since.
+            guard let envelope = try? decoder.decode(Envelope<ChatReceivedData>.self, from: data) else { return }
+            confirm(envelope.data.client_id)
+            timeline.removeOutgoing(id: envelope.data.client_id)
         case "chat.message":
+            if catchUp == .recent {
+                heldMessages.append(data)  // shown together, once all are here
+                return
+            }
             guard let envelope = try? decoder.decode(Envelope<ChatMessageData>.self, from: data) else { return }
             currentSeq = max(currentSeq, envelope.data.seq)
             if let rev = envelope.data.rev { currentRev = max(currentRev, rev) }
@@ -2531,6 +2943,7 @@ public final class GatewayClient: ObservableObject {
                 notice: envelope.data.notice,
                 fromApp: envelope.data.from_app
             )
+            if let sent = envelope.data.client_id { confirm(sent) }
             if let session = envelope.data.session, envelope.data.seq >= (timeline.newestSeq(for: profileId) ?? 0) {
                 // The newest message is in the current conversation (after New Chat, a resume, or Hermes' own reset).
                 if currentChat[profileId] != session { currentChat[profileId] = session }
@@ -2567,7 +2980,11 @@ public final class GatewayClient: ObservableObject {
         case "error":
             guard let envelope = try? decoder.decode(Envelope<ErrorData>.self, from: data) else { return }
             // Errors about a chat.send reuse that message's id.
-            timeline.markFailed(id: envelope.id, reason: envelope.data.reason)
+            if isOnlyHere(envelope.id) {
+                fail(envelope.id, reason: envelope.data.reason)
+            } else {
+                timeline.markFailed(id: envelope.id, reason: envelope.data.reason)
+            }
         default:
             break
         }
@@ -2579,7 +2996,8 @@ public final class GatewayClient: ObservableObject {
             while true {
                 do {
                     let message = try await wsTask.receive()
-                    guard let self = self else { break }
+                    guard let self = self, self.webSocketTask === wsTask else { break }
+                    self.lastHeard = Date()
 
                     if case .string(let text) = message,
                        let data = text.data(using: .utf8) {
@@ -2599,10 +3017,8 @@ public final class GatewayClient: ObservableObject {
 
     private func startHeartbeat() {
         heartbeatTimer?.invalidate()
-        heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.webSocketTask?.sendPing { _ in }
-            }
+        heartbeatTimer = Timer.scheduledTimer(withTimeInterval: heartbeatInterval, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.checkConnection() }
         }
     }
 
@@ -2631,6 +3047,8 @@ public final class GatewayClient: ObservableObject {
     /// Stops this client for good without forgetting anything (its computer was paired
     /// again on a new client).
     public func shutDown() {
+        saveDraftsNow()
+        isShutDown = true
         cacheSaveTask?.cancel()
         cacheSaveTask = nil
         closeSocket()
