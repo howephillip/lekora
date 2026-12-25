@@ -156,7 +156,8 @@ public struct AgentsHomeView: View {
                     .accessibilityHidden(true)
             }
         }
-        // The left menu covers the whole screen, bars included.
+        // The left menu covers the whole screen, bars included; VoiceOver stays in it while it's open.
+        .accessibilityHidden(menuOpen)
         .overlay {
             SideMenuView(hosts: hosts, isOpen: $menuOpen,
                          openBoard: { show(board: $0) },
