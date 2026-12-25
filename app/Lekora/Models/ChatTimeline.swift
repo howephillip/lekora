@@ -135,6 +135,14 @@ public struct ChatTimeline: Equatable {
         completeProfiles = []
     }
 
+    /// Everything missed is here: what hasn't got to the instance yet goes below it, in the order it was written.
+    public mutating func putUnsentLast() {
+        let unsent = entries.filter { $0.role == .user && $0.seq == nil }
+        guard !unsent.isEmpty else { return }
+        entries.removeAll { $0.role == .user && $0.seq == nil }
+        entries += unsent
+    }
+
     /// A page of older messages from the host (scrolling up).
     public mutating func applyPage(profileId: String, messages: [ChatMessageData], hasMore: Bool) {
         for message in messages {
@@ -382,9 +390,13 @@ public struct ChatTimeline: Equatable {
     }
 
     /// A message that just got its seq moves into host order if it's out of place
-    /// (e.g. sent while another agent's reply was already being saved).
+    /// (e.g. sent while another agent's reply was already being saved). In place, it stays above
+    /// messages written after it that are still on their way.
     private mutating func settle(at index: Int) {
         guard let seq = entries[index].seq else { return }
+        let inPlace = entries[..<index].allSatisfy { ($0.seq ?? Int.min) < seq }
+            && entries[(index + 1)...].allSatisfy { ($0.seq ?? Int.max) > seq }
+        guard !inPlace else { return }
         let entry = entries.remove(at: index)
         entries.insert(entry, at: insertionIndex(for: seq))
     }

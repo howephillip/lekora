@@ -15,6 +15,21 @@ final class ChatTimelineTests: XCTestCase {
         XCTAssertEqual(entries.first?.status, .sent)
     }
 
+    func testAConfirmedMessageStaysAboveOneStillOnItsWay() {
+        var timeline = ChatTimeline()
+        timeline.applyIncoming(seq: 1, profileId: "assistant", role: "assistant", text: "Hi")
+        timeline.addOutgoing(id: "m1", profileId: "assistant", text: "Look at this")
+        timeline.addOutgoing(id: "m2", profileId: "assistant", text: "A photo")  // takes a while to upload
+        timeline.applyIncoming(seq: 2, profileId: "assistant", role: "user", text: "Look at this", clientId: "m1")
+        XCTAssertEqual(timeline.entries.map(\.text), ["Hi", "Look at this", "A photo"])
+
+        // It arrives after the reply, so that's where it belongs then.
+        timeline.applyIncoming(seq: 3, profileId: "assistant", role: "assistant", text: "Look at what?")
+        timeline.applyIncoming(seq: 4, profileId: "assistant", role: "user", text: "A photo", clientId: "m2")
+        XCTAssertEqual(timeline.entries.map(\.text), ["Hi", "Look at this", "Look at what?", "A photo"])
+        XCTAssertEqual(timeline.entries.map(\.seq), [1, 2, 3, 4])
+    }
+
     func testReplayedOwnMessageIsMatchedNotDuplicated() {
         var timeline = ChatTimeline()
         timeline.addOutgoing(id: "m1", profileId: "assistant", text: "Hello")

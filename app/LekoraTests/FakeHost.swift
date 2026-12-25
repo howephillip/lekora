@@ -910,6 +910,9 @@ final class FakeHost: @unchecked Sendable {
     var breaksOn: String?
     /// Messages arrive, but the answers get lost.
     var losesAnswers = false
+    /// The connection drops at `hello`, every time (a gateway going down); or `hello` never gets an answer.
+    var dropsHello = false
+    var ignoresHello = false
     /// Nothing gets through any more, and nobody says so (needs `answersPings: false`).
     var isSilent = false
     /// Sends "recent" even to a phone that has most of it.
@@ -1006,6 +1009,11 @@ final class FakeHost: @unchecked Sendable {
             ], on: connection)
 
         case "hello":
+            if ignoresHello { return }
+            if dropsHello {
+                connection.cancel()
+                return
+            }
             guard data["device_token"] as? String == acceptedDeviceToken else {
                 send(error: "AUTH_FAILED", reason: "Invalid or revoked device token", id: id, on: connection, close: true)
                 return

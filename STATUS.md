@@ -32,6 +32,7 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 - **Left as it is:** an artifact's small picture still loads the page's online parts when its card comes into sight, before you open it. Limiting that would leave online images and fonts out of the pictures.
 - **Checked:** all app tests, plugin tests (669) and 49 tests against real Hermes on your instance; two agents read the lost messages fix for mistakes. **Not checked on a phone:** all of the above; losing the connection for real; calls that lose the connection.
 - **Known:** chosen photos and an unsent recording are kept only while the app runs. If the agent is deleted from another phone, messages waiting for it stay hidden here.
+- **For the update after this one (written, tests not run yet):** a text stays above the photo you sent after it while the photo uploads; after a time offline, messages not delivered are shown below the ones you missed, not far above them; reconnecting during a call pauses between tries, and gives up on a try nobody answers.
 
 ## Built, waiting for your phone check: the new look on every screen (your request, 2026-12-24; list: `docs/look-rollout.md`)
 - **New look:** the side menu, Hermes Instances, Artifacts, Choose a Model, group chats, Manage Agents, calls, setup and pairing, Reconnecting, approval cards and the small pop-ups. With the parts below, every screen now matches Home.

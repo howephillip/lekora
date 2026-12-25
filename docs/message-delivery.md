@@ -1,6 +1,6 @@
 # Message delivery (2026-12-24)
 
-A message you send either reaches your agent once, or stays on the phone and says so. Nothing you typed, picked or recorded disappears by itself.
+A message you send either reaches your agent once, or stays on the phone and says so. Nothing you sent disappears by itself. What you haven't sent yet: see Unsent text below.
 
 ## What you see
 | Under your message | What it means |
@@ -12,7 +12,7 @@ A message you send either reaches your agent once, or stays on the phone and say
 | May not have arrived | The connection broke while it was being sent and Lekora can't tell. Try Again sends it again; Delete removes it from the phone |
 
 - A message counts as sent when the instance answers with it, not when the iPhone has handed it over.
-- Waiting messages survive quitting the app and pairing the same instance again. They go out in the order you wrote them, per chat.
+- Waiting messages survive quitting the app and pairing the same instance again. They go out in the order you wrote them, per chat. After catching up they're shown below the messages you missed, and so are ones that weren't delivered.
 - **Photos, files and voice notes** show in the chat at once and go to the agent you sent them to, also when you open another chat meanwhile. The phone keeps its copy until the instance has the message. They can be sent offline too.
 - **"May not have arrived"** appears with a Lekora plugin from before this feature (it can't recognise a message it already has, and doing something twice is worse than asking), for approvals and answers, and for a message that was handed over three times without an answer (something about it may be what breaks the connection).
 - **Nothing goes out before the phone has caught up** with what it missed. If the agent has asked a question meanwhile, a message written before it isn't sent, because it would be taken as the answer: it says so, with Try Again.
@@ -20,8 +20,8 @@ A message you send either reaches your agent once, or stays on the phone and say
 - **Delete** is also there while a message waits offline or its files are uploading.
 - **A weak connection:** an upload that's cut off starts again by itself; after three times the message says "the connection is too weak", with Try Again.
 - **Approvals and answers** (`/approve`, `/deny`, `/always`, `/cancel`, or a message typed while a question is waiting) are never sent by themselves later: by then they could answer something else. Buttons on cards are requests, not messages, and are never repeated either.
-- **A dead connection is noticed.** A check that fails, or gets no answer and hears nothing else for 20 seconds (60 while a file is uploading), counts as disconnected; so does a message that isn't confirmed when the check it triggers goes unanswered. The app then reconnects.
-- **Unsent text** stays in the message box per agent, also after quitting. Chosen attachments stay while the app runs.
+- **A dead connection is noticed.** A check that fails, or gets no answer and hears nothing else for 20 seconds (60 while a file is uploading), counts as disconnected; so does a message that isn't confirmed when the check it triggers goes unanswered. The app then reconnects. A try that reaches the instance but gets no further, or no answer within 30 seconds, counts as failed, and the next one waits like any other (`auto-reconnect.md`), also during a call.
+- **Unsent text** stays in the message box per agent, also after quitting. Chosen photos and files, and a voice note you recorded but didn't send, stay with their chat only while the app runs: quitting or updating the app loses them.
 - **Hands-free calls:** what you say while the connection is down is kept; the call says it's reconnecting and sends the words when it's back. Words still waiting when the call ends are sent as an ordinary message.
 - **Forgetting an instance** deletes its waiting messages and unsent text; the question says how many are waiting.
 - **A voice reply cut off by a restart** shows its text with a short explanation instead of loading for ever.

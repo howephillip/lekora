@@ -367,6 +367,8 @@ public final class GatewayClient: ObservableObject {
         if message.onlyByHand, !canAnswer { Self.refuseLater(&message) }
         outbox.append(message)
         saveOutbox()
+        // Saving can bring back what an earlier launch kept (`unsentUnread`), and that shows this one too.
+        guard !timeline.entries.contains(where: { $0.id == message.id }) else { return }
         timeline.addOutgoing(id: message.id, profileId: message.profileId, text: message.text, files: Self.shownFiles(message),
                              voice: message.voice, about: message.about, review: message.review,
                              date: message.createdAt, status: message.status)
@@ -578,6 +580,7 @@ public final class GatewayClient: ObservableObject {
             timeline.replaceSavedWithRecent()
             for message in held { handleIncoming(message) }
         }
+        timeline.putUnsentLast()
         currentRev = max(currentRev, rev)
         if fillsInTimes { fillInMissingTimes() }
         settleUnconfirmed()
@@ -1560,6 +1563,18 @@ public final class GatewayClient: ObservableObject {
         return Date().timeIntervalSince(failed) >= (offlineFor < 120 ? 5 : 30)
     }
     var minimumRetryInterval: TimeInterval = 2
+    /// How long opening the connection and the answer to `hello` may take: twice what finding a route gets.
+    var helloTimeout: TimeInterval = 30
+
+    /// This try didn't work: the next one waits (`retryDue`), whatever asks for it.
+    private func tryFailed() {
+        lastFailedAttempt = Date()
+        if offlineSince == nil { offlineSince = Date() }
+    }
+
+    private static func cantReach(_ name: String) -> String {
+        "Can't reach \(name) right now. Check that the machine Hermes runs on is on, and that this iPhone is on the same network or Tailscale."
+    }
 
     /// Reconnects to the saved host, if there is one. Safe to call repeatedly: does
     /// nothing while a connection attempt is running or already connected.
@@ -1580,15 +1595,13 @@ public final class GatewayClient: ObservableObject {
             await completeSessionHandshake(wsTask: wsTask, host: host)
         } catch RouteProberError.certificateMismatch {
             closeSocket()
-            lastFailedAttempt = Date()
-            if offlineSince == nil { offlineSince = Date() }
+            tryFailed()
             pairingProblem = true
             state = .error(RouteProberError.certificateMismatch.localizedDescription)
         } catch {
             closeSocket()
-            lastFailedAttempt = Date()
-            if offlineSince == nil { offlineSince = Date() }
-            state = .error("Can't reach \(host.instanceName) right now. Check that the machine Hermes runs on is on, and that this iPhone is on the same network or Tailscale.")
+            tryFailed()
+            state = .error(Self.cantReach(host.instanceName))
         }
     }
 
@@ -1597,6 +1610,14 @@ public final class GatewayClient: ObservableObject {
     nonisolated static let connectionRefused = "Your Hermes instance didn't accept the connection."
 
     private func completeSessionHandshake(wsTask: URLSessionWebSocketTask, host: SavedHost) async {
+        let started = Date()
+        let limit = helloTimeout
+        let giveUp = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(limit * 1_000_000_000))
+            guard !Task.isCancelled, let self, self.webSocketTask === wsTask else { return }
+            wsTask.cancel()  // what waits for the answer below fails now
+        }
+        defer { giveUp.cancel() }
         do {
             // On a fresh launch currentSeq is 0, so the host replays the conversation;
             // after a dropped connection it is the last seq seen, so only new messages come.
@@ -1617,6 +1638,7 @@ public final class GatewayClient: ObservableObject {
             let ack = try await receiveReply(HelloAckData.self, on: wsTask)
             guard ack.status == "ok" else {
                 closeSocket()
+                tryFailed()
                 pairingProblem = true
                 state = .error(Self.connectionRefused)
                 return
@@ -1667,7 +1689,9 @@ public final class GatewayClient: ObservableObject {
             state = .error("This iPhone is no longer paired with \(host.instanceName). Run the pair command on the machine Hermes runs on and scan the new code.")
         } catch {
             closeSocket()
-            state = .error(error.localizedDescription)
+            tryFailed()
+            let noAnswer = Date().timeIntervalSince(started) >= limit
+            state = .error(noAnswer ? Self.cantReach(host.instanceName) : error.localizedDescription)
         }
     }
 
