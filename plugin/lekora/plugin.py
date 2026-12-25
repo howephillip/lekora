@@ -443,6 +443,11 @@ class LekoraService:
         if self.gateway.models is not None:
             self.prompts.knows_openrouter_model = self.gateway.models.knows_openrouter_model
         try:
+            # Voice replies cut off by the last stop: nothing is making their sound any more.
+            self.gateway.voice_replies.expire_leftovers()
+        except Exception:
+            logging.getLogger(__name__).exception("Lekora: could not finish old voice replies")
+        try:
             port = await self.gateway.start()
         except BaseException:
             await self.stop()

@@ -149,6 +149,19 @@ CREATE TABLE IF NOT EXISTS app_settings (
 );
 """
 
+# The id of every message a phone sent (docs/message-delivery.md), so one sent again after a lost
+# connection is recognised, also after a restart or once the message itself was deleted.
+RECEIVED_MESSAGES = """
+CREATE TABLE IF NOT EXISTS received_messages (
+    instance_id TEXT NOT NULL,
+    profile_id  TEXT NOT NULL,
+    client_id   TEXT NOT NULL,
+    seq         INTEGER NOT NULL,
+    received_at TEXT,
+    PRIMARY KEY (instance_id, client_id)
+);
+"""
+
 # Read markers (docs/chat-history.md): per agent, "read up to seq N", shared by all phones.
 READ_MARKERS = """
 CREATE TABLE IF NOT EXISTS read_markers (
@@ -242,6 +255,7 @@ class Store:
         self._salt = self._get_or_create_salt()
         with self._lock:
             self._create_read_markers()
+            self._create_received_messages()
             self._db.executescript(FILES)
             self._db.executescript(APP_SETTINGS)
             self._db.executescript(ARTIFACTS)
@@ -276,6 +290,19 @@ class Store:
         if self._meta_get("rev_counter") is None:
             row = self._db.execute("SELECT COALESCE(MAX(rev), 0) AS r FROM events").fetchone()
             self._meta_set("rev_counter", str(max(int(row["r"]), self.current_seq())))
+        self._db.commit()
+
+    def _create_received_messages(self) -> None:
+        existed = self._db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='received_messages'").fetchone()
+        self._db.executescript(RECEIVED_MESSAGES)
+        if not existed:
+            # Messages saved before this table existed count too.
+            self._db.execute(
+                "INSERT OR IGNORE INTO received_messages (instance_id, profile_id, client_id, seq, received_at) "
+                "SELECT instance_id, profile_id, json_extract(payload_json, '$.client_id'), seq, created_at "
+                "FROM events WHERE event_type = 'chat.message' "
+                "AND json_extract(payload_json, '$.client_id') IS NOT NULL ORDER BY seq")
         self._db.commit()
 
     def now(self) -> datetime:
@@ -514,14 +541,31 @@ class Store:
             if session:
                 payload = {**payload, "session": session}
         with self._lock:
+            now = _iso(self._clock())
             cur = self._db.execute(
                 "INSERT INTO events (instance_id, profile_id, event_type, "
                 "payload_json, created_at, rev) VALUES (?,?,?,?,?,?)",
                 (self.instance_id, profile_id, event_type,
-                 json.dumps(payload), created_at or _iso(self._clock()), self._next_rev()),
+                 json.dumps(payload), created_at or now, self._next_rev()),
             )
+            seq = int(cur.lastrowid)
+            if event_type == "chat.message" and payload.get("client_id"):
+                # Together with the message: it's never saved without its id being remembered.
+                self._db.execute(
+                    "INSERT OR IGNORE INTO received_messages "
+                    "(instance_id, profile_id, client_id, seq, received_at) VALUES (?,?,?,?,?)",
+                    (self.instance_id, profile_id, str(payload["client_id"]), seq, now))
             self._db.commit()
-            return int(cur.lastrowid)
+            return seq
+
+    def received_seq(self, client_id: str) -> Optional[int]:
+        """The message a phone already sent with this id, or None (docs/message-delivery.md). The
+        message itself may have been deleted since."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT seq FROM received_messages WHERE instance_id = ? AND client_id = ?",
+                (self.instance_id, client_id)).fetchone()
+        return int(row["seq"]) if row else None
 
     def current_seq(self) -> int:
         """Highest seq ever issued. Never goes backwards, even after a deleted agent's
@@ -634,6 +678,17 @@ class Store:
             rows = self._db.execute(
                 "SELECT * FROM events WHERE instance_id = ? AND event_type = 'chat.message' "
                 "AND json_extract(payload_json, '$.delegation.status') = 'working' ORDER BY seq",
+                (self.instance_id,)).fetchall()
+        return [self._event(r) for r in rows]
+
+    def unspoken_replies(self) -> list[Event]:
+        """Voice replies still waiting for their sound (docs/voice.md)."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM events WHERE instance_id = ? AND event_type = 'chat.message' "
+                "AND json_extract(payload_json, '$.voicing') IS NOT NULL "
+                "AND json_type(payload_json, '$.spoken') IS NULL "
+                "AND json_extract(payload_json, '$.voice_problem') IS NULL ORDER BY seq",
                 (self.instance_id,)).fetchall()
         return [self._event(r) for r in rows]
 
