@@ -1,75 +1,58 @@
 import SwiftUI
 
-/// Chat Settings: what applies to this chat, what applies to every chat with the agent,
-/// and actions (docs/chat-settings.md). Opened by tapping the agent at the top of a chat.
-/// Changes go to Hermes as its own commands; Hermes' short reply shows in the chat.
+/// Chat Settings (docs/chat-settings.md): who you're talking to, where to go from here, the model and how
+/// full the chat is, what applies to this chat, what applies to every chat with the agent, voice, and ways to
+/// fix a chat. Opened by tapping the agent at the top of a chat. Changes go to Hermes as its own commands.
 struct ChatSettingsView: View {
     @ObservedObject var gateway: GatewayClient
     let profileId: String
     let agentName: String
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var failure: String?
+    @State private var page: Page?
+    @State private var toast: LKToast?
+    /// The action on its way to Hermes ("new", "retry", …): the others wait.
+    @State private var busy: String?
     @State private var confirmingYolo = false
     @State private var confirmingApprovalsOff = false
-    @State private var confirmingNewChat = false
     @State private var confirmingUndo = false
     @State private var renaming = false
     @State private var newTitle = ""
-    /// The Model row's list (docs/model-picker.md).
+    /// The model list (docs/model-picker.md).
     @State private var choosingModel = false
+    /// Hermes was asked: a value still missing is unknown, not on its way.
+    @State private var askedSettings = false
+    @State private var askedVoice = false
+    /// Direct Voice's service, when Lekora talks to one itself (docs/voice.md §4).
+    @State private var directSource: String?
+
+    private enum Page: String, Identifiable {
+        case pastChats, artifacts, cronJobs, tools, directVoice, iphoneVoice, voiceOptions
+        var id: String { rawValue }
+    }
 
     private var isConnected: Bool {
         if case .connected = gateway.state { return true }
         return false
     }
 
-    static let reasoningLevels: [(value: String, title: String)] = [
-        ("none", "Off"), ("minimal", "Minimal"), ("low", "Low"), ("medium", "Medium"),
-        ("high", "High"), ("xhigh", "Extra High"),
-    ]
-    static let approvalModes: [(value: String, title: String)] = [
-        ("manual", "Ask Me"), ("smart", "Smart (Hermes decides)"), ("off", "Never Ask"),
-    ]
-
     private var settings: ChatSettingsData? { gateway.chatSettings[profileId] }
 
     var body: some View {
         NavigationStack {
-            Form {
-                summary
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-                // Everything this agent made for you (docs/artifacts.md).
-                Section {
-                    NavigationLink {
-                        ArtifactsListView(gateway: gateway, profileId: profileId, agentName: agentName)
-                    } label: {
-                        Label("Artifacts", systemImage: "square.on.square")
-                    }
-                    // Earlier conversations: read one, or continue it (docs/chats.md).
-                    NavigationLink {
-                        PastChatsView(gateway: gateway, profileId: profileId, agentName: agentName)
-                    } label: {
-                        Label("Past Chats", systemImage: "clock.arrow.circlepath")
-                    }
-                    // What this agent does on its own (docs/scheduler.md).
-                    NavigationLink {
-                        SchedulesView(gateway: gateway, profileId: profileId)
-                    } label: {
-                        Label("Cron Jobs", systemImage: "calendar.badge.clock")
-                    }
+            LKPage {
+                header
+                if !isConnected {
+                    LKNotice(.info, "Not connected to \(gateway.savedHost?.instanceName ?? "your Hermes instance"). You can change things here once Lekora can reach it.")
+                } else if settings == nil, askedSettings {
+                    LKNotice(.warning, "Hermes didn't say how this chat is set up. Pull down to try again.")
                 }
-                if let failure {
-                    Text(failure).font(LK.Typography.footnote).foregroundStyle(LK.Palette.danger)
-                }
+                quickButtons
+                modelCard
                 thisChat
                 wholeAgent
                 voiceSection
-                // How many of Hermes' own notices this chat shows (docs/status-updates.md).
-                StatusUpdatesSection(gateway: gateway, chat: profileId)
-                toolsSection
-                actions
+                fixThisChat
             }
             .navigationTitle("Chat Settings")
             #if os(iOS)
@@ -78,11 +61,22 @@ struct ChatSettingsView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
-            .task {
-                await gateway.loadSettings(for: profileId)
-                await gateway.loadVoiceSettings(for: profileId)
+            .navigationDestination(item: $page) { destination($0) }
+            .lkToast($toast)
+            .task(id: isConnected) { await load() }
+            .refreshable { await load() }
+            .onChange(of: page) { _, now in
+                if now == nil { Task { await loadDirectVoice() } }  // perhaps chosen there
             }
-            .refreshable { await gateway.loadSettings(for: profileId) }
+            .sheet(isPresented: $choosingModel, onDismiss: {
+                // Hermes switches a moment after the choice: then show the new model here.
+                Task {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    await gateway.loadSettings(for: profileId)
+                }
+            }) {
+                ModelButtonSheet(gateway: gateway, profileId: profileId, agentName: agentName)
+            }
             .alert("Turn on auto-approve?", isPresented: $confirmingYolo) {
                 Button("Turn On", role: .destructive) { change("yolo", .flag(true)) }
                 Button("Cancel", role: .cancel) {}
@@ -95,12 +89,6 @@ struct ChatSettingsView: View {
             } message: {
                 Text("\(agentName) will run risky commands without asking, in every chat with it.")
             }
-            .alert("Start a new chat?", isPresented: $confirmingNewChat) {
-                Button("New Chat", role: .destructive) { act("new") }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("\(agentName) starts fresh and forgets this conversation (it stays in your history here).")
-            }
             .alert("Undo the last turn?", isPresented: $confirmingUndo) {
                 Button("Undo", role: .destructive) { act("undo") }
                 Button("Cancel", role: .cancel) {}
@@ -109,323 +97,341 @@ struct ChatSettingsView: View {
             }
             .alert("Rename this chat", isPresented: $renaming) {
                 TextField("Name", text: $newTitle)
-                Button("Save") { change("title", .text(newTitle)) }
+                Button("Save") { rename() }
                 Button("Cancel", role: .cancel) {}
             }
         }
+        .tint(LK.Palette.accent)
     }
 
-    // MARK: - Summary
+    @ViewBuilder
+    private func destination(_ page: Page) -> some View {
+        switch page {
+        case .pastChats: PastChatsView(gateway: gateway, profileId: profileId, agentName: agentName)
+        case .artifacts: ArtifactsListView(gateway: gateway, profileId: profileId, agentName: agentName)
+        case .cronJobs: SchedulesView(gateway: gateway, profileId: profileId)
+        case .tools: AgentToolsView(gateway: gateway, profileId: profileId, agentName: agentName)
+        case .directVoice: DirectVoiceView(gateway: gateway, profileId: profileId, agentName: agentName)
+        case .iphoneVoice:
+            LKVoicePicker(selected: voice.voice, rate: voice.rate) { picked in changeVoice { $0.voice = picked } }
+        case .voiceOptions: VoiceOptionsView(gateway: gateway, profileId: profileId, agentName: agentName)
+        }
+    }
 
-    private var summary: some View {
-        VStack(alignment: .leading, spacing: LK.Spacing.md) {
-            HStack(spacing: LK.Spacing.md) {
-                LKAgentAvatar(id: profileId, palette: gateway.avatarPalettes[profileId], size: 48)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(agentName).font(.title3.weight(.bold))
-                    Button {
-                        newTitle = settings?.title ?? ""
-                        renaming = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(settings?.title ?? "Untitled chat")
-                            Image(systemName: "pencil").font(.caption)
-                        }
-                        .font(LK.Typography.subheadline)
-                        .foregroundStyle(.secondary)
+    // MARK: - The top
+
+    private var header: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: LK.Spacing.sm))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 14))
+        return layout {
+            LKAgentAvatar(id: profileId, palette: gateway.avatarPalettes[profileId], size: 64)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(agentName).font(.title.weight(.bold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                Button {
+                    newTitle = settings?.title ?? ""
+                    renaming = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(chatName).multilineTextAlignment(.leading)
+                        Image(systemName: "pencil").imageScale(.small).foregroundStyle(LK.Palette.accent)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Rename chat")
+                    .font(LK.Typography.subheadline)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 13)  // at least 44 to tap, without pushing the rest apart
+                    .contentShape(Rectangle())
                 }
-                Spacer(minLength: 0)
-                if settings?.runsWithoutAsking == true, !typeSize.isAccessibilitySize { LKAutoApproveBadge() }
+                .buttonStyle(.plain)
+                .padding(.vertical, -13)
+                .disabled(!isConnected || settings == nil)
+                .accessibilityLabel("Chat name, \(chatName)")
+                .accessibilityHint("Renames it")
+                if settings?.runsWithoutAsking == true { LKAutoApproveBadge().padding(.top, 4) }
             }
-            // Large text: under the name, which needs the width.
-            if settings?.runsWithoutAsking == true, typeSize.isAccessibilitySize { LKAutoApproveBadge() }
-            let tiles = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: LK.Spacing.sm))
-                : AnyLayout(HStackLayout(alignment: .top, spacing: LK.Spacing.sm))
-            tiles {
-                tile("Model", shortModel ?? "—",
-                     settings?.model.map { $0.this_chat == true ? "this session" : "default" } ?? "")
-                tile("Context", contextUsed ?? "—", contextOf ?? "")
-                tile("Cost", cost ?? "—", "this session")
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 4)
+        .padding(.vertical, LK.Spacing.xs)
+    }
+
+    private var chatName: String {
+        guard let settings else { return askedSettings || !isConnected ? "Chat name unknown" : "…" }
+        return settings.title.flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled chat"
+    }
+
+    private var quickButtons: some View {
+        LKStatGrid(columns: 4) {
+            quick("New Chat", "square.and.pencil", LK.Palette.accent, working: busy == "new") { act("new") }
+                .disabled(!isConnected || busy != nil)
+            // Earlier conversations: read one, or continue it (docs/chats.md).
+            quick("Past Chats", "clock.arrow.circlepath", KanbanBoard.ocean) { page = .pastChats }
+            // Everything this agent made for you (docs/artifacts.md).
+            quick("Artifacts", "square.on.square", KanbanBoard.plum) { page = .artifacts }
+            // What this agent does on its own (docs/scheduler.md).
+            quick("Cron Jobs", "calendar.badge.clock", LK.Palette.warm) { page = .cronJobs }
+        }
+    }
+
+    private func quick(_ title: String, _ symbol: String, _ tint: Color, working: Bool = false,
+                       action: @escaping () -> Void) -> some View {
+        Button(action: action) { ChatQuickLabel(title: title, symbol: symbol, tint: tint, working: working) }
+            .buttonStyle(.lkPressable)
+    }
+
+    // MARK: - The model, and how full the chat is
+
+    private var modelCard: some View {
+        let full = ChatSettingsWords.fullness(settings?.usage)
+        let top = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: LK.Spacing.xs))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: LK.Spacing.md))
+        return VStack(alignment: .leading, spacing: 14) {
+            top {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(ChatSettingsWords.modelScope(settings?.model))
+                        .font(LK.Typography.subheadline).foregroundStyle(.secondary)
+                    Text(ChatSettingsWords.modelName(settings?.model) ?? (settings == nil ? waiting(askedSettings) : "—"))
+                        .font(.title3.weight(.semibold))
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                        .minimumScaleFactor(0.8)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+                // Straight to Hermes' own model list, over these settings; nothing in the chat.
+                LKPillButton("Change") { choosingModel = true }
+                    .disabled(!isConnected)
+                    .accessibilityLabel("Change Model")
+            }
+            VStack(alignment: .leading, spacing: 7) {
+                if let full { ChatFullBar(share: full) }
+                LKHeadRow {
+                    Text(ChatSettingsWords.full(full))
+                } button: {
+                    Text(ChatSettingsWords.cost(settings?.usage)).monospacedDigit()
+                }
+                .font(LK.Typography.footnote)
+                .foregroundStyle(.secondary)
             }
         }
-        .padding(LK.Spacing.lg)
-        .background(LK.Palette.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: LK.Radius.card, style: .continuous))
-    }
-
-    private var shortModel: String? {
-        settings?.model?.model.components(separatedBy: "/").last
-    }
-
-    private var contextUsed: String? {
-        guard let used = settings?.usage?.context_tokens, let total = settings?.usage?.context_length, total > 0 else { return nil }
-        return "\(Int((Double(used) / Double(total) * 100).rounded()))%"
-    }
-
-    private var contextOf: String? {
-        settings?.usage?.context_length.flatMap { LKModelText.context($0) }.map { "of \($0)" }
-    }
-
-    private var cost: String? {
-        guard let usd = settings?.usage?.cost_usd else { return nil }
-        return usd < 0.01 ? (usd == 0 ? "$0" : "<$0.01") : String(format: "$%.2f", usd)
-    }
-
-    private func tile(_ title: String, _ value: String, _ detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-            Text(value).font(.subheadline.weight(.semibold).monospacedDigit())
-                .lineLimit(2).minimumScaleFactor(0.85).fixedSize(horizontal: false, vertical: true)
-            Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(LK.Spacing.sm)
-        .background(.background.opacity(0.6), in: RoundedRectangle(cornerRadius: LK.Radius.small, style: .continuous))
-        .accessibilityElement(children: .combine)
+        .lkSoftCard(padding: 16)
     }
 
     // MARK: - This chat
 
+    @ViewBuilder
     private var thisChat: some View {
-        Section {
-            // Straight to Hermes' own model list, over these settings; nothing in the chat.
-            Button {
-                choosingModel = true
-            } label: {
-                LabeledContent("Model") {
-                    HStack(spacing: 4) {
-                        Text(shortModel ?? "Unknown").lineLimit(1)
-                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-                    }
-                }
-            }
-            .foregroundStyle(.primary)
-            .disabled(!isConnected)
-            .sheet(isPresented: $choosingModel, onDismiss: {
-                // Hermes switches a moment after the choice: then show the new model here.
-                Task {
-                    try? await Task.sleep(nanoseconds: 1_500_000_000)
-                    await gateway.loadSettings(for: profileId)
-                }
-            }) {
-                ModelButtonSheet(gateway: gateway, profileId: profileId, agentName: agentName)
-            }
-
-            if let reasoning = settings?.reasoning {
-                Picker("Reasoning", selection: Binding(get: { reasoning.effort },
-                                                       set: { change("reasoning", .text($0)) })) {
-                    ForEach(Self.reasoningLevels, id: \.value) { Text($0.title).tag($0.value) }
-                    if !Self.reasoningLevels.contains(where: { $0.value == reasoning.effort }) {
-                        Text(reasoning.effort.capitalized).tag(reasoning.effort)
+        LKSectionTitle("This Chat")
+        ChatRowsCard {
+            if let effort = settings?.reasoning?.effort {
+                LKMenuRow("Reasoning", "brain", value: ChatSettingsWords.reasoning(effort)) {
+                    choices("Reasoning", ChatSettingsWords.reasoningChoices(current: effort), current: effort) {
+                        change("reasoning", .text($0))
                     }
                 }
             } else {
-                unknown("Reasoning")
+                unknown("Reasoning", "brain", askedSettings)
             }
-
             if let fast = settings?.fast {
-                Toggle("Fast Mode", isOn: Binding(get: { fast != "normal" },
-                                                  set: { change("fast", .text($0 ? "fast" : "normal")) }))
+                LKToggleRow("Fast Mode", "hare", isOn: Binding(get: { fast != "normal" },
+                                                               set: { change("fast", .text($0 ? "fast" : "normal")) }))
             } else {
-                unknown("Fast Mode")
+                unknown("Fast Mode", "hare", askedSettings)
             }
-
             if let yolo = settings?.yolo {
-                Toggle(isOn: Binding(get: { yolo }, set: { on in
-                    if on { confirmingYolo = true } else { change("yolo", .flag(false)) }
-                })) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Auto-Approve")
-                        Text("Runs risky commands without asking you.")
-                            .font(LK.Typography.footnote)
-                            .foregroundStyle(yolo ? LK.Palette.warning : .secondary)
-                    }
-                }
-                .tint(LK.Palette.warning)
+                LKToggleRow("Auto-Approve", "bolt.shield", words: "Runs risky commands without asking",
+                            tint: yolo ? LK.Palette.warning : LK.Palette.accent,
+                            isOn: Binding(get: { yolo }, set: { on in
+                                if on { confirmingYolo = true } else { change("yolo", .flag(false)) }
+                            }))
             } else {
-                unknown("Auto-Approve")
+                unknown("Auto-Approve", "bolt.shield", askedSettings)
             }
-        } header: {
-            Text("This Session Only")
-        } footer: {
-            Text("Reasoning and fast mode go back to the default when Hermes restarts.")
+            // How many of Hermes' own notices this chat shows (docs/status-updates.md).
+            LKMenuRow("Status Updates", "bell", value: ChatSettingsWords.statusUpdates(gateway.statusUpdates(for: profileId))) {
+                choices("Status Updates", ChatSettingsWords.statusUpdatesChoices, current: gateway.statusUpdates(for: profileId)) { value in
+                    Task { if let problem = await gateway.saveStatusUpdates(value, for: profileId) { say(problem) } }
+                }
+            }
         }
+        .disabled(!isConnected)
+        LKSectionNote(ChatSettingsWords.statusUpdatesNote(gateway.statusUpdates(for: profileId))
+                      + "\nReasoning and Fast Mode go back to the default when Hermes restarts.")
     }
 
     // MARK: - Every chat with the agent
 
+    @ViewBuilder
     private var wholeAgent: some View {
-        Section {
+        LKSectionTitle("All of \(agentName)'s Chats")
+        ChatRowsCard {
             if let personality = settings?.personality {
-                Picker("Personality", selection: Binding(get: { personality.current },
-                                                         set: { change("personality", .text($0)) })) {
-                    Text("None").tag("none")
-                    ForEach(personality.options, id: \.name) { Text($0.name.capitalized).tag($0.name) }
+                LKMenuRow("Personality", "theatermasks", value: ChatSettingsWords.personality(personality.current)) {
+                    choices("Personality", ChatSettingsWords.personalityChoices(personality), current: personality.current) {
+                        change("personality", .text($0))
+                    }
                 }
+                .disabled(!isConnected)
             } else {
-                unknown("Personality")
+                unknown("Personality", "theatermasks", askedSettings)
             }
-
             if let approvals = settings?.approvals {
-                Picker("Approvals", selection: Binding(get: { approvals }, set: { mode in
-                    if mode == "off" { confirmingApprovalsOff = true } else { change("approvals", .text(mode)) }
-                })) {
-                    ForEach(Self.approvalModes, id: \.value) { Text($0.title).tag($0.value) }
+                LKMenuRow("Approvals", "hand.raised", value: ChatSettingsWords.approvals(approvals),
+                          tint: approvals == "off" ? LK.Palette.warning : nil) {
+                    choices("Approvals", ChatSettingsWords.approvalModes, current: approvals) { mode in
+                        if mode == "off" { confirmingApprovalsOff = true } else { change("approvals", .text(mode)) }
+                    }
                 }
+                .disabled(!isConnected)
             } else {
-                unknown("Approvals")
+                unknown("Approvals", "hand.raised", askedSettings)
             }
-
             if let show = settings?.show_reasoning {
-                Toggle("Show Reasoning", isOn: Binding(get: { show }, set: { change("show_reasoning", .flag($0)) }))
+                LKToggleRow("Show Reasoning", "text.bubble",
+                            isOn: Binding(get: { show }, set: { change("show_reasoning", .flag($0)) }))
+                    .disabled(!isConnected)
             } else {
-                unknown("Show Reasoning")
+                unknown("Show Reasoning", "text.bubble", askedSettings)
             }
-        } header: {
-            Text("All of \(agentName)'s Chats")
-        } footer: {
-            Text("Saved in \(agentName)'s Hermes settings. Other agents keep their own.")
+            // The page says itself when it can't reach Hermes.
+            LKFactRow("Tools", "wrench.and.screwdriver", value: "Choose") { page = .tools }
         }
+        LKSectionNote("Saved for \(agentName) only. Other agents keep their own.")
     }
-
-    // MARK: - Actions
 
     // MARK: - Voice (docs/voice.md §2)
 
     private var voice: AgentVoiceSettings { gateway.voiceSettings[profileId] ?? .standard }
     private var hermesVoice: HermesVoiceInfo? { gateway.hermesVoice[profileId] }
 
-    private func changeVoice(_ edit: (inout AgentVoiceSettings) -> Void) {
-        var updated = voice
-        edit(&updated)
-        failure = nil
-        Task {
-            do { try await gateway.setVoiceSettings(updated, for: profileId) }
-            catch { failure = "Couldn't change that: \(error.localizedDescription)" }
-        }
+    /// Whose voice it is; nil until the instance has said.
+    private var heard: ChatSettingsWords.Heard? {
+        guard gateway.voiceSettings[profileId] != nil, let hermesVoice else { return nil }
+        return .init(hermes: hermesVoice, direct: directSource, settings: voice, iphoneVoice: LKVoiceNames.name(of: voice.voice))
     }
 
-    private var usesHermes: Bool { voice.engine == "hermes" && hermesVoice?.available == true }
-
+    @ViewBuilder
     private var voiceSection: some View {
-        Section {
-            VStack(alignment: .leading, spacing: 4) {
-                Picker("Voice Replies", selection: Binding(get: { voice.speak }, set: { value in changeVoice { $0.speak = value } })) {
-                    Text("Off").tag("off")
-                    Text("To My Voice Notes").tag("voice_notes")
-                    Text("Always").tag("always")
-                }
-                Text(hermesVoice?.available == true
-                     ? "Replies come as voice notes in \(agentName)'s Hermes voice (\(LKVoiceNames.provider(hermesVoice?.provider))), streamed as they're written. Also the waveform button at the top of the chat."
-                     : "\(agentName) has no voice set up in Hermes, so replies are read aloud with the iPhone voice below.")
-                    .font(LK.Typography.footnote).foregroundStyle(.secondary)
-            }
-            if hermesVoice?.available == true {
-                Picker("Style", selection: Binding(get: { voice.style }, set: { value in changeVoice { $0.style = value } })) {
-                    Text("Voice").tag("tts")
-                    Text("Personality Voice").tag("personality")
-                }
-                if voice.style == "personality" {
-                    NavigationLink {
-                        PersonalityVoiceView(agentName: agentName, settings: voice,
-                                             presets: settings?.personality?.options.map(\.name) ?? []) { updated in
-                            changeVoice { $0 = updated }
-                        }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Voice Personality")
-                            Text(voice.style_source == "custom" ? "My own"
-                                 : voice.style_source == "preset" ? (voice.style_preset ?? "").capitalized
-                                 : "\(agentName)'s own")
-                                .font(LK.Typography.footnote).foregroundStyle(.secondary)
-                        }
+        LKSectionTitle("Voice")
+        ChatRowsCard {
+            if let heard {
+                LKMenuRow("Voice Replies", "waveform", value: ChatSettingsWords.voiceReplies(voice.speak)) {
+                    choices("Voice Replies", ChatSettingsWords.voiceReplyModes, current: voice.speak) { value in
+                        changeVoice { $0.speak = value }
                     }
                 }
-            }
-            if hermesVoice?.available == true {
-                NavigationLink {
-                    DirectVoiceView(gateway: gateway, profileId: profileId, agentName: agentName)
-                } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Direct Voice")
-                        Text("Faster calls: the sound streams while it's made.")
-                            .font(LK.Typography.footnote).foregroundStyle(.secondary)
-                    }
+                LKFactRow("Voice", "person.wave.2", value: heard.name) {
+                    page = heard.isHermes ? .directVoice : .iphoneVoice
                 }
+            } else {
+                unknown("Voice Replies", "waveform", askedVoice)
+                unknown("Voice", "person.wave.2", askedVoice)
             }
-            if let hermes = hermesVoice, hermes.available {
-                Toggle(isOn: Binding(get: { usesHermes }, set: { on in changeVoice { $0.engine = on ? "hermes" : "iphone" } })) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Listen With Hermes' Voice")
-                        Text("The speaker under a text reply uses \(LKVoiceNames.provider(hermes.provider)) instead of the iPhone voice. Starts once the reply is complete.")
-                            .font(LK.Typography.footnote).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            if !usesHermes {
-                NavigationLink {
-                    LKVoicePicker(selected: voice.voice, rate: voice.rate) { picked in changeVoice { $0.voice = picked } }
-                } label: {
-                    LabeledContent("Voice") { Text(LKVoiceNames.name(of: voice.voice)).lineLimit(1) }
-                }
-                VStack(alignment: .leading, spacing: LK.Spacing.xs) {
-                    Text("Speed")
-                    HStack {
-                        Image(systemName: "tortoise").foregroundStyle(.secondary)
-                        Slider(value: Binding(get: { voice.rate }, set: { value in changeVoice { $0.rate = value } }),
-                               in: 0.2...0.8, step: 0.05)
-                        Image(systemName: "hare").foregroundStyle(.secondary)
-                    }
-                }
-            }
-        } header: {
-            Text("Voice")
-        } footer: {
-            Text("Tap the speaker under a text reply to hear it. Turning voice replies off keeps the voice notes you have; new replies come as text. Saved on the Hermes instance, so your other phones use it too.")
+            LKFactRow("More Voice Options", "slider.horizontal.3", value: "") { page = .voiceOptions }
         }
+        .disabled(!isConnected)
+        if let heard { LKSectionNote(heard.note(agentName: agentName)) }
     }
 
-    private var toolsSection: some View {
-        Section {
-            NavigationLink {
-                AgentToolsView(gateway: gateway, profileId: profileId, agentName: agentName)
-            } label: {
-                Label("Tools in Lekora Chats", systemImage: "wrench.and.screwdriver")
-            }
-        } footer: {
-            Text("What \(agentName) can use in this app: the task board, web, files, terminal and more. Saved in \(agentName)'s Hermes settings for Lekora only. Skills are in the left menu.")
+    // MARK: - Fix this chat
+
+    @ViewBuilder
+    private var fixThisChat: some View {
+        LKSectionTitle("Fix This Chat")
+        ChatRowsCard {
+            fix("retry", "Retry Last Message", "arrow.clockwise", "Asks for a new answer") { act("retry") }
+            fix("undo", "Undo Last Turn", "arrow.uturn.backward",
+                "\(agentName) forgets your last message and its reply") { confirmingUndo = true }
+            fix("compress", "Compress", "arrow.down.right.and.arrow.up.left",
+                "Makes room by shortening older messages") { act("compress") }
         }
+        .disabled(!isConnected || busy != nil)
     }
 
-    private var actions: some View {
-        Section("Actions") {
-            Button("New Chat", systemImage: "square.and.pencil") { confirmingNewChat = true }
-            Button("Compress Conversation", systemImage: "arrow.down.right.and.arrow.up.left") { act("compress") }
-            Button("Retry Last Message", systemImage: "arrow.clockwise") { act("retry") }
-            Button("Undo Last Turn", systemImage: "arrow.uturn.backward", role: .destructive) { confirmingUndo = true }
-        }
+    private func fix(_ id: String, _ title: String, _ symbol: String, _ words: String,
+                     action: @escaping () -> Void) -> some View {
+        Button(action: action) { ChatSettingLabel(title: title, symbol: symbol, words: words, working: busy == id) }
+            .buttonStyle(.plain)
     }
 
-    private func unknown(_ title: String) -> some View {
-        LabeledContent(title) { Text("Unknown").foregroundStyle(.secondary) }
+    // MARK: - Pieces
+
+    private func waiting(_ asked: Bool) -> String { asked || !isConnected ? "Unknown" : "…" }
+
+    /// A setting Hermes hasn't said yet, or can't.
+    private func unknown(_ title: String, _ symbol: String, _ asked: Bool) -> some View {
+        ChatSettingLabel(title: title, symbol: symbol, words: waiting(asked))
+            .opacity(0.6)
+            .accessibilityElement(children: .combine)
+    }
+
+    /// A menu's choices with a tick at the current one.
+    private func choices(_ title: String, _ options: [ChatSettingsWords.Choice], current: String,
+                         pick: @escaping (String) -> Void) -> some View {
+        Picker(title, selection: Binding(get: { current }, set: { if $0 != current { pick($0) } })) {
+            ForEach(options) { Text($0.title).tag($0.value) }
+        }
+        .pickerStyle(.inline)
+        .labelsHidden()
+    }
+
+    // MARK: - Loading and changing
+
+    private func load() async {
+        guard isConnected else { return }
+        async let chat: Void = loadChat()
+        async let voice: Void = loadVoice()
+        _ = await (chat, voice)
+    }
+
+    private func loadChat() async {
+        await gateway.loadSettings(for: profileId)
+        if !Task.isCancelled { askedSettings = true }
+    }
+
+    private func loadVoice() async {
+        await gateway.loadVoiceSettings(for: profileId)
+        if !Task.isCancelled { askedVoice = true }
+        await loadDirectVoice()
+    }
+
+    private func loadDirectVoice() async {
+        guard isConnected, hermesVoice?.available == true,
+              let info = try? await gateway.directVoice(for: profileId) else { return }
+        directSource = info.settings.source
+    }
+
+    private func say(_ text: String) { toast = LKToast(text: text) }
+
+    private func rename() {
+        let title = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, title != settings?.title else { return }
+        change("title", .text(title))
     }
 
     private func change(_ key: String, _ value: SettingValue) {
-        failure = nil
         Task {
-            do {
-                try await gateway.changeSetting(key, to: value, in: profileId)
-            } catch {
-                failure = "Couldn't change that: \(error.localizedDescription)"
-            }
+            do { try await gateway.changeSetting(key, to: value, in: profileId) }
+            catch { say(ChatSettingsWords.couldNotChange(error)) }
+        }
+    }
+
+    private func changeVoice(_ edit: (inout AgentVoiceSettings) -> Void) {
+        var updated = voice
+        edit(&updated)
+        Task {
+            do { try await gateway.setVoiceSettings(updated, for: profileId) }
+            catch { say(ChatSettingsWords.couldNotChange(error)) }
         }
     }
 
     private func act(_ action: String) {
-        failure = nil
+        guard busy == nil else { return }
+        busy = action
         Task {
+            defer { busy = nil }
             do {
                 if action == "new" {
                     try await gateway.startNewChat(in: profileId)
@@ -434,14 +440,220 @@ struct ChatSettingsView: View {
                 }
                 dismiss()  // Hermes answers in the chat
             } catch {
-                failure = "Couldn't do that: \(error.localizedDescription)"
+                say("Couldn't do that: \(error.localizedDescription)")
             }
         }
     }
 }
 
-/// Status Updates (docs/status-updates.md): Minimal shows only Hermes' notices that need you
-/// (failures and decisions); All shows every one. Per chat, saved on the Hermes instance.
+// MARK: - Pieces
+
+/// The page's rows. At the very largest text they stop growing, so "Personality" and "Reasoning" stay whole
+/// between the icon and the switch.
+private struct ChatRowsCard<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        LKRowsCard { content }
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+    }
+}
+
+/// One of the big buttons: a symbol in its colour and two short words.
+private struct ChatQuickLabel: View {
+    let title: String
+    let symbol: String
+    let tint: Color
+    let working: Bool
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        VStack(spacing: LK.Spacing.sm) {
+            Group {
+                if working {
+                    ProgressView()
+                } else {
+                    Image(systemName: symbol).font(.title3.weight(.semibold)).foregroundStyle(tint)
+                        .dynamicTypeSize(...DynamicTypeSize.xxLarge)  // stays inside its circle
+                }
+            }
+            .frame(width: 46, height: 46)
+            .background(tint.opacity(0.16), in: Circle())
+            Text(title).font(LK.Typography.captionStrong)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                // One line, words whole; four in a row have less room than two (LKStatGrid).
+                .dynamicTypeSize(...(typeSize >= .xxxLarge ? DynamicTypeSize.accessibility2 : .xLarge))
+                .padding(.horizontal, 2)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .background(LK.Canvas.card, in: RoundedRectangle(cornerRadius: LK.Radius.card, style: .continuous))
+        .contentShape(Rectangle())
+        .opacity(isEnabled || working ? 1 : 0.45)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(working ? "Starting" : "")
+    }
+}
+
+/// A row that says a thing in a few words under its name.
+private struct ChatSettingLabel: View {
+    let title: String
+    let symbol: String
+    let words: String
+    var working = false
+    @ScaledMetric(relativeTo: .body) private var iconWidth: CGFloat = 24
+
+    var body: some View {
+        HStack(spacing: LK.Spacing.md) {
+            Image(systemName: symbol).foregroundStyle(LK.Palette.accent).frame(width: iconWidth)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(words).font(LK.Typography.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            if working { ProgressView() }
+        }
+        .padding(.vertical, 8)
+        .frame(minHeight: 48)
+        .contentShape(Rectangle())
+    }
+}
+
+/// How full the chat is, as a bar (the words are under it).
+private struct ChatFullBar: View {
+    let share: Double
+
+    var body: some View {
+        Capsule().fill(LK.Palette.accent.opacity(0.18))
+            .frame(height: 8)
+            .overlay(alignment: .leading) {
+                GeometryReader { space in
+                    Capsule().fill(LK.Palette.accent)
+                        .frame(width: share == 0 ? 0 : max(space.size.width * share, 8))
+                }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Words
+
+/// What Chat Settings says for each value (no views here, so it can be tested).
+enum ChatSettingsWords {
+    struct Choice: Identifiable, Equatable {
+        let value: String
+        let title: String
+        var id: String { value }
+        init(_ value: String, _ title: String) { self.value = value; self.title = title }
+    }
+
+    static let reasoningLevels = [Choice("none", "Off"), Choice("minimal", "Minimal"), Choice("low", "Low"),
+                                  Choice("medium", "Medium"), Choice("high", "High"), Choice("xhigh", "Extra High")]
+    static let approvalModes = [Choice("manual", "Ask Me"), Choice("smart", "Smart (Hermes decides)"), Choice("off", "Never Ask")]
+    static let voiceReplyModes = [Choice("off", "Off"), Choice("voice_notes", "To My Voice Notes"), Choice("always", "Always")]
+    static let statusUpdatesChoices = [Choice(StatusUpdates.minimal, "Minimal"), Choice(StatusUpdates.all, "All")]
+
+    private static func title(_ value: String, in choices: [Choice]) -> String {
+        choices.first { $0.value == value }?.title ?? value.capitalized
+    }
+
+    static func reasoning(_ effort: String) -> String { title(effort, in: reasoningLevels) }
+    /// The known levels, and the current one when Hermes has a newer level.
+    static func reasoningChoices(current: String) -> [Choice] {
+        reasoningLevels.contains { $0.value == current } ? reasoningLevels : reasoningLevels + [Choice(current, reasoning(current))]
+    }
+    /// Short in the row; the menu explains Smart.
+    static func approvals(_ mode: String) -> String { mode == "smart" ? "Smart" : title(mode, in: approvalModes) }
+    static func voiceReplies(_ mode: String) -> String { title(mode, in: voiceReplyModes) }
+    static func statusUpdates(_ value: String) -> String { title(value, in: statusUpdatesChoices) }
+
+    static func statusUpdatesNote(_ value: String) -> String {
+        value == StatusUpdates.all ? "Status Updates: All shows everything Hermes reports."
+            : "Status Updates: Minimal shows only failures and decisions. All shows everything, earlier ones too."
+    }
+
+    static func personality(_ name: String) -> String { name.isEmpty || name == "none" ? "None" : name.capitalized }
+    static func personalityChoices(_ personality: ChatSettingsData.Personality) -> [Choice] {
+        [Choice("none", "None")] + personality.options.filter { $0.name != "none" }.map { Choice($0.name, $0.name.capitalized) }
+    }
+
+    /// "anthropic/claude-sonnet-5.5" -> "claude-sonnet-5.5"
+    static func modelName(_ model: ChatSettingsData.Model?) -> String? {
+        guard let name = model?.model.components(separatedBy: "/").last, !name.isEmpty else { return nil }
+        return name
+    }
+    static func modelScope(_ model: ChatSettingsData.Model?) -> String {
+        guard let model else { return "Model" }
+        return model.this_chat == true ? "Model, this chat only" : "Default model"
+    }
+
+    /// How much of the model's memory the chat uses, 0…1; nil when Hermes can't say.
+    static func fullness(_ usage: ChatSettingsData.Usage?) -> Double? {
+        guard let used = usage?.context_tokens, let total = usage?.context_length, total > 0 else { return nil }
+        return min(max(Double(used) / Double(total), 0), 1)
+    }
+    static func full(_ share: Double?) -> String {
+        guard let share else { return "How full: —" }
+        let percent = Int((share * 100).rounded())
+        if share > 0, percent == 0 { return "This chat is less than 1% full" }
+        return "This chat is \(percent)% full"
+    }
+    static func cost(_ usage: ChatSettingsData.Usage?) -> String {
+        LKUsageText.cost(usage?.cost_usd).map { "\($0) so far" } ?? "Cost: —"
+    }
+
+    static func couldNotChange(_ error: Error) -> String { "Couldn't change that: \(error.localizedDescription)" }
+
+    /// The voice an agent is heard in. Voice replies always use its Hermes voice when it has one (or the
+    /// service Direct Voice talks to), whatever the speaker under a text reply is set to; without one,
+    /// the iPhone voice reads everything.
+    struct Heard: Equatable {
+        let name: String
+        /// Tapping goes to Direct Voice; otherwise to the iPhone voices.
+        let isHermes: Bool
+        /// What the speaker under a text reply uses, when that's another voice.
+        let listen: String?
+
+        init(hermes: HermesVoiceInfo, direct: String?, settings: AgentVoiceSettings, iphoneVoice: String) {
+            isHermes = hermes.available
+            guard hermes.available else { name = iphoneVoice; listen = nil; return }
+            let own = LKVoiceNames.provider(hermes.provider)
+            name = ["fish", "elevenlabs", "openai"].contains(direct) ? LKVoiceNames.provider(direct) : own
+            let phone = settings.voice == nil ? "the iPhone voice" : "the iPhone voice (\(iphoneVoice))"
+            let listens = settings.engine == "hermes" ? own : phone
+            listen = listens == name ? nil : listens
+        }
+
+        func note(agentName: String) -> String {
+            guard isHermes else {
+                return "\(agentName) has no voice set up in Hermes, so the iPhone voice reads replies aloud."
+            }
+            guard let listen else { return "Tap the speaker under a text reply to hear it in the same voice." }
+            return "Voice replies use \(name). The speaker under a text reply uses \(listen)."
+        }
+    }
+}
+
+// MARK: - Status Updates
+
+extension GatewayClient {
+    /// Saves a chat's Status Updates; what to tell the user if it didn't work.
+    func saveStatusUpdates(_ value: String, for chat: String) async -> String? {
+        guard value != statusUpdates(for: chat) else { return nil }
+        do {
+            try await setStatusUpdates(value, for: chat)
+            return nil
+        } catch {
+            return ChatSettingsWords.couldNotChange(error)
+        }
+    }
+}
+
+/// Status Updates in a form (the group's settings; docs/status-updates.md): Minimal shows only Hermes'
+/// notices that need you (failures and decisions); All shows every one. Saved on the Hermes instance.
 struct StatusUpdatesSection: View {
     @ObservedObject var gateway: GatewayClient
     /// An agent's id, or a group's chat key.
@@ -453,8 +665,7 @@ struct StatusUpdatesSection: View {
     var body: some View {
         Section {
             Picker("Status Updates", selection: Binding(get: { value }, set: { change($0) })) {
-                Text("Minimal").tag(StatusUpdates.minimal)
-                Text("All").tag(StatusUpdates.all)
+                ForEach(ChatSettingsWords.statusUpdatesChoices) { Text($0.title).tag($0.value) }
             }
             if let failure {
                 Text(failure).font(LK.Typography.footnote).foregroundStyle(LK.Palette.danger)
@@ -467,12 +678,8 @@ struct StatusUpdatesSection: View {
     }
 
     private func change(_ new: String) {
-        guard new != value else { return }
         failure = nil
-        Task {
-            do { try await gateway.setStatusUpdates(new, for: chat) }
-            catch { failure = "Couldn't change that: \(error.localizedDescription)" }
-        }
+        Task { failure = await gateway.saveStatusUpdates(new, for: chat) }
     }
 }
 

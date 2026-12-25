@@ -180,6 +180,91 @@ final class ChatSettingsTests: XCTestCase {
         XCTAssertEqual(gateway.timeline.entries(for: "assistant").last?.notice, "board")
     }
 
+    // MARK: - What the page says (2026-12-24)
+
+    private func usage(_ used: Int?, of total: Int?, cost: Double? = nil) -> ChatSettingsData.Usage {
+        .init(input_tokens: nil, output_tokens: nil, total_tokens: nil, context_tokens: used, context_length: total, cost_usd: cost)
+    }
+
+    func testHowFullAndTheCost() {
+        typealias Words = ChatSettingsWords
+        XCTAssertEqual(Words.full(Words.fullness(usage(36_000, of: 200_000))), "This chat is 18% full")
+        XCTAssertEqual(Words.full(Words.fullness(usage(0, of: 200_000))), "This chat is 0% full")
+        XCTAssertEqual(Words.full(Words.fullness(usage(300, of: 200_000))), "This chat is less than 1% full")
+        XCTAssertEqual(Words.fullness(usage(300_000, of: 200_000)), 1, "never past the end of the bar")
+        for unknown in [nil, usage(nil, of: 200_000), usage(5, of: nil), usage(5, of: 0)] {
+            XCTAssertNil(Words.fullness(unknown), "no bar")
+        }
+        XCTAssertEqual(Words.full(nil), "How full: —")
+        XCTAssertEqual(Words.cost(usage(nil, of: nil, cost: 0.42)), "$0.42 so far")
+        XCTAssertEqual(Words.cost(usage(nil, of: nil, cost: 0.004)), "<$0.01 so far")
+        XCTAssertEqual(Words.cost(nil), "Cost: —")
+    }
+
+    func testTheModelSaysWhetherItIsForThisChatOnly() {
+        typealias Words = ChatSettingsWords
+        let chosen = ChatSettingsData.Model(model: "anthropic/claude-opus-5-5", provider: nil, this_chat: true)
+        XCTAssertEqual(Words.modelName(chosen), "claude-opus-5-5")
+        XCTAssertEqual(Words.modelScope(chosen), "Model, this chat only")
+        XCTAssertEqual(Words.modelScope(.init(model: "local", provider: nil, this_chat: nil)), "Default model")
+        XCTAssertNil(Words.modelName(nil))
+        XCTAssertEqual(Words.modelScope(nil), "Model")
+    }
+
+    func testChoicesKeepAValueTheAppDoesNotKnow() {
+        typealias Words = ChatSettingsWords
+        XCTAssertEqual(Words.reasoning("xhigh"), "Extra High")
+        XCTAssertEqual(Words.reasoningChoices(current: "high").count, 6)
+        XCTAssertEqual(Words.reasoningChoices(current: "ultra").last, .init("ultra", "Ultra"))
+        XCTAssertEqual(Words.approvals("smart"), "Smart")
+        XCTAssertEqual(Words.approvals("off"), "Never Ask")
+        XCTAssertEqual(Words.voiceReplies("voice_notes"), "To My Voice Notes")
+        XCTAssertEqual(Words.personality("none"), "None")
+        let options: [ChatSettingsData.Personality.Option] = [.init(name: "none", description: nil), .init(name: "pirate", description: nil)]
+        XCTAssertEqual(Words.personalityChoices(.init(current: "pirate", options: options)).map(\.title), ["None", "Pirate"])
+    }
+
+    func testTheVoiceRowSaysWhatIsHeardAndWhereItLeads() {
+        typealias Heard = ChatSettingsWords.Heard
+        let hermes = HermesVoiceInfo(available: true, provider: "elevenlabs")
+        let quiet = Heard(hermes: hermes, direct: "auto", settings: .init(speak: "off", engine: "iphone"), iphoneVoice: "Samantha")
+        XCTAssertEqual(quiet.name, "ElevenLabs", "voice replies use Hermes' voice whatever the speaker uses")
+        XCTAssertTrue(quiet.isHermes)
+        XCTAssertEqual(quiet.note(agentName: "Juniper"),
+                       "Voice replies use ElevenLabs. The speaker under a text reply uses the iPhone voice.")
+        let chosen = Heard(hermes: hermes, direct: nil, settings: .init(voice: "com.apple.samantha"), iphoneVoice: "Samantha")
+        XCTAssertEqual(chosen.listen, "the iPhone voice (Samantha)")
+
+        let same = Heard(hermes: hermes, direct: nil, settings: .init(engine: "hermes"), iphoneVoice: "Samantha")
+        XCTAssertNil(same.listen)
+
+        let direct = Heard(hermes: hermes, direct: "fish", settings: .init(engine: "hermes"), iphoneVoice: "Samantha")
+        XCTAssertEqual(direct.name, "Fish Audio", "the service Direct Voice talks to")
+        XCTAssertEqual(direct.listen, "ElevenLabs", "the speaker still uses Hermes' own")
+
+        let none = Heard(hermes: .init(available: false, provider: nil), direct: "fish", settings: .init(engine: "hermes"),
+                         iphoneVoice: "Samantha")
+        XCTAssertEqual(none.name, "Samantha")
+        XCTAssertFalse(none.isHermes, "leads to the iPhone voices")
+    }
+
+    /// Chat Settings and a group's settings save it the same way, and say when it didn't work.
+    func testSavingStatusUpdatesSaysWhatWentWrong() async throws {
+        let host = try FakeHost()
+        try await host.start()
+        defer { host.stop() }
+        let gateway = try await connected(host)
+        let same = await gateway.saveStatusUpdates("minimal", for: "assistant")
+        XCTAssertNil(same)
+        XCTAssertTrue(host.statusUpdateChanges.isEmpty, "already so: nothing to send")
+        let saved = await gateway.saveStatusUpdates("all", for: "assistant")
+        XCTAssertNil(saved)
+        XCTAssertEqual(host.statusUpdateChanges.last?.value, "all")
+        let refused = await gateway.saveStatusUpdates("loud", for: "assistant")
+        XCTAssertTrue(refused?.hasPrefix("Couldn't change that: ") == true)
+        XCTAssertEqual(gateway.statusUpdates(for: "assistant"), "all")
+    }
+
     func testUnknownPartsDecode() throws {
         let json = #"{"model": null, "reasoning": null, "show_reasoning": null, "fast": null, "yolo": null,"#
             + #" "personality": null, "approvals": null, "title": null, "usage": null}"#

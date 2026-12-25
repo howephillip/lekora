@@ -464,27 +464,30 @@ struct LKToggleRow: View {
     let title: String
     let symbol: String
     var words: String?
+    /// Its icon and switch (amber for something risky that's on).
+    var tint: Color
     @Binding var isOn: Bool
     @ScaledMetric(relativeTo: .body) private var iconWidth: CGFloat = 24
 
-    init(_ title: String, _ symbol: String, words: String? = nil, isOn: Binding<Bool>) {
+    init(_ title: String, _ symbol: String, words: String? = nil, tint: Color = LK.Palette.accent, isOn: Binding<Bool>) {
         self.title = title
         self.symbol = symbol
         self.words = words
+        self.tint = tint
         self._isOn = isOn
     }
 
     var body: some View {
         Toggle(isOn: $isOn) {
             HStack(spacing: LK.Spacing.md) {
-                Image(systemName: symbol).foregroundStyle(LK.Palette.accent).frame(width: iconWidth)
+                Image(systemName: symbol).foregroundStyle(tint).frame(width: iconWidth)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                     if let words { Text(words).font(LK.Typography.caption).foregroundStyle(.secondary) }
                 }
             }
         }
-        .tint(LK.Palette.accent)
+        .tint(tint)
         .padding(.vertical, 8)
         .frame(minHeight: 48)
     }
