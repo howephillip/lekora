@@ -343,7 +343,7 @@ struct LKModelPickerSheet: View {
                     }
                 }
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
+                    ToolbarItem(placement: asked ? .confirmationAction : .cancellationAction) {
                         Button(asked ? "Done" : "Cancel") { dismiss() }
                     }
                 }

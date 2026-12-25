@@ -102,7 +102,7 @@ final class McpTests: XCTestCase {
         XCTAssertEqual(words("auth_required", signIn: true), "It needs you to sign in")
         XCTAssertEqual(words(nil), "It didn't answer")
         XCTAssertFalse(words("something_new").contains("ENOENT"), "Hermes' own words are a tap away")
-        XCTAssertFalse(LKMcpText.problem(HostError(code: "TIMEOUT", reason: "The host didn't answer in time.")).contains("host"))
+        XCTAssertFalse(LKMcpText.problem(HostError(code: "TIMEOUT", reason: "Your Hermes instance didn't answer in time.")).contains("host"))
         XCTAssertEqual(LKMcpText.problem(HostError(code: "REJECTED", reason: "Refused")), "Refused")
     }
 

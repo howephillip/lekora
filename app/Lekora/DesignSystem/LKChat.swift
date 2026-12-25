@@ -326,31 +326,6 @@ public struct LKSystemNotice: View {
     }
 }
 
-// MARK: - Unread dot (docs/chat-history.md)
-
-/// The "new messages" dot, as in Messages, in the app's teal.
-public struct LKUnreadDot: View {
-    public init() {}
-
-    public var body: some View {
-        Circle()
-            .fill(LK.Palette.accent)
-            .frame(width: 8, height: 8)
-    }
-
-    /// The dot for menu rows. Menus draw SF Symbols in the text colour, so the image is
-    /// pre-coloured.
-    public static var menuIcon: Image {
-        #if canImport(UIKit)
-        if let dot = UIImage(systemName: "circle.fill")?
-            .withTintColor(UIColor(LK.Palette.accent), renderingMode: .alwaysOriginal) {
-            return Image(uiImage: dot)
-        }
-        #endif
-        return Image(systemName: "circle.fill")
-    }
-}
-
 // MARK: - Drag left to see times
 
 #if canImport(UIKit)
@@ -439,8 +414,8 @@ struct LKSelectTextView: View {
                 .navigationTitle("Select Text")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
-                    ToolbarItem(placement: .primaryAction) {
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                    ToolbarItem(placement: .navigation) {
                         Button("Copy All") {
                             UIPasteboard.general.string = text
                             dismiss()

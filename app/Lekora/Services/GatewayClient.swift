@@ -1407,7 +1407,7 @@ public final class GatewayClient: ObservableObject {
 
             let response = try await receiveReply(PairResponseData.self, on: wsTask)
             guard response.status == "ok" else {
-                state = .error("Your Hermes instance didn't accept the pairing. Make a new code and try again.")
+                state = .error(Self.pairingRefused)
                 return
             }
 
@@ -1480,6 +1480,10 @@ public final class GatewayClient: ObservableObject {
         }
     }
 
+    /// Setup, Reconnecting and Hermes Instances know these by their words.
+    nonisolated static let pairingRefused = "Your Hermes instance didn't accept the pairing. Make a new code and try again."
+    nonisolated static let connectionRefused = "Your Hermes instance didn't accept the connection."
+
     private func completeSessionHandshake(wsTask: URLSessionWebSocketTask, host: SavedHost) async {
         do {
             // On a fresh launch currentSeq is 0, so the host replays the conversation;
@@ -1502,7 +1506,7 @@ public final class GatewayClient: ObservableObject {
             guard ack.status == "ok" else {
                 closeSocket()
                 pairingProblem = true
-                state = .error("Your Hermes instance didn't accept the connection.")
+                state = .error(Self.connectionRefused)
                 return
             }
 

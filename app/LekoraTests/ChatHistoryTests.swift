@@ -146,7 +146,8 @@ final class ChatHistoryTests: XCTestCase {
         XCTAssertEqual(gateway.timeline.entries.map(\.text), ["m5", "m6", "m7"])
         XCTAssertTrue(gateway.canLoadOlder("default"))
 
-        await gateway.loadOlderMessages("default")
+        let older = await gateway.fetchOlderPage("default")
+        gateway.applyOlderPage(try XCTUnwrap(older), for: "default")
         XCTAssertEqual(gateway.timeline.entries.map(\.text), (1...7).map { "m\($0)" }, "inserted above, in order")
         XCTAssertFalse(gateway.canLoadOlder("default"), "whole history is here")
         let fetch = try XCTUnwrap(host.received(type: "history.fetch").last)

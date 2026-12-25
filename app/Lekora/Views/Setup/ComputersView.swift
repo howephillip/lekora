@@ -118,7 +118,7 @@ enum InstanceWords {
     static func why(_ state: GatewayConnectionState) -> String? {
         switch state {
         case .error(let reason):
-            if reason.hasPrefix("Handshake rejected") {
+            if reason == GatewayClient.connectionRefused {
                 return "It didn't accept this phone. If trying again doesn't help, add it again with a new pairing code."
             }
             return reason
@@ -303,7 +303,7 @@ private struct ComputerDetailView: View {
                                        : "Connect to this instance to rename it.")
                           + "\nFiles are the photos and files from your chats, kept on this instance like the chats themselves.")
             addresses
-            LKSecondaryButton("Forget This Instance", systemImage: "trash", role: .destructive) { confirmingForget = true }
+            LKSecondaryButton("Forget This Instance…", systemImage: "trash", role: .destructive) { confirmingForget = true }
                 .dynamicTypeSize(...DynamicTypeSize.accessibility1)  // stays a button
                 // On the button, so the question points at it.
                 .confirmationDialog("Forget \(name)?", isPresented: $confirmingForget, titleVisibility: .visible) {

@@ -49,7 +49,7 @@ Every page looks like Home and the Board: soft cards on the plain canvas, what m
 | `LKLoading`, `LKEmpty` (`.notConnected`, `.failed`) | Waiting, nothing there, something wrong |
 | `LKFlow`, `LKHeadRow` | Small things that wrap; a heading with its button beside or under it |
 
-Rules: no "are you sure" for harmless things, always one before a delete; swipe actions get a visible or press-and-hold twin when a list becomes cards; everything tappable is at least 44 points; nothing is cut off at the largest text; colours come from the icon's family.
+Rules: a form's main button is pinned at the bottom (`.lkBottomBar`), once; Done is at the top right, Cancel at the top left; "Delete…" (with the dots) when a question follows; no "are you sure" for harmless things, always one before a delete; swipe actions get a visible or press-and-hold twin when a list becomes cards; everything tappable is at least 44 points; nothing is cut off at the largest text; colours come from the icon's family.
 
 Previews of the components above, plus the setup screen, are in `LKPreviews.swift` (checked in light, dark, and AX3 text size).
 

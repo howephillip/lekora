@@ -136,21 +136,22 @@ struct TaskEditorView: View {
                         attachments
                         moreOptions.disabled(settled)
                     }
-                    if let problem { LKNotice(.warning, problem) }
-                    LKPrimaryButton(saving ?? (adding.unsure ? "Check and Add" : isNew ? "Add Task" : "Save")) { save() }.disabled(!canSave)
                 }
                 .padding(LK.Spacing.lg)
             }
             .scrollDismissesKeyboard(.interactively)
             .background(LK.Canvas.page.ignoresSafeArea())
+            // Always in reach, above the keyboard too.
+            .lkBottomBar {
+                if let problem { LKNotice(.warning, problem) }
+                LKPrimaryButton(saving ?? (adding.unsure ? "Check and Add" : isNew ? "Add Task" : "Save")) { save() }.disabled(!canSave)
+            }
             .navigationTitle(isNew ? "New Task" : "Edit Task")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { FormCancelButton(changed: changed) { dismiss() }.disabled(saving != nil) }
-                // Up here too, so a quick task needs no scrolling past the keyboard.
-                ToolbarItem(placement: .confirmationAction) { Button(isNew ? "Add" : "Save") { save() }.disabled(!canSave) }
             }
             .sheet(isPresented: $choosingWaits) {
                 TaskPickSheet(gateway: gateway, board: board, chosen: waitsOn) { waitsOn = $0 }
@@ -299,13 +300,13 @@ struct TaskEditorView: View {
             .buttonStyle(.plain)
             if more {
                 Divider()
-                LKFactRow("Waits on", "link", value: waitsOn.isEmpty ? "Nothing" : "\(waitsOn.count) task\(waitsOn.count == 1 ? "" : "s")") {
+                LKFactRow("Waits On", "link", value: waitsOn.isEmpty ? "Nothing" : "\(waitsOn.count) task\(waitsOn.count == 1 ? "" : "s")") {
                     choosingWaits = true
                 }
                 Divider()
                 LKFactRow("Model", "cpu", value: model?.name ?? "The agent's own") { choosingModel = true }
                 Divider()
-                LKMenuRow("Thinking", "brain", value: KanbanBoard.effortName(effort)) {
+                LKMenuRow("Reasoning", "brain", words: ChatSettingsWords.reasoningNote, value: KanbanBoard.effortName(effort)) {
                     Button("As the agent's") { effort = nil }
                     ForEach(KanbanBoard.efforts, id: \.self) { level in Button(KanbanBoard.effortName(level)) { effort = level } }
                 }
@@ -315,7 +316,7 @@ struct TaskEditorView: View {
                 }
                 .disabled(assignee == nil)
                 Divider()
-                LKMenuRow("Time limit", "timer", value: minutes.map { KanbanBoard.duration(Double($0 * 60)) } ?? "None") {
+                LKMenuRow("Time Limit", "timer", value: minutes.map { KanbanBoard.duration(Double($0 * 60)) } ?? "None") {
                     Button("None") { minutes = nil }
                     ForEach([15, 30, 60, 120, 240, 480], id: \.self) { m in
                         Button(KanbanBoard.duration(Double(m * 60))) { minutes = m }
@@ -324,7 +325,7 @@ struct TaskEditorView: View {
                 Divider()
                 Toggle(isOn: $goal) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Keep going until it's done")
+                        Text("Keep Going Until It's Done")
                         Text("The agent checks its own work and carries on. Uses more AI.").font(LK.Typography.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -332,7 +333,7 @@ struct TaskEditorView: View {
                 Divider()
                 Toggle(isOn: $triage) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Hold it for now")
+                        Text("Hold It for Now")
                         Text("It waits in “To Sort Out” until you start it.").font(LK.Typography.caption).foregroundStyle(.secondary)
                     }
                 }

@@ -91,7 +91,7 @@ struct ScheduleDetailView: View {
                 askedCard
                 factsCard
                 history
-                LKSecondaryButton("Delete Cron Job", systemImage: "trash", role: .destructive) { confirmingDelete = true }
+                LKSecondaryButton("Delete Cron Job…", systemImage: "trash", role: .destructive) { confirmingDelete = true }
                     .disabled(busy != nil)
                     // On the button, so the question points at it.
                     .confirmationDialog("Delete this cron job?", isPresented: $confirmingDelete, titleVisibility: .visible) {

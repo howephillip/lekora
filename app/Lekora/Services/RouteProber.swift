@@ -15,13 +15,13 @@ public enum RouteProberError: Error, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .noEndpointsProvided:
-            return "No candidate endpoints were provided."
+            return "Lekora has no address for your Hermes instance. Pair again with a new code."
         case .allEndpointsFailed:
-            return "Could not reach any host endpoint. Please check your network or Tailscale connection."
+            return "Couldn't reach your Hermes instance. Check your network or Tailscale."
         case .timeout:
-            return "Connection probe timed out."
+            return "Your Hermes instance didn't answer in time."
         case .certificateMismatch:
-            return "The computer that answered isn't the Hermes computer this iPhone was paired with: its security certificate doesn't match. If you reinstalled Lekora on your Hermes computer, pair again with a new code."
+            return "What answered isn't the Hermes instance this iPhone was paired with: its security certificate doesn't match. If you reinstalled Lekora on your Hermes instance, pair again with a new code."
         }
     }
 }

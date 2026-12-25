@@ -8,7 +8,7 @@ struct McpAddSheet: View {
     var body: some View {
         NavigationStack {
             LKPage {
-                way("Hermes Catalog", "A short list of servers Nous has checked. The best place to start.",
+                way("Hermes Catalog", "A short list of servers checked by Nous, the makers of Hermes. The best place to start.",
                     symbol: "checkmark.seal.fill", tint: LK.Palette.accent) { McpCatalogView(gateway: gateway) { dismiss() } } tag: {
                     LKTag("Vetted by Nous", symbol: "checkmark.seal.fill", tint: LK.Palette.accent)
                 }

@@ -2,6 +2,18 @@
 
 After pairing once, the app reconnects to the host by itself: on launch and when returning from the background.
 
+## What you see (new look 2026-12-24)
+**Setup** (first run, and Add an Instance as a sheet with Cancel):
+- Lekora's bird, "Welcome to Lekora", and two cards: **Get a Code** (`hermes lekora pair`, with Copy; "First time? Add the plugin" opens the install command of `install.md`, with Copy) and **Scan It** (Paste Code, or Type It for a field with Connect).
+- **Scan the Code** is the main button, always at the bottom.
+- While it connects, the cards make way for what's happening: looking, pairing, connecting.
+- If it doesn't work, a card at the top says why and what to try: not a Lekora code, part of the link missing, expired, already used, an older plugin (with the update command), another certificate, or can't be reached (same Wi-Fi or Tailscale, and **Try Again** with the same code).
+- When setup is showing again, the same card says why: no longer paired, paired before connections were encrypted, or forgotten here while the instance couldn't be reached (with the command to remove the phone there).
+
+**The camera page:** a clear square to aim with, Close, and **Paste Code** always at the bottom. With camera access off it says so and has **Open Settings**; without a camera, Paste Code is the main button.
+
+**Reconnecting:** the instance's name and what's happening. After 5 seconds it says that slow Wi-Fi can take up to 15. If it fails: why, in plain words, that you're still paired, the Tailscale help (only when another network could be the answer), **Try Again** at the bottom, and Forget This Instance, which always asks first (it shows once a try fails or takes more than 5 seconds, not during a normal quick reconnect).
+
 ## Saved host (Keychain, this device only)
 `instance_id`, `instance_name`, `device_id`, `device_token`, `endpoints`. Endpoints are the route that won the probe first, then the host's `pair.response.endpoints`, then the invite's list, without duplicates. Pairings made before endpoints were saved count as "not paired" and show the wizard once.
 
@@ -12,7 +24,7 @@ After pairing once, the app reconnects to the host by itself: on launch and when
 | Saved host, launch or app comes back to the foreground | "Reconnecting…" screen; probe saved endpoints, send `hello` |
 | `hello.ack` ok | Chat screen with the first profile |
 | Host returns `error` `AUTH_FAILED` (revoked / unknown token) | Forget the saved host; setup wizard with "This phone is no longer paired…" |
-| No endpoint reachable, or other failure | Keep the pairing; show the reason with Try Again and Forget Host |
+| No endpoint reachable, or other failure | Keep the pairing; show the reason with Try Again and Forget This Instance |
 | Already connected or connecting | Nothing (repeat calls are ignored) |
 
 - `last_seq` in `hello`: 0 on a fresh launch, so the host replays the conversation (the host's store is the source of truth; the phone keeps no chat history on disk yet). After a dropped connection within a session it's the last seq seen, so only new messages arrive.
@@ -27,7 +39,7 @@ Pairing sends a descriptive `device_name` (hardware model and OS version, e.g. "
 Uses `pair.request`/`pair.response`, `hello`/`hello.ack`, `error`, and `device.unpair`/`device.unpair.ack` (added for Forget Host), all in `protocol.md`.
 
 ## Tests
-`app/LekoraTests/AutoReconnectTests.swift` runs against `FakeHost.swift`, a local WebSocket server that answers like the plugin: launch reconnect and history replay, chat after reconnect, `last_seq` after a drop, repeated resume ignored, revoked token, unreachable host, pairing saves the host, invalid pairing code, Forget Host (connected, not connected, host unreachable, already revoked), descriptive device name, and old pairings without endpoints.
+`app/LekoraTests/AutoReconnectTests.swift` runs against `FakeHost.swift`, a local WebSocket server that answers like the plugin: launch reconnect and history replay, chat after reconnect, what setup and Reconnecting say for each reason (`SetupWordsTests`), `last_seq` after a drop, repeated resume ignored, revoked token, unreachable host, pairing saves the host, invalid pairing code, Forget Host (connected, not connected, host unreachable, already revoked), descriptive device name, and old pairings without endpoints.
 
 ## Offline (owner, 2026-11-15: "each time the gateway restarts, the app kicks me out completely")
 - **Never thrown out for being offline.** Whether the instance is restarting, the network is gone, or the app was relaunched without a connection, the agents list and every chat stay on screen from what's kept on the phone (messages, voice notes, files, artifacts' previews). The header says **Offline**; things that need the instance (model, hands-free, attachments) wait.

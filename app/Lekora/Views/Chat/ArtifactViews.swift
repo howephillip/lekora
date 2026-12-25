@@ -391,6 +391,8 @@ struct ArtifactViewer: View {
     let agentName: String
     /// Shown until it has loaded (the card's title).
     var title: String = "Artifact"
+    /// Something was sent to the agent (it answers in its Lekora chat), for a page that isn't that chat.
+    var sent: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @StateObject private var web = ArtifactWebController(reportsErrors: true)
@@ -484,6 +486,7 @@ struct ArtifactViewer: View {
                 if let detail {
                     AskToChangeSheet(title: detail.title, agentName: agentName, request: $request) { request in
                         await gateway.sendMessage(request, about: detail.card, to: profileId)
+                        sent?()
                         dismiss()  // back to the chat, where the agent answers
                     }
                     .presentationDetents([.medium, .large])
@@ -510,6 +513,7 @@ struct ArtifactViewer: View {
                         let drafts = comments
                         await gateway.sendMessage(ArtifactWords.reviewNote(reviewNote, on: drafts), about: detail.card,
                                                   review: drafts.map(\.comment), to: profileId)
+                        sent?()
                         comments = []
                         reviewNote = ""
                         dismiss()  // back to the chat, where the agent answers
@@ -608,6 +612,7 @@ struct ArtifactViewer: View {
                     LKPillButton("Ask \(agentName) to Fix", filled: true) {
                         Task {
                             await gateway.sendMessage("The artifact shows this error:\n\(error)\nPlease fix it.", about: detail.card, to: profileId)
+                            sent?()
                             dismiss()
                         }
                     }
@@ -619,14 +624,14 @@ struct ArtifactViewer: View {
 
     // MARK: - The bars
 
-    /// Calm on purpose: Done and one "…" menu at the top, so the title keeps its place; at the bottom what's used
+    /// Calm on purpose: one "…" menu and Done at the top, so the title keeps its place; at the bottom what's used
     /// most: Share, the versions, and Ask to Change.
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .cancellationAction) {
+        ToolbarItem(placement: .confirmationAction) {
             Button("Done") { dismiss() }
         }
-        ToolbarItem(placement: .primaryAction) {
+        ToolbarItem(placement: .navigation) {
             if let detail {
                 Menu { more(detail) } label: { Label("More", systemImage: "ellipsis") }
             }
@@ -1003,7 +1008,7 @@ struct ArtifactVersionsSheet: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .tint(LK.Palette.accent)
     }
@@ -1236,7 +1241,7 @@ struct CommentSheet: View {
                 .lkSoftCard(padding: 16)
                 LKSectionNote("Comments wait here until you send them all to \(agentName) together.")
                 if !target.isNew {
-                    LKSecondaryButton("Delete Comment", systemImage: "trash", role: .destructive) { confirmingDelete = true }
+                    LKSecondaryButton("Delete Comment…", systemImage: "trash", role: .destructive) { confirmingDelete = true }
                         .confirmationDialog("Delete this comment?", isPresented: $confirmingDelete, titleVisibility: .visible) {
                             Button("Delete", role: .destructive) {
                                 delete()
@@ -1842,17 +1847,22 @@ struct LKReviewCard: View {
 
     private var shown: [ReviewComment] { expanded ? comments : Array(comments.prefix(3)) }
 
+    private var title: some View {
+        Label("Review of \(artifact?.title ?? "an artifact") · \(comments.count) comment\(comments.count == 1 ? "" : "s")",
+              systemImage: "text.bubble")
+            .font(LK.Typography.subheadline.weight(.semibold))
+            .multilineTextAlignment(.leading)
+    }
+
     var body: some View {
         HStack {
             Spacer(minLength: LK.Size.bubbleSideMargin)
             VStack(alignment: .leading, spacing: LK.Spacing.xs) {
-                Button(action: open) {
-                    Label("Review of \(artifact?.title ?? "an artifact") · \(comments.count) comment\(comments.count == 1 ? "" : "s")",
-                          systemImage: "text.bubble")
-                        .font(LK.Typography.subheadline.weight(.semibold))
-                        .multilineTextAlignment(.leading)
+                if artifact == nil {
+                    title  // nothing to open
+                } else {
+                    Button(action: open) { title }.buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
                 ForEach(shown) { comment in
                     VStack(alignment: .leading, spacing: 1) {
                         Text(comment.lines).font(LK.Typography.caption.weight(.semibold)).opacity(0.75)
@@ -1860,7 +1870,7 @@ struct LKReviewCard: View {
                     }
                 }
                 if comments.count > 3 {
-                    Button(expanded ? "Show Less" : "Show All \(comments.count)") {
+                    Button(expanded ? "Show Fewer" : "Show All \(comments.count)") {
                         withAnimation { expanded.toggle() }
                     }
                     .font(LK.Typography.caption.weight(.semibold))

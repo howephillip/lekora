@@ -84,7 +84,7 @@ def format_pairing_output(invite: Invite, show_qr: bool = True) -> str:
     if show_qr:
         parts += ["Scan this with the Lekora app:", "", render_ansi(make_qr(invite.uri)), ""]
     parts += [
-        "Or, on your phone, tap this link (or copy it into Lekora > Paste Token):",
+        "Or, on your phone, tap this link (or copy it into Lekora > Paste Code):",
         "",
         invite.uri,
         "",
