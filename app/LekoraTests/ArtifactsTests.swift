@@ -200,3 +200,80 @@ final class ArtifactsPlusTests: XCTestCase {
         XCTAssertEqual(String(coloured.characters), "import os")
     }
 }
+
+/// The artifacts list: found by words and kind, grouped by day (docs/artifacts.md, "Artifacts list").
+final class ArtifactListTests: XCTestCase {
+    private func card(_ title: String, _ kind: String, language: String? = nil, version: Int = 1, updated: String? = nil) -> ArtifactCard {
+        ArtifactCard(artifact_id: title, title: title, kind: kind, language: language, version: version, updated_at: updated)
+    }
+
+    func testFoundByTitleKindAndLanguage() {
+        let all = [card("Ramen night", "html"), card("Backup script", "code", language: "python"), card("Trip plan", "markdown")]
+        func found(_ words: String, kind: String? = nil) -> [String] { ArtifactList.matching(all, words: words, kind: kind).map(\.title) }
+        XCTAssertEqual(found("  ").count, 3)
+        XCTAssertEqual(found("ramén"), ["Ramen night"], "accents and capitals don't matter")
+        XCTAssertEqual(found("web pages"), ["Ramen night"])
+        XCTAssertEqual(found("python"), ["Backup script"])
+        XCTAssertEqual(found("code"), ["Backup script"])
+        XCTAssertEqual(found("plan document"), ["Trip plan"], "every word, in the title or the kind")
+        XCTAssertEqual(found("plan", kind: "html"), [])
+        XCTAssertEqual(found("", kind: "markdown"), ["Trip plan"])
+    }
+
+    func testKindsToChooseFromOnlyWhenThereAreSeveral() {
+        XCTAssertEqual(ArtifactList.kinds([card("a", "html"), card("b", "html")]), [])
+        let kinds = ArtifactList.kinds([card("a", "text"), card("b", "html"), card("c", "hologram"), card("d", "html")])
+        XCTAssertEqual(kinds.map(\.title), ["Web Pages", "Text"])
+        XCTAssertEqual(kinds.map(\.count), [2, 2], "a kind the app doesn't know counts as text")
+    }
+
+    func testWhenItChangedAndWhoMadeAVersion() throws {
+        let now = try XCTUnwrap(ArtifactWords.date("2026-12-24T18:00:00Z"))
+        XCTAssertNotNil(ArtifactWords.date("2026-12-24T18:00:00.123Z"))
+        XCTAssertNil(ArtifactWords.date(nil))
+        XCTAssertEqual(ArtifactList.when(card("a", "html"), now: now), "")
+        XCTAssertTrue(ArtifactList.when(card("a", "html", version: 3, updated: "2026-12-10T18:00:00Z"), now: now).hasSuffix(" · v3"))
+        XCTAssertFalse(ArtifactList.when(card("a", "html", updated: "2026-12-10T18:00:00Z"), now: now).contains("v1"))
+        let mine = ArtifactVersionInfo(version: 2, author: "user", note: nil, created_at: nil, size: nil)
+        let theirs = ArtifactVersionInfo(version: 1, author: "agent", note: nil, created_at: nil, size: nil)
+        XCTAssertEqual(ArtifactWords.madeBy(mine, agentName: "Juniper"), "By you")
+        XCTAssertEqual(ArtifactWords.madeBy(theirs, agentName: "Juniper"), "By Juniper")
+        XCTAssertEqual(ArtifactWords.lines(3, 3), "Line 3")
+        XCTAssertEqual(ArtifactWords.lines(3, 5), "Lines 3–5")
+        XCTAssertEqual(ArtifactWords.comments(1), "1 comment")
+    }
+
+    func testTheListsPictureOfTextIsItsFirstLines() {
+        let long = (1...40).map { "line \($0)" }.joined(separator: "\r\n")
+        let start = ArtifactPreviews.firstLines(long).split(separator: "\n")
+        XCTAssertEqual(start.count, 12)
+        XCTAssertEqual(start.first, "line 1")
+        XCTAssertEqual(ArtifactPreviews.firstLines(String(repeating: "x", count: 5000)).count, 120)
+        XCTAssertEqual(ArtifactPreviews.firstLines("a\n\nb"), "a\n\nb", "empty lines stay")
+    }
+
+    /// The list only sends titles and kinds: the first lines of code and text are read once per version, then kept.
+    @MainActor
+    func testFirstLinesAreReadOnceAndKept() async throws {
+        let host = try FakeHost()
+        host.profiles = [["profile_id": "default", "name": "Default", "avatar": "sparkles"]]
+        let id = "art_\(UUID().uuidString)"
+        host.artifacts = [["artifact_id": id, "title": "Plan", "kind": "markdown", "versions": ["# Plan\n- one"]]]
+        try await host.start()
+        defer { host.stop() }
+        let store = InMemoryCredentialStore()
+        try SavedHost(instanceId: host.instanceId, instanceName: host.instanceName, deviceId: "dev_1",
+                      deviceToken: host.acceptedDeviceToken, endpoints: [host.endpoint],
+                      enabledProfileIds: ["default"], activeProfileId: "default").save(to: store)
+        let gateway = GatewayClient(keychain: store, requireTLS: false)
+        await gateway.resumeSavedSession()
+        let listed = try await gateway.artifacts(for: "default")
+        let card = try XCTUnwrap(listed.first)
+        XCTAssertNil(card.excerpt)
+        let first = await ArtifactPreviews.shared.excerpt(for: card, gateway: gateway, profileId: "default")
+        XCTAssertEqual(first, "# Plan\n- one")
+        host.artifacts = []
+        let again = await ArtifactPreviews.shared.excerpt(for: card, gateway: gateway, profileId: "default")
+        XCTAssertEqual(again, first, "not asked for again")
+    }
+}

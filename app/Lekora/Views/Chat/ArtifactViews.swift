@@ -407,7 +407,8 @@ struct ArtifactViewer: View {
     /// What the page remembers (kept on the Hermes instance; put back each time it's shown).
     @State private var pageState: [String: String] = [:]
     @State private var failure: String?
-    @State private var notice: String?
+    @State private var toast: LKToast?
+    @State private var choosingVersion = false
     @State private var editing = false
     @State private var asking = false
     @State private var sharing: URL?
@@ -421,86 +422,52 @@ struct ArtifactViewer: View {
         !showChanges && (detail.map { ArtifactRendering.commentable(kind: $0.kind, source: source) } ?? false)
     }
     private var page: ArtifactWebController { showsLines ? linesPage : web }
+    private var connected: Bool {
+        if case .connected = gateway.state { return true }
+        return false
+    }
+    /// Something else is the thing to do now (a comment to write or send): Ask to Change steps back.
+    private var commentingNow: Bool { (showsLines && selection != nil) || !comments.isEmpty }
 
     var body: some View {
         NavigationStack {
+            // The page ends where the bars begin, so its last lines are never under them.
             ZStack {
                 ArtifactWebView(controller: web)
-                    .ignoresSafeArea(edges: .bottom)
                     .opacity(detail == nil || web.loading || showsLines ? 0 : 1)
                     .animation(.easeOut(duration: 0.2), value: web.loading)
                     .allowsHitTesting(!showsLines)
                 ArtifactWebView(controller: linesPage)
-                    .ignoresSafeArea(edges: .bottom)
                     .opacity(detail == nil || linesPage.loading || !showsLines ? 0 : 1)
                     .animation(.easeOut(duration: 0.2), value: linesPage.loading)
                     .allowsHitTesting(showsLines)
-                if let failure, detail == nil {
-                    LKNotice(.warning, failure).padding()
-                } else if detail == nil || page.loading {
+                if detail == nil {
+                    LKPage { waiting }
+                } else if page.loading {
                     ProgressView()
                 }
             }
-            .safeAreaInset(edge: .top) {
-                if let detail, let error = web.pageError, !showsLines, !showChanges {
-                    // The page hit an error: say so, and offer the agent a fix (as Claude does).
-                    VStack(alignment: .leading, spacing: 6) {
-                        Label("This \(ArtifactRendering.kindName(detail.kind).lowercased()) hit an error", systemImage: "exclamationmark.triangle.fill")
-                            .font(LK.Typography.footnote.weight(.semibold))
-                            .foregroundStyle(.orange)
-                        Text(error).font(.system(.caption, design: .monospaced)).lineLimit(3).foregroundStyle(.secondary)
-                        Button("Ask \(agentName) to Fix") {
-                            Task {
-                                await gateway.sendMessage("The artifact shows this error:\n\(error)\nPlease fix it.", about: detail.card)
-                                dismiss()
-                            }
-                        }
-                        .buttonStyle(.lkProminent)
-                        .controlSize(.small)
-                    }
-                    .padding(.horizontal, LK.Spacing.lg)
-                    .padding(.vertical, LK.Spacing.sm)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.bar)
+            .lkToast($toast)
+            .safeAreaInset(edge: .top, spacing: 0) { topCards }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 0) {
+                    commentBar
+                    bottomBar
                 }
             }
-            .safeAreaInset(edge: .top) {
-                if let detail, !isLatest {
-                    HStack {
-                        Text("Version \(detail.shown_version) of \(detail.version)")
-                            .font(LK.Typography.footnote)
-                        Spacer()
-                        Button("Restore This Version") { restore() }
-                            .buttonStyle(.lkProminent)
-                            .disabled(working)
-                        Button("Latest") { Task { await load(nil) } }
-                            .buttonStyle(.bordered)
-                    }
-                    .padding(.horizontal, LK.Spacing.lg)
-                    .padding(.vertical, LK.Spacing.sm)
-                    .controlSize(.small)
-                    .background(.bar)
-                }
-            }
-            .safeAreaInset(edge: .bottom) {
-                commentBar
-            }
-            .safeAreaInset(edge: .bottom) {
-                if let notice {
-                    Text(notice)
-                        .font(LK.Typography.footnote)
-                        .padding(.horizontal, LK.Spacing.md)
-                        .padding(.vertical, LK.Spacing.sm)
-                        .background(.regularMaterial, in: Capsule())
-                        .padding(.bottom, LK.Spacing.md)
-                        .transition(.opacity)
-                }
-            }
+            .ignoresSafeArea(.keyboard, edges: .bottom)  // typing in a page: the bar stays down, the page makes its own room
             .navigationTitle(detail?.title ?? title)
+            .navigationSubtitle(detail.map { ArtifactRendering.kindName($0.kind, language: $0.language) } ?? "")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar { toolbar }
+            .sheet(isPresented: $choosingVersion) {
+                if let detail {
+                    ArtifactVersionsSheet(detail: detail, agentName: agentName) { version in Task { await load(version) } }
+                        .presentationDetents([.medium, .large])
+                }
+            }
             .sheet(isPresented: $editing) {
                 if let detail {
                     ArtifactEditor(detail: detail) { content in
@@ -514,7 +481,7 @@ struct ArtifactViewer: View {
                         await gateway.sendMessage(request, about: detail.card)
                         dismiss()  // back to the chat, where the agent answers
                     }
-                    .presentationDetents([.medium])
+                    .presentationDetents([.medium, .large])
                 }
             }
             #if os(iOS)
@@ -576,6 +543,7 @@ struct ArtifactViewer: View {
             }
             .onChange(of: wrapLines) { _, _ in if let detail { render(detail) } }
             .onChange(of: codeSize) { _, _ in if let detail { render(detail) } }
+            .onChange(of: connected) { _, now in if now, detail == nil { Task { await load(nil) } } }
             .onChange(of: gateway.artifactVersions[artifactId]) { _, newest in
                 // Changed elsewhere (the agent, another phone): show the newest, if that's what's open.
                 if let newest, let detail, isLatest, newest > detail.version { Task { await load(nil) } }
@@ -583,6 +551,69 @@ struct ArtifactViewer: View {
         }
     }
 
+    /// Nothing to show yet: on its way, not connected, or it didn't load.
+    @ViewBuilder
+    private var waiting: some View {
+        if let failure {
+            if connected {
+                LKEmpty.failed("Couldn't Open It", failure) {
+                    self.failure = nil
+                    Task { await load(nil) }
+                }
+            } else {
+                LKEmpty.notConnected("This artifact is", gateway.savedHost?.instanceName)
+            }
+        } else {
+            LKLoading("Opening…")
+        }
+    }
+
+    // MARK: - Over the page: an older version, or an error it hit
+
+    @ViewBuilder
+    private var topCards: some View {
+        VStack(spacing: LK.Spacing.sm) {
+            if let detail, !isLatest {
+                LKHeadRow {
+                    Text("Version \(detail.shown_version) of \(detail.version)").font(LK.Typography.subheadline.weight(.semibold))
+                } button: {
+                    HStack(spacing: LK.Spacing.sm) {
+                        LKPillButton("Newest") { Task { await load(nil) } }
+                            .accessibilityHint("Goes back to the newest version")
+                        LKPillButton(working ? "Restoring…" : "Restore", filled: true) { restore() }
+                            .disabled(working)
+                            .accessibilityLabel("Restore This Version")
+                            .accessibilityHint("Saves it as the newest version")
+                    }
+                    .fixedSize()
+                }
+                .floatingCard()
+            }
+            if let detail, let error = web.pageError, !showsLines, !showChanges {
+                // The page hit an error: say so, and offer the agent a fix (as Claude does).
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: LK.Spacing.sm) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(LK.Palette.warning).accessibilityHidden(true)
+                        Text("This \(ArtifactRendering.kindName(detail.kind).lowercased()) hit an error")
+                    }
+                    .font(LK.Typography.subheadline.weight(.semibold))
+                    Text(error).font(.system(.caption, design: .monospaced)).lineLimit(3).foregroundStyle(.secondary)
+                    LKPillButton("Ask \(agentName) to Fix", filled: true) {
+                        Task {
+                            await gateway.sendMessage("The artifact shows this error:\n\(error)\nPlease fix it.", about: detail.card)
+                            dismiss()
+                        }
+                    }
+                }
+                .floatingCard(tint: LK.Palette.warning)
+            }
+        }
+    }
+
+    // MARK: - The bars
+
+    /// Calm on purpose: Done and one "…" menu at the top, so the title keeps its place; at the bottom what's used
+    /// most: Share, the versions, and Ask to Change.
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .cancellationAction) {
@@ -590,91 +621,129 @@ struct ArtifactViewer: View {
         }
         ToolbarItem(placement: .primaryAction) {
             if let detail {
-                Menu {
-                    Picker("Version", selection: Binding(get: { detail.shown_version },
-                                                         set: { version in Task { await load(version) } })) {
-                        ForEach(detail.versions) { version in
-                            Text(versionLabel(version)).tag(version.version)
-                        }
-                    }
-                } label: {
-                    Label("Versions", systemImage: "clock.arrow.circlepath")
-                }
-            }
-        }
-        // At the bottom, so the title keeps its place at the top.
-        ToolbarItemGroup(placement: bottomPlacement) {
-            if let detail {
-                Menu {
-                    if detail.shown_version > 1 {
-                        // What changed since the version before (added green, removed red).
-                        Toggle("Show Changes", systemImage: "plusminus", isOn: $showChanges)
-                    }
-                    if ["html", "svg", "markdown", "mermaid", "react"].contains(detail.kind) {
-                        // The source, as lines you can comment on.
-                        Toggle("Show Source", systemImage: "chevron.left.forwardslash.chevron.right", isOn: $source)
-                    }
-                    if showsLines {
-                        if detail.kind != "text" {
-                            Toggle("Wrap Long Lines", systemImage: "text.word.spacing", isOn: $wrapLines)
-                        }
-                        Button("Larger Text", systemImage: "textformat.size.larger") { codeSize = min(codeSize + 1, 24) }
-                        Button("Smaller Text", systemImage: "textformat.size.smaller") { codeSize = max(codeSize - 1, 9) }
-                    }
-                } label: {
-                    Label("View", systemImage: "textformat.size")
-                }
-                Menu {
-                    Button("Ask \(agentName)…", systemImage: "sparkles") { asking = true }
-                    Button("Edit Myself…", systemImage: "pencil") { editing = true }
-                        .disabled(!isLatest)
-                } label: {
-                    Label("Change", systemImage: "pencil.and.outline")
-                }
-                Spacer()
-                // Step through versions (as Claude's artifacts do).
-                if detail.version > 1 {
-                    Button { Task { await load(detail.shown_version - 1) } } label: {
-                        Label("Previous Version", systemImage: "chevron.left")
-                    }
-                    .disabled(detail.shown_version <= 1)
-                    Text("v\(detail.shown_version) of \(detail.version)")
-                        .font(LK.Typography.caption.weight(.semibold))
-                        .monospacedDigit()
-                        .fixedSize()
-                    Button { Task { await load(detail.shown_version + 1) } } label: {
-                        Label("Next Version", systemImage: "chevron.right")
-                    }
-                    .disabled(detail.shown_version >= detail.version)
-                    Spacer()
-                }
-                Menu {
-                    Button("Copy", systemImage: "doc.on.doc") { copy(detail) }
-                    Button("Share File", systemImage: "doc") { shareFile(detail) }
-                    Button("Share as PDF", systemImage: "doc.richtext") { sharePDF(detail) }
-                } label: {
-                    Label("Share", systemImage: "square.and.arrow.up")
-                }
-                .disabled(working)
+                Menu { more(detail) } label: { Label("More", systemImage: "ellipsis") }
             }
         }
     }
 
-    private var bottomPlacement: ToolbarItemPlacement {
-        #if os(iOS)
-        .bottomBar
-        #else
-        .automatic
-        #endif
+    /// Its own bar rather than the system's, which hid Ask to Change behind a second "…" when there were versions.
+    @ViewBuilder
+    private var bottomBar: some View {
+        if let detail {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 0) {
+                    shareMenu(detail)
+                    Spacer(minLength: 6)
+                    if detail.version > 1 {
+                        stepper(detail)
+                        Spacer(minLength: 6)
+                    }
+                    askButton
+                }
+                VStack(spacing: LK.Spacing.sm) {
+                    HStack(spacing: LK.Spacing.sm) {
+                        shareMenu(detail)
+                        Spacer(minLength: 0)
+                        stepper(detail)
+                    }
+                    askButton.frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+            .buttonStyle(.plain)
+            .dynamicTypeSize(...DynamicTypeSize.xLarge)  // like the system's bars
+            .padding(.horizontal, LK.Spacing.md)
+            .padding(.top, 6)
+            .padding(.bottom, LK.Spacing.xs)
+        }
     }
 
-    private func versionLabel(_ version: ArtifactVersionInfo) -> String {
-        var parts = ["v\(version.version)", version.author == "user" ? "by you" : "by \(agentName)"]
-        if let note = version.note, !note.isEmpty { parts.append(note) }
-        if let at = version.created_at.flatMap({ try? Date($0, strategy: .iso8601) }) {
-            parts.append(at.formatted(date: .abbreviated, time: .shortened))
+    private func shareMenu(_ detail: ArtifactDetail) -> some View {
+        Menu {
+            Button("Share File", systemImage: "doc") { shareFile(detail) }
+            Button("Share as PDF", systemImage: "doc.richtext") { sharePDF(detail) }
+            Button("Copy", systemImage: "doc.on.doc") { copy(detail) }
+        } label: {
+            Image(systemName: "square.and.arrow.up").font(.body.weight(.medium))
+                .foregroundStyle(LK.Palette.accent)
+                .frame(width: 46, height: 46)
+                .contentShape(Circle())
         }
-        return parts.joined(separator: " · ")
+        .glassEffect(LK.Glass.control, in: Circle())
+        .disabled(working)
+        .accessibilityLabel("Share")
+    }
+
+    /// Step through versions (as Claude's artifacts do); the number opens them all.
+    private func stepper(_ detail: ArtifactDetail) -> some View {
+        HStack(spacing: 0) {
+            step("Previous Version", "chevron.left", to: detail.shown_version - 1, off: detail.shown_version <= 1)
+            Button { choosingVersion = true } label: {
+                Text("\(detail.shown_version) of \(detail.version)")
+                    .font(LK.Typography.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+                    .frame(minWidth: 46, minHeight: 46)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Version \(detail.shown_version) of \(detail.version)")
+            .accessibilityHint("Shows every version")
+            step("Next Version", "chevron.right", to: detail.shown_version + 1, off: detail.shown_version >= detail.version)
+        }
+        .fixedSize()
+        .glassEffect(LK.Glass.control, in: Capsule())
+    }
+
+    private func step(_ title: String, _ symbol: String, to version: Int, off: Bool) -> some View {
+        Button { Task { await load(version) } } label: {
+            Image(systemName: symbol).font(.body.weight(.semibold))
+                .foregroundStyle(off ? AnyShapeStyle(.tertiary) : AnyShapeStyle(LK.Palette.accent))
+                .frame(width: 44, height: 46)
+                .contentShape(Rectangle())
+        }
+        .disabled(off)
+        .accessibilityLabel(title)
+    }
+
+    /// The main button, unless there's a comment to write or send.
+    private var askButton: some View {
+        Button { asking = true } label: {
+            Text("Ask to Change").font(LK.Typography.subheadline.weight(.semibold))
+                .foregroundStyle(commentingNow ? LK.Palette.accent : LK.Palette.onAccent)
+                .fixedSize()
+                .padding(.horizontal, 14)
+                .frame(minHeight: 46)
+                .contentShape(Capsule())
+        }
+        .glassEffect(commentingNow ? LK.Glass.control : LK.Glass.control.tint(LK.Palette.accent), in: Capsule())
+    }
+
+    /// Everything else, in one flat menu.
+    @ViewBuilder
+    private func more(_ detail: ArtifactDetail) -> some View {
+        Section {
+            Button("Edit Myself…", systemImage: "pencil") { editing = true }
+                .disabled(!isLatest)
+            Button("All Versions…", systemImage: "clock.arrow.circlepath") { choosingVersion = true }
+        }
+        Section {
+            if detail.shown_version > 1 {
+                // What changed since the version before (added green, removed red).
+                Toggle("Show Changes", systemImage: "plusminus", isOn: $showChanges)
+            }
+            if ["html", "svg", "markdown", "mermaid", "react"].contains(detail.kind) {
+                // The source, as lines you can comment on.
+                Toggle("Show Source", systemImage: "chevron.left.forwardslash.chevron.right", isOn: $source)
+            }
+        }
+        if showsLines {
+            Section {
+                if detail.kind != "text" {
+                    Toggle("Wrap Long Lines", systemImage: "text.word.spacing", isOn: $wrapLines)
+                }
+                Button("Larger Text", systemImage: "textformat.size.larger") { codeSize = min(codeSize + 1, 24) }
+                Button("Smaller Text", systemImage: "textformat.size.smaller") { codeSize = max(codeSize - 1, 9) }
+            }
+        }
     }
 
     private func load(_ version: Int?) async {
@@ -685,7 +754,12 @@ struct ArtifactViewer: View {
             failure = nil
             render(got)
         } catch {
-            failure = "Couldn't open it: \(error.localizedDescription)"
+            guard !Task.isCancelled else { return }
+            if detail == nil {
+                failure = error.localizedDescription
+            } else {
+                show("Couldn't open that version: \(error.localizedDescription)")
+            }
         }
     }
 
@@ -716,42 +790,39 @@ struct ArtifactViewer: View {
     @ViewBuilder
     private var commentBar: some View {
         if showsLines, let selection {
-            HStack {
-                Text(selection.count == 1 ? "Line \(selection.lowerBound)" : "Lines \(selection.lowerBound)–\(selection.upperBound)")
-                    .font(LK.Typography.subheadline.weight(.semibold))
-                if selection.count == 1 {
-                    Text("or tap another for a range").font(LK.Typography.caption).foregroundStyle(.secondary)
-                        .lineLimit(1).minimumScaleFactor(0.8)
+            LKHeadRow {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(ArtifactWords.lines(selection.lowerBound, selection.upperBound))
+                        .font(LK.Typography.subheadline.weight(.semibold))
+                    if selection.count == 1 {
+                        Text("Tap another for a range").font(LK.Typography.caption).foregroundStyle(.secondary)
+                    }
                 }
-                Spacer()
-                Button("Clear") { clearSelection() }
-                    .buttonStyle(.bordered)
-                Button("Comment") { commentOnSelection() }
-                    .buttonStyle(.lkProminent)
+            } button: {
+                HStack(spacing: LK.Spacing.sm) {
+                    LKPillButton("Clear") { clearSelection() }
+                    LKPillButton("Comment", filled: true) { commentOnSelection() }
+                }
+                .fixedSize()
             }
-            .controlSize(.small)
-            .padding(.horizontal, LK.Spacing.lg)
-            .padding(.vertical, LK.Spacing.sm)
-            .background(.bar)
+            .floatingCard()
         } else if !comments.isEmpty {
-            HStack {
-                Label("\(comments.count) comment\(comments.count == 1 ? "" : "s")", systemImage: "text.bubble")
+            LKHeadRow {
+                Label(ArtifactWords.comments(comments.count), systemImage: "text.bubble")
                     .font(LK.Typography.subheadline.weight(.semibold))
-                Spacer()
-                Button("Review & Send") { reviewing = true }
-                    .buttonStyle(.lkProminent)
+            } button: {
+                LKPillButton("Review & Send", filled: true) { reviewing = true }.fixedSize()
             }
-            .controlSize(.small)
-            .padding(.horizontal, LK.Spacing.lg)
-            .padding(.vertical, LK.Spacing.sm)
-            .background(.bar)
+            .floatingCard()
         } else if showsLines, linesPage.loading == false, detail != nil {
             Text("Tap a line to comment on it")
-                .font(LK.Typography.caption)
+                .font(LK.Typography.footnote)
                 .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(LK.Canvas.card, in: Capsule())
                 .padding(.vertical, 6)
-                .background(.bar)  // the code runs under it
         }
     }
 
@@ -881,12 +952,76 @@ struct ArtifactViewer: View {
         }
     }
 
-    private func show(_ text: String) {
-        withAnimation { notice = text }
-        Task {
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
-            withAnimation { if notice == text { notice = nil } }
+    private func show(_ text: String) { toast = LKToast(text: text) }
+}
+
+private extension View {
+    /// A soft card that floats over the page (an artifact), leaving it room at large text sizes.
+    func floatingCard(tint: Color? = nil) -> some View {
+        dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            .lkSoftCard(padding: 12, tint: tint)
+            .overlay {  // set apart from whatever the page's colour is
+                RoundedRectangle(cornerRadius: LK.Radius.card, style: .continuous).strokeBorder(.quaternary, lineWidth: 0.5)
+            }
+            .padding(.horizontal, LK.Spacing.md)
+            .padding(.vertical, 6)
+    }
+}
+
+/// Every version, newest first: who made it, its note and when. Tap one to open it.
+struct ArtifactVersionsSheet: View {
+    let detail: ArtifactDetail
+    let agentName: String
+    let open: (Int) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            LKPage {
+                LKRowsCard {
+                    ForEach(detail.versions.sorted { $0.version > $1.version }) { version in
+                        Button {
+                            open(version.version)
+                            dismiss()
+                        } label: { row(version) }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(version.version == detail.shown_version ? .isSelected : [])
+                    }
+                }
+                LKSectionNote("Open an older one to look at it or restore it. Nothing is ever lost.")
+            }
+            .navigationTitle("Versions")
+            .navigationSubtitle(detail.title)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
         }
+        .tint(LK.Palette.accent)
+    }
+
+    private func row(_ version: ArtifactVersionInfo) -> some View {
+        HStack(spacing: LK.Spacing.md) {
+            VStack(alignment: .leading, spacing: 3) {
+                LKFlow(spacing: 8, lineSpacing: 4) {
+                    Text("Version \(version.version)").font(LK.Typography.body.weight(.semibold))
+                    if version.version == detail.version { LKTag("Newest", tint: LK.Palette.accent) }
+                }
+                if let note = version.note, !note.isEmpty {
+                    Text(note).font(LK.Typography.subheadline).foregroundStyle(.primary).lineLimit(6)
+                }
+                Text(ArtifactWords.madeBy(version, agentName: agentName)).font(LK.Typography.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            if version.version == detail.shown_version {
+                Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(LK.Palette.accent)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.vertical, 8)
+        .frame(minHeight: 52)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -913,7 +1048,7 @@ struct CommentTarget: Identifiable {
                   text: comment.comment, isNew: false)
     }
 
-    var lines: String { start == end ? "Line \(start)" : "Lines \(start)–\(end)" }
+    var lines: String { ArtifactWords.lines(start, end) }
 }
 
 /// Write or change one comment, with the lines it's about above it.
@@ -923,8 +1058,12 @@ struct CommentSheet: View {
     let save: (String) -> Void
     let delete: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var text: String
+    @State private var confirmingDelete = false
     @FocusState private var focused: Bool
+    /// Long hints are cut off in a field at the largest text.
+    private var big: Bool { typeSize.isAccessibilitySize }
 
     init(target: CommentTarget, agentName: String, save: @escaping (String) -> Void, delete: @escaping () -> Void) {
         self.target = target
@@ -934,48 +1073,67 @@ struct CommentSheet: View {
         _text = State(initialValue: target.text)
     }
 
+    private var clean: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     var body: some View {
         NavigationStack {
-            Form {
-                if !target.quote.isEmpty {
-                    Section(target.lines) {
-                        Text(target.quote)
-                            .font(.system(.footnote, design: .monospaced))
-                            .lineLimit(8)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Section {
-                    TextField("What should change here?", text: $text, axis: .vertical)
+            LKPage {
+                VStack(alignment: .leading, spacing: LK.Spacing.md) {
+                    ArtifactQuote(lines: target.lines, quote: target.quote.trimmingCharacters(in: .newlines), limit: 6)
+                    TextField(big ? "Your comment" : "What should change here?", text: $text, axis: .vertical)
                         .lineLimit(3...10)
                         .focused($focused)
-                } footer: {
-                    Text("Comments wait here until you send them all to \(agentName) together.")
                 }
+                .lkSoftCard(padding: 16)
+                LKSectionNote("Comments wait here until you send them all to \(agentName) together.")
                 if !target.isNew {
-                    Section {
-                        Button("Delete Comment", role: .destructive) {
-                            delete()
-                            dismiss()
+                    LKSecondaryButton("Delete Comment", systemImage: "trash", role: .destructive) { confirmingDelete = true }
+                        .confirmationDialog("Delete this comment?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+                            Button("Delete", role: .destructive) {
+                                delete()
+                                dismiss()
+                            }
+                        } message: {
+                            Text("\(agentName) hasn't seen it yet.")
                         }
-                    }
                 }
+            }
+            .lkBottomBar {
+                LKPrimaryButton(target.isNew ? "Add Comment" : "Save") {
+                    save(clean)
+                    dismiss()
+                }
+                .disabled(clean.isEmpty)
             }
             .navigationTitle(target.isNew ? "Comment" : "Edit Comment")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(target.isNew ? "Add" : "Save") {
-                        save(text.trimmingCharacters(in: .whitespacesAndNewlines))
-                        dismiss()
-                    }
-                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
             .onAppear { focused = true }
+        }
+        .tint(LK.Palette.accent)
+    }
+}
+
+/// The lines a comment is about: which ones, and what they read.
+private struct ArtifactQuote: View {
+    let lines: String
+    let quote: String
+    let limit: Int
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(lines).font(LK.Typography.captionStrong).foregroundStyle(KanbanBoard.ocean)
+            if !quote.isEmpty {
+                Text(quote)
+                    .font(.system(.footnote, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(limit)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(LK.Canvas.page, in: RoundedRectangle(cornerRadius: LK.Radius.small, style: .continuous))
+            }
         }
     }
 }
@@ -988,45 +1146,28 @@ struct ReviewSheet: View {
     let edit: (String) -> Void
     let send: (String) async -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var note = ""
     @State private var sending = false
+    @State private var pendingDelete: ReviewComment?
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    ForEach(comments) { comment in
-                        Button { edit(comment.id) } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(comment.lines).font(LK.Typography.caption.weight(.semibold)).foregroundStyle(.secondary)
-                                if let first = comment.quote.split(separator: "\n").first {
-                                    Text(String(first)).font(.system(.caption, design: .monospaced))
-                                        .foregroundStyle(.secondary).lineLimit(1)
-                                }
-                                Text(comment.comment).foregroundStyle(.primary)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .onDelete { comments.remove(atOffsets: $0) }
-                } header: {
-                    Text("\(comments.count) comment\(comments.count == 1 ? "" : "s") on “\(title)”")
-                } footer: {
-                    Text("Tap one to change it; swipe to delete.")
-                }
-                Section {
-                    TextField("Anything about it as a whole? (optional)", text: $note, axis: .vertical)
+            LKPage {
+                if comments.isEmpty {
+                    LKEmpty("No Comments Left", "Tap a line to comment on it.", symbol: "text.bubble")
+                } else {
+                    LKSectionNote("Tap one to change it. \(agentName) gets them all in one message.")
+                    ForEach(comments) { comment in card(comment) }
+                    TextField(typeSize.isAccessibilitySize ? "A note (optional)" : "Anything about it as a whole? (optional)",
+                              text: $note, axis: .vertical)
                         .lineLimit(2...6)
+                        .lkSoftCard(padding: 16)
                 }
             }
-            .navigationTitle("Review for \(agentName)")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Back") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Send") {
+            .lkBottomBar {
+                if !comments.isEmpty {
+                    LKPrimaryButton(sending ? "Sending…" : "Send to \(agentName)", systemImage: "paperplane.fill") {
                         sending = true
                         Task {
                             await send(note)
@@ -1034,9 +1175,54 @@ struct ReviewSheet: View {
                             dismiss()
                         }
                     }
-                    .disabled(comments.isEmpty || sending)
+                    .disabled(sending)
                 }
             }
+            .alert("Delete this comment?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+                   presenting: pendingDelete) { comment in
+                Button("Delete", role: .destructive) { comments.removeAll { $0.id == comment.id } }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("\(agentName) hasn't seen it yet.")
+            }
+            .navigationTitle(comments.isEmpty ? "Your Comments" : ArtifactWords.comments(comments.count))
+            .navigationSubtitle(title)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Back") { dismiss() } } }
+        }
+        .tint(LK.Palette.accent)
+    }
+
+    private func card(_ comment: ReviewComment) -> some View {
+        HStack(alignment: .top, spacing: LK.Spacing.xs) {
+            Button { edit(comment.id) } label: {
+                VStack(alignment: .leading, spacing: LK.Spacing.sm) {
+                    ArtifactQuote(lines: comment.lines,
+                                  quote: comment.quote.split(separator: "\n").first?.trimmingCharacters(in: .whitespaces) ?? "", limit: 1)
+                    Text(comment.comment).foregroundStyle(.primary).multilineTextAlignment(.leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Changes it")
+            Button { pendingDelete = comment } label: {
+                Image(systemName: "trash").foregroundStyle(.secondary)
+                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, -12)
+            .padding(.trailing, -10)
+            .accessibilityLabel("Delete the comment on \(comment.lines.lowercased())")
+        }
+        .lkSoftCard(padding: 16)
+        .contextMenu {
+            Button("Change", systemImage: "pencil") { edit(comment.id) }
+            Button("Delete…", systemImage: "trash", role: .destructive) { pendingDelete = comment }
         }
     }
 }
@@ -1076,7 +1262,7 @@ struct ArtifactEditor: View {
         NavigationStack {
             VStack(spacing: 0) {
                 if let failure {
-                    LKNotice(.warning, failure).padding()
+                    LKNotice(.warning, failure).padding(LK.Spacing.lg)
                 }
                 if let language = codeLanguage {
                     // Code, web pages and images: the code editor (colours, coding keys).
@@ -1085,10 +1271,16 @@ struct ArtifactEditor: View {
                 } else {
                     TextEditor(text: $text)
                         .font(LK.Typography.body)
+                        .scrollContentBackground(.hidden)
                         .padding(.horizontal, LK.Spacing.sm)
+                        .background(LK.Canvas.card, in: RoundedRectangle(cornerRadius: LK.Radius.card, style: .continuous))
+                        .padding(.horizontal, LK.Spacing.lg)
+                        .padding(.bottom, LK.Spacing.sm)
                 }
             }
+            .background(LK.Canvas.page.ignoresSafeArea())
             .navigationTitle("Edit \(detail.title)")
+            .navigationSubtitle("Saves as version \(detail.version + 1)")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -1132,44 +1324,122 @@ struct AskToChangeSheet: View {
     let agentName: String
     let send: (String) async -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var request = ""
     @FocusState private var focused: Bool
 
+    private var clean: String { request.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    TextField("e.g. Make the chart blue and add a total", text: $request, axis: .vertical)
-                        .lineLimit(3...8)
-                        .focused($focused)
-                } footer: {
-                    Text("Sent to \(agentName) as your message, about “\(title)”. The change comes back as a new version.")
+            LKPage {
+                TextField(typeSize.isAccessibilitySize ? "What to change" : "e.g. Make the chart blue and add a total",
+                          text: $request, axis: .vertical)
+                    .lineLimit(4...10)
+                    .focused($focused)
+                    .lkSoftCard(padding: 16)
+                LKSectionNote("\(agentName) gets it as your message. The change comes back as a new version.")
+            }
+            .lkBottomBar {
+                LKPrimaryButton("Send to \(agentName)", systemImage: "paperplane.fill") {
+                    let text = request
+                    Task {
+                        dismiss()
+                        await send(text)
+                    }
                 }
+                .disabled(clean.isEmpty)
             }
             .navigationTitle("Ask to Change")
+            .navigationSubtitle(title)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Send") {
-                        let text = request
-                        Task {
-                            dismiss()
-                            await send(text)
-                        }
-                    }
-                    .disabled(request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
             .onAppear { focused = true }
         }
+        .tint(LK.Palette.accent)
     }
 }
 
 // MARK: - An agent's list
 
+/// What the list and the viewer say, and how the list is searched, narrowed and grouped.
+enum ArtifactWords {
+    static func lines(_ start: Int, _ end: Int) -> String { start == end ? "Line \(start)" : "Lines \(start)–\(end)" }
+
+    static func comments(_ count: Int) -> String { "\(count) comment\(count == 1 ? "" : "s")" }
+
+    /// "By you · Today 4:42 PM"
+    static func madeBy(_ version: ArtifactVersionInfo, agentName: String, now: Date = Date()) -> String {
+        var parts = [version.author == "user" ? "By you" : "By \(agentName)"]
+        if let at = date(version.created_at) { parts.append(LKTime.separatorLabel(at, now: now)) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// With or without fractions of a second.
+    static func date(_ text: String?) -> Date? {
+        guard let text else { return nil }
+        return (try? Date(text, strategy: .iso8601)) ?? (try? Date(text, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
+    }
+}
+
+enum ArtifactList {
+    struct Kind: Equatable, Identifiable {
+        let id: String
+        let title: String
+        let count: Int
+    }
+
+    private static let order: [(id: String, title: String)] = [
+        ("html", "Web Pages"), ("markdown", "Documents"), ("code", "Code"), ("svg", "Images"),
+        ("mermaid", "Diagrams"), ("react", "Interactive"), ("text", "Text"),
+    ]
+
+    /// A kind the app doesn't know shows as text (like `ArtifactRendering.kindName`).
+    static func kind(_ artifact: ArtifactCard) -> String {
+        order.contains { $0.id == artifact.kind } ? artifact.kind : "text"
+    }
+
+    /// The kinds there are, to choose from; none when they're all the same.
+    static func kinds(_ artifacts: [ArtifactCard]) -> [Kind] {
+        let counts = Dictionary(grouping: artifacts, by: kind).mapValues(\.count)
+        guard counts.count > 1 else { return [] }
+        return order.compactMap { entry in counts[entry.id].map { Kind(id: entry.id, title: entry.title, count: $0) } }
+    }
+
+    /// Of one kind (nil: all), with every searched word in the title or the kind ("web page", "Python").
+    static func matching(_ artifacts: [ArtifactCard], words: String, kind chosen: String? = nil) -> [ArtifactCard] {
+        let words = words.split(whereSeparator: \.isWhitespace).map(String.init)
+        return artifacts.filter { artifact in
+            guard chosen == nil || kind(artifact) == chosen else { return false }
+            let plural = order.first { $0.id == kind(artifact) }?.title ?? ""
+            let text = [artifact.title, ArtifactRendering.kindName(artifact.kind, language: artifact.language), plural,
+                        artifact.language ?? ""].joined(separator: " ")
+            return words.allSatisfy { text.localizedStandardContains($0) }
+        }
+    }
+
+    /// "4:42 PM", "Tuesday", "Oct 3, 2026"; with the version once it has changed.
+    static func when(_ artifact: ArtifactCard, now: Date = Date()) -> String {
+        [ArtifactWords.date(artifact.updated_at).map { LKTime.listLabel($0, now: now) },
+         artifact.version > 1 ? "v\(artifact.version)" : nil].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    static func tint(_ kind: String) -> Color {
+        switch kind {
+        case "html": return KanbanBoard.ocean
+        case "markdown": return KanbanBoard.sand
+        case "code": return KanbanBoard.plum
+        case "svg": return LK.Palette.warm
+        case "mermaid": return LK.Palette.accent
+        default: return KanbanBoard.slate
+        }
+    }
+}
+
+/// Everything an agent made, as cards with a small picture, by day (docs/artifacts.md): search, and chips to
+/// see one kind.
 struct ArtifactsListView: View {
     @ObservedObject var gateway: GatewayClient
     let profileId: String
@@ -1177,59 +1447,120 @@ struct ArtifactsListView: View {
     @State private var artifacts: [ArtifactCard]?
     @State private var failure: String?
     @State private var opened: ArtifactCard?
+    @State private var query = ""
+    @State private var chosen: String?
+    @State private var toast: LKToast?
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var body: some View {
-        List {
-            if let artifacts {
-                if artifacts.isEmpty {
-                    Text("Nothing yet. When \(agentName) makes a web page, document or code for you, it's kept here.")
-                        .font(LK.Typography.callout)
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(artifacts) { artifact in
-                    Button { opened = artifact } label: {
-                        HStack(spacing: LK.Spacing.md) {
-                            Image(systemName: ArtifactRendering.symbol(artifact.kind))
-                                .frame(minWidth: 28)
-                                .foregroundStyle(LK.Palette.accent)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(artifact.title).foregroundStyle(.primary)
-                                Text(rowDetail(artifact))
-                                    .font(LK.Typography.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 0)
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            } else if let failure {
-                LKNotice(.warning, failure)
-            } else {
-                ProgressView()
-            }
-        }
-        .navigationTitle("Artifacts")
-        .task { await load() }
-        .refreshable { await load() }
-        #if os(iOS)
-        .fullScreenCover(item: $opened) { artifact in
-            ArtifactViewer(gateway: gateway, profileId: profileId, artifactId: artifact.artifact_id, agentName: agentName,
-                           title: artifact.title)
-        }
-        #endif
+    private var words: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var connected: Bool {
+        if case .connected = gateway.state { return true }
+        return false
     }
 
-    private func rowDetail(_ artifact: ArtifactCard) -> String {
-        var parts = [ArtifactRendering.kindName(artifact.kind, language: artifact.language), "v\(artifact.version)"]
-        if let at = artifact.updated_at.flatMap({ try? Date($0, strategy: .iso8601) }) {
-            parts.append(at.formatted(.relative(presentation: .named)))
+    var body: some View {
+        content
+            .background(LK.Canvas.page.ignoresSafeArea())
+            .navigationTitle("Artifacts")
+            .navigationSubtitle(agentName)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .task { if artifacts == nil { await load() } }
+            .onChange(of: connected) { _, now in if now { Task { await load() } } }
+            // One changed (the agent, another phone, you): its card moves to the top.
+            .onChange(of: gateway.artifactVersions) { _, _ in Task { await load() } }
+            .sensoryFeedback(.selection, trigger: chosen)
+            .lkToast($toast)
+            #if os(iOS)
+            .fullScreenCover(item: $opened) { artifact in
+                ArtifactViewer(gateway: gateway, profileId: profileId, artifactId: artifact.artifact_id, agentName: agentName,
+                               title: artifact.title)
+            }
+            #endif
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if let artifacts, !artifacts.isEmpty {
+            let kinds = ArtifactList.kinds(artifacts)
+            // The kind chosen may be gone after a refresh.
+            let kind = kinds.contains { $0.id == chosen } ? chosen : nil
+            VStack(spacing: 0) {
+                LKSearchField("Search \(agentName)'s artifacts", text: $query)
+                    .padding(.horizontal, LK.Spacing.lg)
+                    .padding(.bottom, LK.Spacing.xs)
+                if !kinds.isEmpty { chips(kinds, all: artifacts.count, chosen: kind) }
+                LKPage { cards(ArtifactList.matching(artifacts, words: words, kind: kind), narrowed: kind != nil) }
+                    .refreshable { await load() }
+            }
+        } else {
+            LKPage {
+                if artifacts != nil {
+                    LKEmpty("Nothing Yet", "When \(agentName) makes a web page, document, picture or code for you, it's kept here.",
+                            symbol: "square.on.square", tint: KanbanBoard.plum)
+                } else if !connected {
+                    LKEmpty.notConnected("What \(agentName) made is", gateway.savedHost?.instanceName)
+                } else if let failure {
+                    LKEmpty.failed("Couldn't Load the Artifacts", failure) {
+                        self.failure = nil
+                        Task { await load() }
+                    }
+                } else {
+                    LKLoading()
+                }
+            }
+            .refreshable { await load() }
         }
-        return parts.joined(separator: " · ")
+    }
+
+    private func chips(_ kinds: [ArtifactList.Kind], all: Int, chosen kind: String?) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                LKChip(title: "All", count: all, selected: kind == nil) { choose(nil) }
+                ForEach(kinds) { entry in
+                    LKChip(symbol: ArtifactRendering.symbol(entry.id), tint: ArtifactList.tint(entry.id), title: entry.title,
+                           count: entry.count, selected: kind == entry.id) { choose(kind == entry.id ? nil : entry.id) }
+                }
+            }
+            .padding(.horizontal, LK.Spacing.lg)
+        }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+    }
+
+    private func choose(_ kind: String?) {
+        withAnimation(LK.Motion.respecting(reduceMotion, LK.Motion.snap)) { chosen = kind }
+    }
+
+    @ViewBuilder
+    private func cards(_ shown: [ArtifactCard], narrowed: Bool) -> some View {
+        if shown.isEmpty {
+            LKEmpty("No artifacts with “\(words)”", narrowed ? "Lekora looked in this kind only." : "Lekora looks in names and kinds.",
+                    symbol: "magnifyingglass", button: narrowed ? "Search All Kinds" : nil) { choose(nil) }
+        }
+        ForEach(LKHomeFeed.sections(shown, date: { ArtifactWords.date($0.updated_at) })) { section in
+            LKDayHeader(section.title)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: LK.Spacing.md, alignment: .top),
+                                     count: typeSize >= .xxxLarge ? 1 : 2), spacing: LK.Spacing.md) {
+                ForEach(section.items) { artifact in card(artifact) }
+            }
+        }
+    }
+
+    private func card(_ artifact: ArtifactCard) -> some View {
+        Button {
+            LKKeyboard.dismiss()
+            opened = artifact
+        } label: {
+            ArtifactTile(artifact: artifact, gateway: gateway, profileId: profileId)
+        }
+        .buttonStyle(.lkPressable)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([artifact.title, ArtifactRendering.kindName(artifact.kind, language: artifact.language),
+                             ArtifactList.when(artifact)].filter { !$0.isEmpty }.joined(separator: ", "))
+        .accessibilityHint("Opens it")
+        .accessibilityAddTraits(.isButton)
     }
 
     private func load() async {
@@ -1237,8 +1568,55 @@ struct ArtifactsListView: View {
             artifacts = try await gateway.artifacts(for: profileId)
             failure = nil
         } catch {
-            failure = "Couldn't load them: \(error.localizedDescription). The Lekora plugin on the Hermes instance may need updating."
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
+            if artifacts == nil {
+                failure = error.localizedDescription
+            } else {
+                toast = LKToast(text: "Couldn't refresh: \(error.localizedDescription)")
+            }
         }
+    }
+}
+
+/// One artifact in the list: its picture, its name, what it is and when it changed.
+private struct ArtifactTile: View {
+    let artifact: ArtifactCard
+    let gateway: GatewayClient
+    let profileId: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            #if canImport(UIKit)
+            // The picture's own shape, so nothing at its sides is cut off.
+            Color.clear
+                .aspectRatio(ArtifactPreviews.size.width / ArtifactPreviews.size.height, contentMode: .fit)
+                .overlay { ArtifactThumbnail(card: artifact, gateway: gateway, profileId: profileId) }
+                .clipped()
+                .allowsHitTesting(false)
+            Divider()
+            #endif
+            VStack(alignment: .leading, spacing: 3) {
+                Text(artifact.title)
+                    .font(LK.Typography.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                HStack(spacing: 5) {
+                    Image(systemName: ArtifactRendering.symbol(artifact.kind)).imageScale(.small)
+                        .foregroundStyle(ArtifactList.tint(ArtifactList.kind(artifact)))
+                    Text(ArtifactRendering.kindName(artifact.kind, language: artifact.language)).lineLimit(1)
+                }
+                .font(LK.Typography.caption)
+                .foregroundStyle(.secondary)
+                Text(ArtifactList.when(artifact)).font(LK.Typography.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(12)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .clipShape(RoundedRectangle(cornerRadius: LK.Radius.card, style: .continuous))
+        .lkSoftCard(padding: 0)
     }
 }
 
