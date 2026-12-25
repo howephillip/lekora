@@ -21,7 +21,7 @@ struct PairingQuestion: Identifiable, Equatable, Sendable {
     var action: String { replaces == nil ? "Connect" : "Replace" }
     var message: String {
         if let replaces {
-            return "This phone is already paired with \(replaces). This link puts the Hermes instance at \(place) in its place: what you write to \(replaces) then goes there. Only replace it if you just made this link on \(replaces) yourself."
+            return "This iPhone is already paired with \(replaces). This link puts the Hermes instance at \(place) in its place: what you write to \(replaces) then goes there. Only replace it if you just made this link on \(replaces) yourself."
         }
         return "This link leads to the Hermes instance at \(place). You'll see its name once it's connected. Only connect if you made this link yourself."
     }
