@@ -176,6 +176,29 @@ final class HearingRepliesTests: XCTestCase {
                        ["Telegram", "Terminal", "Other Hermes Apps", "WhatsApp", "Home Assistant"])
     }
 
+    /// Discord's own tools and Listen can't be switched here: not shown, counted or compared.
+    func testToolsThatArentSwitchesHere() {
+        let sets = [("web", true), ("stt", true), ("discord", false), ("discord_admin", false), ("kanban", false)].map {
+            AgentToolset(key: $0.0, label: $0.0, description: nil, enabled: $0.1)
+        }
+        let shown = AgentToolsList.switches(sets)
+        XCTAssertEqual(shown.map(\.key), ["web", "kanban"])
+        XCTAssertTrue(AgentToolsList.changes(toMatch: ["web", "discord", "discord_admin"], from: shown).isEmpty, "the same as Discord")
+    }
+
+    /// Hermes did only part of it: Undo is for that part, and the rest is named as on the page.
+    func testAPartlyAppliedCopy() {
+        let changes = ["web": false, "kanban": true, "weather": true]
+        let now = [("web", "🔍 Web Search & Scraping", false), ("file", "📁 File Operations", true), ("kanban", "📋 Kanban", false),
+                   ("weather", "🔌 Weather", false)].map { AgentToolset(key: $0.0, label: $0.1, description: nil, enabled: $0.2) }
+        let (done, left) = AgentToolsList.outcome(changes, now: now)
+        XCTAssertEqual(done, ["web": false])
+        XCTAssertEqual(left, ["Board", "Weather"])
+        XCTAssertEqual(AgentToolsList.leftWords(left), "Hermes didn't change Board and Weather.")
+        XCTAssertEqual(AgentToolsList.leftWords(["Board"]), "Hermes didn't change Board.")
+        XCTAssertEqual(AgentToolsList.leftWords(["Board", "Files", "Skills", "Speak", "Browser"]), "Hermes didn't change Board, Files and 3 more.")
+    }
+
     /// Direct voice (docs/voice.md §4): settings, a sample, and streamed sound.
     @MainActor
     func testDirectVoiceSettingsSampleAndStream() async throws {

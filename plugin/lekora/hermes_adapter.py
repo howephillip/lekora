@@ -186,6 +186,22 @@ def _hermes_schedules():
         return None
 
 
+def _switches_here():
+    """Whether a Hermes toolset can be switched per app, for Lekora chats: ``check(key) -> bool``. By Hermes'
+    own lists: some belong to one app only (Discord's), and some are a setting for all of Hermes (``stt``),
+    which its own checklist leaves out too. Hermes versions without those lists: the ones known today."""
+    try:
+        from hermes_cli.toolset_scope import toolset_allowed_for_platform as allowed
+    except ImportError:
+        def allowed(key: str, platform: str) -> bool:
+            return key not in ("discord", "discord_admin")
+    try:
+        from hermes_cli.tools_config import _CONFIG_ONLY_TOOLSETS as settings
+    except ImportError:
+        settings = {"stt"}
+    return lambda key: key not in settings and allowed(key, PLATFORM_NAME)
+
+
 class LekoraAdapter(BasePlatformAdapter):
     # Streaming (docs/streaming.md): Hermes sends the first words, then edits the message.
     SUPPORTS_MESSAGE_EDITING = True
@@ -589,16 +605,18 @@ class LekoraAdapter(BasePlatformAdapter):
         with _profile_runtime_scope(self._profile_home(profile_id), hydrate_secrets=False):
             config = load_config()
             enabled = _get_platform_tools(config, PLATFORM_NAME, include_default_mcp_servers=False)
-            entries = [(key, label, description) for key, label, description in CONFIGURABLE_TOOLSETS]
+            is_switch = _switches_here()
+            entries = [(key, label, description) for key, label, description in CONFIGURABLE_TOOLSETS if is_switch(key)]
             known = {key for key, _, _ in entries}
-            entries += [(key, _toolset_label(key), "") for key in sorted(_get_plugin_toolset_keys()) if key not in known]
+            entries += [(key, _toolset_label(key), "") for key in sorted(_get_plugin_toolset_keys())
+                        if key not in known and is_switch(key)]
             saved = config.get("platform_toolsets") or {}
             elsewhere = {}
             for platform in saved:
                 if platform != PLATFORM_NAME:
                     try:
-                        elsewhere[str(platform)] = sorted(_get_platform_tools(config, str(platform),
-                                                                              include_default_mcp_servers=False))
+                        elsewhere[str(platform)] = sorted(filter(is_switch, _get_platform_tools(
+                            config, str(platform), include_default_mcp_servers=False)))
                     except Exception:
                         continue
             skills = config.get("skills") if isinstance(config.get("skills"), dict) else {}

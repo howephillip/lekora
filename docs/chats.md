@@ -17,11 +17,14 @@ Owner's request (2026-11-15): when a new chat starts, the old one should fold aw
 - Cards like Home's, by day: title, last words, which app, when. The chat you're in has a small "Current" tag; a green dot means it's open in another app now.
 - **Search** is always at the top; matching words are picked out. **Newest, Most Messages, Highest Cost** are under it, one tap away (the choice is remembered). Sorted by messages or cost, that number stands at the end of the title. A search always lists newest first, so the choice is hidden then.
 - Swipe left to delete, right to rename, or press and hold for Read, Rename and Delete. Delete always asks.
-- Older chats load as you scroll; pull down to refresh. If older ones don't come, a button tries again. Coming back from a chat keeps your place.
+- Older chats load as you scroll; pull down to refresh. If older ones don't come, a button tries again. Coming back from a chat keeps your place; another search or order starts at the top.
+- While Hermes is asked for another search or order, the list from before stays, faded. "No chats with…" only shows once Hermes has answered. If it can't answer, the page says why with **Try Again**; when the connection comes back it loads by itself.
+- **Every chat is listed** (fixed 2026-12-24): a chat closed long after its last message could be missing from Newest where one page ended and the next began. The plugin now goes by the last message, as Hermes does, and keeps chats with the same time on one page. For plugins from before that, the app asks for the newest 200 in one go for its second page.
+- **Names:** a new name shows everywhere at once. If the chat is renamed on the desktop after that, the next list from Hermes brings the newer name.
 
 **Reading a chat:**
 - The top bar says which chat it is, whose, and from which app. It opens at the newest message and keeps up while it's open.
-- **Continue Here** is the big button at the bottom, with "Read only" under it. It goes straight in, no question (owner, 2026-12-24). If Hermes says no, its words are above the button.
+- **Continue Here** is the big button at the bottom, with "Read only" under it. It goes straight in, no question (owner, 2026-12-24). If Hermes says no, its words are above the button. If you go back while it's continuing, it still becomes your chat, but you stay where you are.
 - Rename and Delete are in the "…" menu. The chat you're in now has no Continue Here; it says so instead.
 
 ## Also (owner, 2026-11-15)

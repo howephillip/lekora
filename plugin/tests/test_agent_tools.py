@@ -81,3 +81,32 @@ async def test_over_the_connection(fgw, store):
     got = await ask(ws, store, "agent.tools.set", {"changes": {"kanban": True}})
     assert {t["key"]: t["enabled"] for t in got["data"]["toolsets"]}["kanban"] is True
     await ws.close()
+
+
+def test_only_tools_that_can_be_switched_here_over_the_real_hermes(tmp_path, monkeypatch):
+    """Discord's own tools only work in Discord, and Listen (stt) is one setting for all of Hermes."""
+    from types import SimpleNamespace
+    pytest.importorskip("hermes_cli.tools_config")
+    from hermes_cli.tools_config import CONFIGURABLE_TOOLSETS
+    from lekora.hermes_adapter import LekoraAdapter
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text(
+        "platform_toolsets:\n  discord: [web, discord, discord_admin, kanban]\n  telegram: [web, file]\n")
+    got = LekoraAdapter._tools_for(SimpleNamespace(_profile_home=lambda profile_id: tmp_path), "default")
+    keys = {t["key"] for t in got["toolsets"]}
+    assert not keys & {"stt", "discord", "discord_admin"}
+    assert {k for k, _, _ in CONFIGURABLE_TOOLSETS} - {"stt", "discord", "discord_admin"} <= keys, "everything else stays"
+    assert set(got["elsewhere"]) == {"discord", "telegram"}
+    assert not set(got["elsewhere"]["discord"]) & {"stt", "discord", "discord_admin"}
+    assert {"web", "kanban"} <= set(got["elsewhere"]["discord"])
+
+
+def test_an_older_hermes_without_those_lists(monkeypatch):
+    import sys
+    pytest.importorskip("hermes_cli.tools_config")
+    import hermes_cli.tools_config as tools_config
+    from lekora.hermes_adapter import _switches_here
+    monkeypatch.setitem(sys.modules, "hermes_cli.toolset_scope", None)  # as if it weren't there
+    monkeypatch.delattr(tools_config, "_CONFIG_ONLY_TOOLSETS", raising=False)
+    here = _switches_here()
+    assert [k for k in ("web", "stt", "discord", "discord_admin", "kanban") if here(k)] == ["web", "kanban"]

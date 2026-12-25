@@ -315,6 +315,39 @@ def test_most_messages_and_highest_cost_over_hermes_records(tmp_path, monkeypatc
     r.close()
 
 
+def test_a_chat_closed_later_is_not_missed_between_two_pages(tmp_path, monkeypatch):
+    """Hermes lists by the last message; a chat closed long after its last one used to be dropped at a page's end."""
+    import sqlite3
+    from hermes_state import SessionDB
+    from lekora.store import Store
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    now = time.time()
+    db = SessionDB(db_path=tmp_path / "state.db")
+    for i in range(12):
+        db.create_session(f"s{i:02}", source="desktop")
+        db.append_message(f"s{i:02}", "user", f"message {i}", timestamp=now - 10_000 - i * 100)
+    db.close()
+    with sqlite3.connect(tmp_path / "state.db") as raw:
+        raw.execute("UPDATE sessions SET started_at = ?", (now - 90_000,))
+        for sid in ("s04", "s05", "s09"):  # around the end of a page of five
+            raw.execute("UPDATE sessions SET ended_at = ?, end_reason = 'user_exit' WHERE id = ?", (now, sid))
+    store = Store(tmp_path / "lekora.db")
+    chats = ChatSessions(store, lambda p, n: {}, lambda p: None, records=records(tmp_path),
+                         profiles=lambda: [{"profile_id": "default"}])
+    for size in (1, 4, 5, 6):
+        got, before = [], None
+        while True:
+            page = chats.list("default", before=before, limit=size)
+            got += page["chats"]
+            if not page["more"]:
+                break
+            before = page["chats"][-1]["last_at"]
+        assert [c["session_id"] for c in got] == [f"s{i:02}" for i in range(12)], f"pages of {size}"
+    assert got[5]["last_at"] == pytest.approx(now - 10_500, abs=1), "its last message, not when it was closed"
+    assert records(tmp_path).get("default", "s05")["last_at"] == pytest.approx(now - 10_500, abs=1), "alone too"
+    store.close()
+
+
 # ---- renaming a chat (owner, 2026-12-24) ----------------------------------------------------------
 
 def test_hermes_own_rename_with_its_rules(tmp_path, monkeypatch):

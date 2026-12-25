@@ -35,7 +35,6 @@ enum AgentToolsList {
         "image_gen": ("Make Pictures", "Creates images", "paintbrush", .make),
         "video_gen": ("Make Videos", "Creates short videos", "video.badge.plus", .make),
         "tts": ("Speak", "Turns text into speech", "speaker.wave.2", .make),
-        "stt": ("Listen", "Turns voice messages into text", "waveform", .make),
         "file": ("Files", "Reads and changes files", "folder", .computer),
         "terminal": ("Terminal", "Runs commands", "terminal", .computer),
         "code_execution": ("Run Code", "Writes small programs and runs them", "chevron.left.forwardslash.chevron.right", .computer),
@@ -43,11 +42,33 @@ enum AgentToolsList {
         "computer_use": ("Use the Screen", "Works with the mouse and keyboard", "cursorarrow.rays", .computer),
         "connections": ("Connections", "Uses accounts you've connected", "link", .more),
         "context_engine": ("Context Engine", "Extra tools for long chats", "puzzlepiece.extension", .more),
-        "discord": ("Discord", "Reads and joins in on Discord", "bubble.left.and.bubble.right", .more),
-        "discord_admin": ("Discord Admin", "Manages a Discord community", "shield", .more),
         "yuanbao": ("Yuanbao", "Groups and messages on Yuanbao", "message", .more),
         "spotify": ("Spotify", "Finds and plays music", "music.note", .more),
     ]
+
+    /// Not a switch for Lekora chats: Discord's own tools only work in Discord, and Listen (`stt`) is one
+    /// setting for all of Hermes. Newer plugins leave them out themselves.
+    private static let notHere: Set<String> = ["stt", "discord", "discord_admin"]
+
+    static func switches(_ toolsets: [AgentToolset]) -> [AgentToolset] {
+        toolsets.filter { !notHere.contains($0.key) }
+    }
+
+    static func name(_ set: AgentToolset) -> String { known[set.key]?.title ?? withoutEmoji(set.label) }
+
+    /// What Hermes did of `changes`, and the names of the tools it left as they were.
+    static func outcome(_ changes: [String: Bool], now toolsets: [AgentToolset]) -> (done: [String: Bool], left: [String]) {
+        let left = toolsets.filter { set in changes[set.key].map { $0 != set.enabled } ?? false }
+        let keys = Set(left.map(\.key))
+        return (changes.filter { !keys.contains($0.key) }, left.map(name))
+    }
+
+    /// "Hermes didn't change Board, Files and 3 more."
+    static func leftWords(_ names: [String]) -> String {
+        let shown = names.count > 3 ? Array(names.prefix(2)) + ["\(names.count - 2) more"] : names
+        let all = shown.count > 1 ? shown.dropLast().joined(separator: ", ") + " and " + shown[shown.count - 1] : shown.first ?? ""
+        return "Hermes didn't change \(all)."
+    }
 
     /// Hermes' tools by what they're for, in Hermes' order; ones Lekora doesn't know keep Hermes' own words.
     static func groups(_ toolsets: [AgentToolset], pending: [String: Bool] = [:]) -> [(group: Group, tools: [Tool])] {
@@ -113,7 +134,7 @@ struct AgentToolsView: View {
     }
     /// The tools as shown: with what's been switched just now.
     private var toolsets: [AgentToolset] {
-        (tools?.toolsets ?? []).map { set in
+        AgentToolsList.switches(tools?.toolsets ?? []).map { set in
             var set = set
             set.enabled = pending[set.key] ?? set.enabled
             return set
@@ -177,21 +198,42 @@ struct AgentToolsView: View {
             }
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityElement(children: .combine)
-            if !elsewhere.isEmpty {
-                LKFlow(spacing: 8, lineSpacing: 2) {
-                    ForEach(elsewhere.keys.sorted(), id: \.self) { platform in
-                        let same = AgentToolsList.changes(toMatch: elsewhere[platform] ?? [], from: toolsets).isEmpty
-                        LKPillButton("Same as \(AgentToolsList.appName(platform))", systemImage: same ? "checkmark" : "square.on.square") {
-                            copy(from: elsewhere[platform] ?? [], named: AgentToolsList.appName(platform))
+            if !elsewhere.isEmpty { copying(elsewhere) }
+        }
+        .lkSoftCard(padding: 16)
+    }
+
+    /// Another app's set: a button each for one or two, a menu for more.
+    private func copying(_ elsewhere: [String: [String]]) -> some View {
+        let apps = elsewhere.map { (platform: $0.key, name: AgentToolsList.appName($0.key), keys: $0.value,
+                                    same: AgentToolsList.changes(toMatch: $0.value, from: toolsets).isEmpty) }
+            .sorted { ($0.name, $0.platform) < ($1.name, $1.platform) }
+        return Group {
+            if apps.count > 2 {
+                Menu {
+                    ForEach(apps, id: \.platform) { app in
+                        Button { copy(from: app.keys, named: app.name) } label: {
+                            if app.same { Label(app.name, systemImage: "checkmark") } else { Text(app.name) }
                         }
-                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)  // one line, whole
-                        .disabled(!connected || !pending.isEmpty)
-                        .accessibilityAddTraits(same ? .isSelected : [])
+                        .accessibilityAddTraits(app.same ? .isSelected : [])
+                    }
+                } label: {
+                    LKPillLabel("Copy From…", systemImage: "square.on.square")
+                }
+                .accessibilityHint("Uses the same tools as another app")
+            } else {
+                LKFlow(spacing: 8, lineSpacing: 2) {
+                    ForEach(apps, id: \.platform) { app in
+                        LKPillButton("Same as \(app.name)", systemImage: app.same ? "checkmark" : "square.on.square") {
+                            copy(from: app.keys, named: app.name)
+                        }
+                        .accessibilityAddTraits(app.same ? .isSelected : [])
                     }
                 }
             }
         }
-        .lkSoftCard(padding: 16)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)  // one line, whole
+        .disabled(!connected || !pending.isEmpty)
     }
 
     /// Lekora's own tools, through its lekora-tools skill, so they work for every agent.
@@ -233,8 +275,9 @@ struct AgentToolsView: View {
         }
     }
 
-    /// Shown at once; back to how it was if Hermes didn't do it. `done` once Hermes has.
-    private func change(_ changes: [String: Bool], done: @escaping () -> Void = {}) {
+    /// Shown at once; back to how it was if Hermes didn't do it. `app`: copied from it, so Undo is offered
+    /// for whatever Hermes did change.
+    private func change(_ changes: [String: Bool], copying app: String? = nil) {
         pending.merge(changes) { $1 }
         Task {
             // Switched again meanwhile: that one's answer counts.
@@ -242,7 +285,18 @@ struct AgentToolsView: View {
             do {
                 let now = try await gateway.setAgentTools(changes, for: profileId)
                 tools = now
-                if let problem = now.problem { toast = LKToast(text: problem) } else { done() }
+                let (done, left) = AgentToolsList.outcome(changes, now: now.toolsets)
+                var words = left.isEmpty ? [] : [AgentToolsList.leftWords(left)]
+                var undo: (() -> Void)?
+                if let app, !done.isEmpty {
+                    copied += 1
+                    words.insert(left.isEmpty ? "Now the same as \(app)" : "Mostly the same as \(app).", at: 0)
+                    undo = {
+                        toast = nil
+                        change(done.mapValues { !$0 })
+                    }
+                }
+                if !words.isEmpty { toast = LKToast(text: words.joined(separator: " "), undo: undo) }
             } catch {
                 toast = LKToast(text: "Couldn't change that: \(error.localizedDescription)")
             }
@@ -253,13 +307,7 @@ struct AgentToolsView: View {
     private func copy(from keys: [String], named app: String) {
         let changes = AgentToolsList.changes(toMatch: keys, from: toolsets)
         guard !changes.isEmpty else { return toast = LKToast(text: "Already the same as \(app)") }
-        change(changes) {
-            copied += 1
-            toast = LKToast(text: "Now the same as \(app)") {
-                toast = nil
-                change(changes.mapValues { !$0 })
-            }
-        }
+        change(changes, copying: app)
     }
 }
 

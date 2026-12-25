@@ -1594,8 +1594,10 @@ public final class GatewayClient: ObservableObject {
     @Published public private(set) var pastChats: [String: [ChatSessionInfo]] = [:]
 
     public func loadChats(for profileId: String) async {
+        let asked = titleTick()
         guard let got = try? await request(type: "chats.list", profileId: profileId, data: ChatsQuery(query: nil),
                                            reply: ChatSessionsData.self, timeout: 20) else { return }
+        freshTitles(got.chats, in: profileId, asked: asked)
         pastChats[profileId] = got.chats
         if let current = got.current {
             currentChat[profileId] = current
@@ -1613,8 +1615,11 @@ public final class GatewayClient: ObservableObject {
 
     /// Past chats whose title or messages contain `query` (with the matching words).
     public func searchChats(_ query: String, in profileId: String) async throws -> [ChatSessionInfo] {
-        try await request(type: "chats.list", profileId: profileId, data: ChatsQuery(query: query),
-                          reply: ChatSessionsData.self, timeout: 30).chats
+        let asked = titleTick()
+        let found = try await request(type: "chats.list", profileId: profileId, data: ChatsQuery(query: query),
+                                      reply: ChatSessionsData.self, timeout: 30).chats
+        freshTitles(found, in: profileId, asked: asked)
+        return found
     }
 
     public func chatHistory(_ sessionId: String, in profileId: String) async throws -> [ChatMessageData] {
@@ -1644,8 +1649,12 @@ public final class GatewayClient: ObservableObject {
     @Published public private(set) var continuityAllowed = false
 
     public func loadOverview() async {
+        let asked = titleTick()
         guard let got = try? await request(type: "chats.overview", data: ChatsOverviewQuery(),
                                            reply: ChatsOverviewData.self, timeout: 20) else { return }
+        for agent in got.agents {
+            freshTitles([agent.latest].compactMap { $0 } + agent.recent, in: agent.profile_id, asked: asked)
+        }
         var fresh: [String: AgentChatsOverview] = [:]
         for agent in got.agents where fresh[agent.profile_id] == nil {
             fresh[agent.profile_id] = AgentChatsOverview(profile_id: agent.profile_id,
@@ -1663,20 +1672,25 @@ public final class GatewayClient: ObservableObject {
     public func listChats(in profileId: String, query: String? = nil, includeAutomated: Bool = false,
                           before: Double? = nil, limit: Int = 50, sort: ChatSort = .recent,
                           offset: Int? = nil) async throws -> ChatSessionsData {
+        let asked = titleTick()
         let got = try await request(type: "chats.list", profileId: profileId,
                                     data: ChatsQuery(query: query, include_automated: includeAutomated,
                                                      before: before, limit: limit,
                                                      sort: sort == .recent ? nil : sort.rawValue,
                                                      offset: sort == .recent ? nil : offset),
                                     reply: ChatSessionsData.self, timeout: 30)
+        freshTitles(got.chats, in: profileId, asked: asked)
         return ChatSessionsData(current: got.current, chats: got.chats.map { stamped($0, profileId: profileId) },
                                 more: got.more)
     }
 
     /// Every agent's chats with these words (titles and messages), through Hermes' message search.
     public func searchEveryAgent(_ query: String, includeAutomated: Bool = false) async throws -> [ChatSessionInfo] {
-        try await request(type: "chats.search", data: ChatsSearchQuery(query: query, include_automated: includeAutomated),
-                          reply: ChatsSearchData.self, timeout: 30).results.map { stamped($0, profileId: nil) }
+        let asked = titleTick()
+        let found = try await request(type: "chats.search", data: ChatsSearchQuery(query: query, include_automated: includeAutomated),
+                                      reply: ChatsSearchData.self, timeout: 30).results.map { stamped($0, profileId: nil) }
+        freshTitles(found, in: nil, asked: asked)
+        return found
     }
 
     /// Lets Lekora continue chats from other apps (Hermes' admin list in Default's settings,
@@ -1748,6 +1762,29 @@ public final class GatewayClient: ObservableObject {
     /// search results) show them through `displayTitle(for:)` / `retitled(_:)`; the lists kept here
     /// (Home's overview, the Lekora chat's past chats, Chat Settings) are updated in place.
     @Published public private(set) var renamedTitles: [String: String] = [:]
+    /// What's newer: a name in `renamedTitles` or one in a list. Counts requests for chats and renames.
+    private var titleClock = 0
+    /// When each name in `renamedTitles` was learned, by `titleClock`.
+    private var titlesAsOf: [String: Int] = [:]
+
+    private func titleTick() -> Int {
+        titleClock += 1
+        return titleClock
+    }
+
+    /// A list came with Hermes' own names. For a chat renamed here before the list was asked for, the
+    /// list's name is the newer one (it may have been renamed on the desktop since), so it takes the
+    /// place of the one from here; lists that views keep from before show it too.
+    private func freshTitles(_ chats: [ChatSessionInfo], in profileId: String?, asked: Int) {
+        guard !renamedTitles.isEmpty else { return }
+        for chat in chats {
+            guard let agent = chat.profile_id ?? profileId else { continue }
+            let key = Self.deletedKey(profileId: agent, sessionId: chat.session_id)
+            guard let known = renamedTitles[key], asked > titlesAsOf[key] ?? 0 else { continue }
+            titlesAsOf[key] = asked
+            if known != chat.title { renamedTitles[key] = chat.title }
+        }
+    }
 
     /// The new name of a chat renamed while this app runs, or nil.
     public func renamedTitle(profileId: String, sessionId: String) -> String? {
@@ -1792,7 +1829,11 @@ public final class GatewayClient: ObservableObject {
 
     /// Renamed (here or on another phone): every list and the chat show the new name.
     private func chatRenamed(_ sessionId: String, to title: String, in profileId: String) {
-        renamedTitles[Self.deletedKey(profileId: profileId, sessionId: sessionId)] = title
+        let key = Self.deletedKey(profileId: profileId, sessionId: sessionId)
+        if renamedTitles[key] != title {  // a rename from this phone also comes back as news: not newer
+            renamedTitles[key] = title
+            titlesAsOf[key] = titleTick()
+        }
         func retitle(_ chat: ChatSessionInfo) -> ChatSessionInfo {
             guard chat.session_id == sessionId, chat.title != title else { return chat }
             var chat = chat
