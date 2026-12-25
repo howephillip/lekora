@@ -447,6 +447,7 @@ private struct LKFactLabel: View {
             }
             Image(systemName: glyph).font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
         }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // words stay whole
         .foregroundStyle(.primary)
         .frame(minHeight: 48)
         .contentShape(Rectangle())
@@ -488,6 +489,7 @@ struct LKToggleRow: View {
             }
         }
         .tint(tint)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // words stay whole
         .padding(.vertical, 8)
         .frame(minHeight: 48)
     }

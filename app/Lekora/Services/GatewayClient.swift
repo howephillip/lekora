@@ -1307,7 +1307,7 @@ public final class GatewayClient: ObservableObject {
     private func request<T: Codable, R: Codable>(type: String, profileId: String? = nil, data: T,
                                                  reply: R.Type, timeout: Double) async throws -> R {
         guard case .connected = state, let wsTask = webSocketTask, let instanceId = savedHost?.instanceId else {
-            throw HostError(code: "DISCONNECTED", reason: "Not connected to the host.")
+            throw HostError(code: "DISCONNECTED", reason: "Not connected to the Hermes instance.")
         }
         let envelope = Envelope(type: type, instance_id: instanceId, profile_id: profileId, data: data)
         let raw: Data = try await withCheckedThrowingContinuation { continuation in
@@ -2370,7 +2370,7 @@ public final class GatewayClient: ObservableObject {
 
     private func failPendingReplies() {
         for id in Array(pendingReplies.keys) {
-            resolvePending(id, .failure(HostError(code: "DISCONNECTED", reason: "The connection to the host was lost.")))
+            resolvePending(id, .failure(HostError(code: "DISCONNECTED", reason: "The connection to the Hermes instance was lost.")))
         }
     }
 
