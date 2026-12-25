@@ -116,7 +116,7 @@ struct LKFileRow: View {
         HStack(spacing: LK.Spacing.sm) {
             ZStack {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(fromUser ? Color.white.opacity(0.2) : LK.Palette.accent.opacity(0.14))
+                    .fill(fromUser ? LK.Palette.onAccent.opacity(0.16) : LK.Palette.accent.opacity(0.14))
                 if busy {
                     ProgressView()
                 } else {
@@ -255,6 +255,7 @@ struct LKAttachmentChip: View {
                         Text(item.name).font(.caption2).lineLimit(1).truncationMode(.middle)
                             .padding(.horizontal, 4)
                     }
+                    .dynamicTypeSize(...DynamicTypeSize.xLarge)  // stays inside its square
                     .foregroundStyle(.secondary)
                 }
                 #endif
@@ -277,7 +278,7 @@ struct LKAttachmentChip: View {
                     .font(.system(size: 18))
                     .symbolRenderingMode(.palette)
                     .foregroundStyle(.white, .black.opacity(0.6))
-                    .frame(width: 40, height: 40, alignment: .topTrailing)
+                    .frame(width: 44, height: 44, alignment: .topTrailing)
                     .contentShape(Rectangle())
             }
             .offset(x: 6, y: -6)
@@ -332,13 +333,15 @@ public struct LKAudioFileBubble: View {
                         }
                     }
                     .frame(width: 36, height: 36)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(isPlaying ? "Pause \(file.name)" : "Play \(file.name)")
                 VStack(alignment: .leading, spacing: LK.Spacing.xs) {
                     Text(file.name)
                         .font(LK.Typography.subheadline)
-                        .lineLimit(1)
+                        .lineLimit(2)
                         .truncationMode(.middle)
                     GeometryReader { geometry in
                         ZStack(alignment: .leading) {
@@ -346,12 +349,15 @@ public struct LKAudioFileBubble: View {
                             Capsule().fill(LK.Palette.accent)
                                 .frame(width: max(0, min(1, progress)) * geometry.size.width)
                         }
-                        .contentShape(Rectangle())
+                        .frame(height: 4)
+                        .frame(maxHeight: .infinity)
+                        .contentShape(Rectangle())  // the bar is thin, the place to tap isn't
                         .onTapGesture { point in
                             onSeek(max(0, min(1, point.x / max(geometry.size.width, 1))))
                         }
                     }
-                    .frame(height: 4)
+                    .frame(height: 28)
+                    .padding(.vertical, -10)
                     .accessibilityHidden(true)
                     Text(ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file))
                         .font(LK.Typography.caption)
@@ -360,7 +366,7 @@ public struct LKAudioFileBubble: View {
                 .frame(minWidth: 160)
             }
             .padding(LK.Spacing.md)
-            .background(LK.Surface.raised, in: RoundedRectangle(cornerRadius: LK.Radius.bubble, style: .continuous))
+            .background(LK.Canvas.card, in: RoundedRectangle(cornerRadius: LK.Radius.bubble, style: .continuous))
             .frame(maxWidth: 320, alignment: fromUser ? .trailing : .leading)
             if !fromUser { Spacer(minLength: LK.Size.bubbleSideMargin) }
         }

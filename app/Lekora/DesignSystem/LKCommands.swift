@@ -73,7 +73,7 @@ public struct LKCommandSuggestions: View {
                         onPick(suggestion)
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: LK.Spacing.xs) {
+                            LKFlow(spacing: LK.Spacing.xs, lineSpacing: 0) {
                                 Text(suggestion.title)
                                     .font(LK.Typography.body.weight(.semibold))
                                     .foregroundStyle(.primary)
@@ -91,9 +91,9 @@ public struct LKCommandSuggestions: View {
                                     .lineLimit(2)
                             }
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, LK.Spacing.lg)
                         .padding(.vertical, LK.Spacing.sm)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .padding(.horizontal, LK.Spacing.lg)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -102,6 +102,7 @@ public struct LKCommandSuggestions: View {
                     }
                 }
             }
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // more than one command in view, words whole
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
         }
         .scrollBounceBehavior(.basedOnSize)

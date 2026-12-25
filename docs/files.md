@@ -31,5 +31,9 @@ Send photos and files to an agent, and get files back, in any chat. Owner's deci
 - **App** (`FilesTests`): upload then send, progress, failure, too large refused locally, download and cache, file messages decode and survive the cache, usage.
 - **Simulator** with the real plugin and a stand-in Hermes that echoes files back: photo, document, both directions, preview, instance storage line.
 
+## Small fixes (2026-12-24)
+- Easier to hit: × on an attachment, play, and the bar to jump in an audio file. An attachment's name stays inside its square at every text size.
+- The message bar says "Message Juniper"; when that doesn't fit on one line (large text, a long name) it says "Message" instead of running under the mic.
+
 ## Audio files play in the chat (owner, 2026-11-19)
 - An audio file from an agent (not a voice note) shows as a player: play/pause, a bar to tap to jump, its name and size. Formats the iPhone can't play (Ogg/Opus, WebM…) are converted to AAC on the Hermes machine when it has ffmpeg (as Hermes voice replies are); without ffmpeg it is sent as it is and can still be opened as a file. The agent's own file is never changed.

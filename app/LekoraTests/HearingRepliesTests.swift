@@ -310,6 +310,25 @@ final class VoiceOptionsTests: XCTestCase {
         XCTAssertNil(DirectVoiceWords.note("off", agentName: "Juniper", streaming: nil))
     }
 
+    func testVoiceOptionsSaysTheVoiceYouReallyHear() {
+        let hermes = HermesVoiceInfo(available: true, provider: "elevenlabs")
+        XCTAssertEqual(VoiceWords.heard(hermes, direct: nil, settings: .standard), "ElevenLabs", "until it's known")
+        XCTAssertEqual(VoiceWords.heard(hermes, direct: "auto", settings: .standard), "ElevenLabs")
+        XCTAssertEqual(VoiceWords.heard(hermes, direct: "fish", settings: .standard), "Fish Audio")
+        XCTAssertEqual(VoiceWords.heard(nil, direct: nil, settings: .standard), "iPhone voice")
+    }
+
+    func testDirectVoiceKnowsWhatIsNotSavedYet() {
+        let saved = DirectVoiceSettings(source: "fish", fish: .init(voice_id: "a", model: "s2.1-pro", speed: 1),
+                                        elevenlabs: .init(voice_id: "", model_id: ""), openai: .init(base_url: "", model: "", voice: ""))
+        var now = saved
+        XCTAssertFalse(DirectVoiceWords.unsaved(now, saved: saved, key: ""), "nothing to ask about")
+        XCTAssertTrue(DirectVoiceWords.unsaved(now, saved: saved, key: "typed"))
+        now.fish.voice_id = "b"
+        XCTAssertTrue(DirectVoiceWords.unsaved(now, saved: saved, key: ""))
+        XCTAssertFalse(DirectVoiceWords.unsaved(nil, saved: nil, key: ""), "not loaded yet")
+    }
+
     func testVoicesAreGroupedYoursFirstThenTheBest() {
         let voices = [LKPhoneVoice(id: "1", name: "Zoe", language: "en-US", quality: "Premium"),
                       LKPhoneVoice(id: "2", name: "Ava", language: "en-US", quality: "Premium"),

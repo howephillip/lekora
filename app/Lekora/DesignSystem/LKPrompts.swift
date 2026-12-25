@@ -1,7 +1,7 @@
 import SwiftUI
 
-// Approval and question cards in the chat (docs/prompts.md). Content, so solid surfaces;
-// the buttons are the system's.
+// Approval and question cards in the chat (docs/prompts.md), in Home's look: soft cards on the page.
+// The buttons that let something run (Deny, Allow, Approve) are the system's, at the system's size.
 
 /// What a card's answer buttons do. Throws when the host couldn't take the answer.
 public struct LKPromptActions {
@@ -48,9 +48,8 @@ public struct LKPromptCard: View {
                 case .choice: LKChoiceCard(card: card, actions: actions)
                 }
             }
-            .padding(LK.Spacing.lg)
+            .lkSoftCard(padding: LK.Spacing.lg)
             .frame(maxWidth: 420, alignment: .leading)
-            .background(LK.Surface.raised, in: RoundedRectangle(cornerRadius: LK.Radius.card, style: .continuous))
             .overlay {
                 // Outlined while it waits for you; checked every second, so it clears at the deadline.
                 TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -82,17 +81,8 @@ private struct LKApprovalCard: View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let open = card.isOpen(now: context.date)
             VStack(alignment: .leading, spacing: LK.Spacing.md) {
-                Label("\(agentName) wants to run a command", systemImage: "exclamationmark.shield.fill")
-                    .font(LK.Typography.headline)
-                    .foregroundStyle(open ? LK.Palette.warning : .secondary)
-
-                Text(card.command ?? "")
-                    .font(LK.Typography.code)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(LK.Spacing.md)
-                    .background(Color(white: 0.08), in: RoundedRectangle(cornerRadius: LK.Radius.small, style: .continuous))
-                    .foregroundStyle(.white)
+                LKCardHead("\(agentName) wants to run a command", "exclamationmark.shield.fill", tint: open ? LK.Palette.warning : nil)
+                command
 
                 if let why = card.description, !why.isEmpty {
                     Text("Why it asks: \(why)")
@@ -100,9 +90,15 @@ private struct LKApprovalCard: View {
                         .foregroundStyle(.secondary)
                 }
                 if card.smartDenied == true {
-                    Text("Hermes' safety check advised against this.")
-                        .font(LK.Typography.footnote.weight(.semibold))
-                        .foregroundStyle(LK.Palette.danger)
+                    Label {
+                        Text("Hermes' safety check advised against this.")
+                    } icon: {
+                        Image(systemName: "exclamationmark.octagon.fill").foregroundStyle(LK.Palette.danger)
+                    }
+                    .font(LK.Typography.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(LK.Spacing.md)
+                    .background(LK.Palette.danger.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
 
                 if open {
@@ -116,11 +112,7 @@ private struct LKApprovalCard: View {
                 } else {
                     LKPromptOutcome(LKPromptText.outcome(of: card, now: context.date))
                 }
-                if let failure {
-                    Text(failure)
-                        .font(LK.Typography.caption)
-                        .foregroundStyle(LK.Palette.danger)
-                }
+                if let failure { LKCardProblem(failure) }
             }
         }
         .alert("Deny this command?", isPresented: $askingReason) {
@@ -134,8 +126,22 @@ private struct LKApprovalCard: View {
             Button("Always Allow") { send("always") }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("\(agentName) won't ask again for commands like this one. This is saved on your Hermes computer and also applies in other apps.")
+            Text("\(agentName) won't ask again for commands like this one. This is saved on your Hermes instance and also applies in other apps.")
         }
+    }
+
+    /// What would run: always all of it, however long.
+    private var command: some View {
+        let command = card.command ?? ""
+        let empty = command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return Text(empty ? "Hermes didn't say what it would run." : command)
+            .font(empty ? LK.Typography.callout : LK.Typography.code)
+            .foregroundStyle(empty ? .secondary : .primary)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(LK.Spacing.md)
+            .background(LK.Canvas.page, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private var buttons: some View {
@@ -217,14 +223,14 @@ private struct LKQuestionCard: View {
     @State private var askingOther = false
     @State private var sending = false
     @State private var failure: String?
+    @FocusState private var writing: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var multi: Bool { card.multiSelect == true }
 
     var body: some View {
         VStack(alignment: .leading, spacing: LK.Spacing.md) {
-            Label("\(agentName) asks", systemImage: "questionmark.bubble.fill")
-                .font(LK.Typography.headline)
-                .foregroundStyle(card.isOpen() ? LK.Palette.accent : .secondary)
+            LKCardHead("\(agentName) asks", "questionmark.bubble.fill", tint: card.isOpen() ? LK.Palette.accent : nil)
             Text(LKMessageBubble.markdown(card.question ?? ""))
                 .font(LK.Typography.body)
 
@@ -237,11 +243,7 @@ private struct LKQuestionCard: View {
             } else {
                 LKPromptOutcome(LKPromptText.outcome(of: card))
             }
-            if let failure {
-                Text(failure)
-                    .font(LK.Typography.caption)
-                    .foregroundStyle(LK.Palette.danger)
-            }
+            if let failure { LKCardProblem(failure) }
         }
         .disabled(sending)
         .alert("Your answer", isPresented: $askingOther) {
@@ -254,52 +256,42 @@ private struct LKQuestionCard: View {
     private var options: some View {
         VStack(alignment: .leading, spacing: LK.Spacing.sm) {
             ForEach(card.choices, id: \.self) { choice in
-                Button {
+                LKCardChoice(choice, ticked: multi ? picked.contains(choice) : nil) {
                     if multi {
                         if let index = picked.firstIndex(of: choice) { picked.remove(at: index) } else { picked.append(choice) }
                     } else {
                         send(answers: [choice])
                     }
-                } label: {
-                    HStack {
-                        if multi {
-                            Image(systemName: picked.contains(choice) ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(picked.contains(choice) ? LK.Palette.accent : .secondary)
-                        }
-                        Text(choice)
-                            .multilineTextAlignment(.leading)
-                        Spacer(minLength: 0)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .buttonStyle(.bordered)
             }
-            HStack {
-                Button("Other…") {
+            LKHeadRow {
+                LKPillButton("Other…") {
                     typed = ""
                     askingOther = true
                 }
-                .buttonStyle(.borderless)
-                Spacer()
-                if multi {
-                    Button("Send") { send(answers: picked) }
-                        .buttonStyle(.lkProminent)
-                        .tint(LK.Palette.accent)
-                        .disabled(picked.isEmpty)
+            } button: {
+                HStack(spacing: LK.Spacing.sm) {
+                    if sending { ProgressView().controlSize(.small) }
+                    if multi { LKPillButton("Send", filled: true) { send(answers: picked) }.disabled(picked.isEmpty) }
                 }
-                if sending { ProgressView().controlSize(.small) }
             }
         }
     }
 
     private var openAnswer: some View {
-        HStack(spacing: LK.Spacing.sm) {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: LK.Spacing.sm))
+            : AnyLayout(HStackLayout(alignment: .bottom, spacing: LK.Spacing.sm))
+        return layout {
             TextField("Your answer", text: $typed, axis: .vertical)
                 .lineLimit(1...4)
-                .textFieldStyle(.roundedBorder)
-            Button("Send") { send(text: typed) }
-                .buttonStyle(.lkProminent)
-                .tint(LK.Palette.accent)
+                .focused($writing)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .frame(minHeight: 44)
+                .background(LK.Canvas.page, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .contentShape(Rectangle())
+                .onTapGesture { writing = true }
+            LKPillButton("Send", filled: true) { send(text: typed) }
                 .disabled(typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
@@ -351,9 +343,7 @@ private struct LKConfirmCard: View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let open = card.isOpen(now: context.date)
             VStack(alignment: .leading, spacing: LK.Spacing.md) {
-                Label(card.title ?? "Confirm", systemImage: "exclamationmark.triangle.fill")
-                    .font(LK.Typography.headline)
-                    .foregroundStyle(open ? LK.Palette.warning : .secondary)
+                LKCardHead(card.title ?? "Confirm", "exclamationmark.triangle.fill", tint: open ? LK.Palette.warning : nil)
                 if let what = card.description, !what.isEmpty {
                     Text(LKMessageBubble.markdown(what))
                         .font(LK.Typography.body)
@@ -367,18 +357,14 @@ private struct LKConfirmCard: View {
                 } else {
                     LKPromptOutcome(LKPromptText.outcome(of: card, now: context.date))
                 }
-                if let failure {
-                    Text(failure)
-                        .font(LK.Typography.caption)
-                        .foregroundStyle(LK.Palette.danger)
-                }
+                if let failure { LKCardProblem(failure) }
             }
         }
         .confirmationDialog("Always approve without asking?", isPresented: $confirmingAlways, titleVisibility: .visible) {
             Button("Always Approve") { send("always") }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Hermes won't ask again before commands like this one. This is saved on your Hermes computer and also applies in other apps.")
+            Text("Hermes won't ask again before commands like this one. This is saved on your Hermes instance and also applies in other apps.")
         }
     }
 
@@ -419,15 +405,11 @@ private struct LKModelCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: LK.Spacing.md) {
-            Label("Model", systemImage: "cpu")
-                .font(LK.Typography.headline)
-                .foregroundStyle(card.isOpen() ? LK.Palette.accent : .secondary)
+            LKCardHead("Model", "cpu", tint: card.isOpen() ? LK.Palette.accent : nil)
             if card.isOpen() {
                 Text("Now: \(current)")
                     .font(LK.Typography.body)
-                Button("Choose a Model…") { choosing = true }
-                    .buttonStyle(.lkProminent)
-                    .tint(LK.Palette.accent)
+                LKPillButton("Choose a Model…", filled: true) { choosing = true }
             } else {
                 LKPromptOutcome(LKPromptText.outcome(of: card, agentName: agentName))
             }
@@ -453,31 +435,14 @@ private struct LKChoiceCard: View {
             if card.isOpen() {
                 VStack(alignment: .leading, spacing: LK.Spacing.sm) {
                     ForEach(card.options ?? [], id: \.value) { option in
-                        Button {
-                            choose(option.value)
-                        } label: {
-                            HStack {
-                                Text(option.label).multilineTextAlignment(.leading)
-                                Spacer(minLength: 0)
-                                if sending == option.value {
-                                    ProgressView().controlSize(.small)
-                                } else if option.isCurrent {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(option.isCurrent ? LK.Palette.accent : nil)
+                        LKCardChoice(option.label, ticked: option.isCurrent, busy: sending == option.value) { choose(option.value) }
                     }
                 }
                 .disabled(sending != nil)
             } else {
                 LKPromptOutcome(LKPromptText.outcome(of: card))
             }
-            if let failure {
-                Text(failure).font(LK.Typography.caption).foregroundStyle(LK.Palette.danger)
-            }
+            if let failure { LKCardProblem(failure) }
         }
     }
 
@@ -497,6 +462,100 @@ private struct LKChoiceCard: View {
 
 // MARK: - Shared
 
+/// A chat card's heading: its symbol in a soft circle, and what it's about. `tint` nil once it's settled.
+struct LKCardHead: View {
+    let title: String
+    let symbol: String
+    var tint: Color?
+    var words: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    init(_ title: String, _ symbol: String, tint: Color?, words: String? = nil) {
+        self.title = title
+        self.symbol = symbol
+        self.tint = tint
+        self.words = words
+    }
+
+    var body: some View {
+        // At the largest sizes the words get the whole width.
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 10))
+        layout {
+            Image(systemName: symbol)
+                .font(.footnote.weight(.bold))
+                .foregroundStyle(tint ?? .secondary)
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge)  // stays inside its circle
+                .frame(width: 30, height: 30)
+                .background((tint ?? .secondary).opacity(0.16), in: Circle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: LK.Spacing.xxs) {
+                Text(title).font(LK.Typography.headline).foregroundStyle(tint == nil ? .secondary : .primary)
+                if let words { Text(words).font(LK.Typography.caption).foregroundStyle(.secondary) }
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// One answer to choose on a card; `ticked` nil when a tap answers straight away.
+private struct LKCardChoice: View {
+    let title: String
+    let ticked: Bool?
+    var busy = false
+    let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
+
+    init(_ title: String, ticked: Bool?, busy: Bool = false, action: @escaping () -> Void) {
+        self.title = title
+        self.ticked = ticked
+        self.busy = busy
+        self.action = action
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        Button(action: action) {
+            HStack(spacing: LK.Spacing.md) {
+                Text(title).fontWeight(.medium).multilineTextAlignment(.leading).foregroundStyle(.primary)
+                Spacer(minLength: 0)
+                if busy {
+                    ProgressView().controlSize(.small)
+                } else if let ticked {
+                    Image(systemName: ticked ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(ticked ? AnyShapeStyle(LK.Palette.accent) : AnyShapeStyle(.tertiary))
+                        .contentTransition(.symbolEffect(.replace))
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            .background(ticked == true ? AnyShapeStyle(LK.Palette.accent.opacity(0.16)) : AnyShapeStyle(LK.Canvas.page), in: shape)
+            .opacity(isEnabled || busy ? 1 : 0.5)
+            .contentShape(shape)
+        }
+        .buttonStyle(.lkPressable)
+        .accessibilityAddTraits(ticked == true ? .isSelected : [])
+    }
+}
+
+/// Why it didn't work, on the card it happened to.
+struct LKCardProblem: View {
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Label {
+            Text(text)
+        } icon: {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(LK.Palette.warning)
+        }
+        .font(LK.Typography.footnote)
+    }
+}
+
 /// The line a card shows once it can't be answered any more.
 private struct LKPromptOutcome: View {
     let outcome: (text: String, symbol: String, positive: Bool?)
@@ -506,10 +565,14 @@ private struct LKPromptOutcome: View {
     }
 
     var body: some View {
-        Label(outcome.text, systemImage: outcome.symbol)
-            .font(LK.Typography.subheadline.weight(.semibold))
-            .foregroundStyle(outcome.positive == true ? LK.Palette.success
-                             : outcome.positive == false ? LK.Palette.danger : Color.secondary)
+        Label {
+            Text(outcome.text).foregroundStyle(outcome.positive == nil ? .secondary : .primary)
+        } icon: {
+            Image(systemName: outcome.symbol)
+                .foregroundStyle(outcome.positive == true ? LK.Palette.success
+                                 : outcome.positive == false ? LK.Palette.danger : Color.secondary)
+        }
+        .font(LK.Typography.subheadline.weight(.semibold))
     }
 }
 
@@ -538,7 +601,7 @@ public enum LKPromptText {
         case "chosen" where card.kind == .model:
             guard let chosen = card.chosen else { return ("Switched model", "checkmark.circle.fill", true) }
             let scope = chosen.scope == "global" ? " · always for \(agentName)"
-                : chosen.scope == "session" ? " · this session only" : ""
+                : chosen.scope == "session" ? " · this chat only" : ""
             return ("Switched to \(chosen.model)\non \(chosen.providerName ?? chosen.provider)\(scope)", "checkmark.circle.fill", true)
         case "chosen": return ("Chose: \(card.answer ?? "")", "checkmark.circle.fill", true)
         case "failed": return ("Hermes couldn't make that change", "exclamationmark.triangle.fill", false)

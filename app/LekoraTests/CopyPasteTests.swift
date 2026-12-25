@@ -47,4 +47,10 @@ final class CopyPasteTests: XCTestCase {
     func testCopiedMessagesLeaveOutMarkdownMarks() {
         XCTAssertEqual(String(LKMessageBubble.markdown("**Done.** See `notes.md`").characters), "Done. See notes.md")
     }
+
+    func testTheMessageBarsWordsNeverRunUnderTheMic() {
+        XCTAssertEqual(LKComposer.placeholder("Message Juniper", room: 260, typeSize: .large), "Message Juniper")
+        XCTAssertEqual(LKComposer.placeholder("Message Juniper", room: 260, typeSize: .accessibility5), "Message", "too big for one line")
+        XCTAssertEqual(LKComposer.placeholder("Message My Very Thorough Research Assistant", room: 260, typeSize: .large), "Message", "too long for one line")
+    }
 }

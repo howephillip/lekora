@@ -21,7 +21,7 @@ See `protocol.md` §7.
   - After a space, it offers the command's fixed options.
   - Nothing shows for text that isn't a command, for a complete command that takes nothing, or for an already complete option.
 - Tapping a suggestion fills the message bar: "/new", or "/model " with room for the argument. You send it.
-- The list sits above the message bar on a glass panel, at most about 5 rows tall, and scrolls.
+- The list sits above the message bar on a glass panel, at most about 5 rows tall, and scrolls. At large text sizes a command's options go under its name, and more than one command stays in view (2026-12-24).
 
 ## Tests
 - **Plugin:**
