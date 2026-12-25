@@ -155,6 +155,8 @@ final class FakeHost: @unchecked Sendable {
     var kanbanFiles: [String: [(meta: [String: Any], data: Data)]] = [:]
     var kanbanLogs: [String: String] = [:]
     var kanbanWarnings: [String: [[String: Any]]] = [:]
+    /// A task's history, after "Created".
+    var kanbanEvents: [String: [[String: Any]]] = [:]
     var kanbanBoards: [[String: Any]] = [["slug": "default", "name": "Default"]]
     var kanbanCurrent = "default"
     /// Copies of deleted tasks (the plugin keeps one before deleting).
@@ -480,13 +482,14 @@ final class FakeHost: @unchecked Sendable {
             ids.compactMap { other in kanbanTasks.first { $0["id"] as? String == other } }
                 .map { ["id": $0["id"] ?? "", "title": $0["title"] ?? "", "status": $0["status"] ?? ""] }
         }
+        let history: [[String: Any]] = [["id": 1, "kind": "created", "created_at": 1_794_700_000, "summary": "Created"]]
         var detail: [String: Any] = [
             "comments": kanbanComments[taskId] ?? [],
             "runs": [["id": 1, "profile": "default", "status": "done", "outcome": "completed", "started_at": 1_794_700_000,
                       "ended_at": 1_794_700_600, "summary": "Did the thing", "error": NSNull()]],
             "parents": brief(kanbanLinks.filter { $0.child == taskId }.map(\.parent)),
             "children": brief(kanbanLinks.filter { $0.parent == taskId }.map(\.child)),
-            "events": [["id": 1, "kind": "created", "created_at": 1_794_700_000, "summary": "Created"]]]
+            "events": history + (kanbanEvents[taskId] ?? [])]
         if !olderBoardPlugin {
             for key in ["provider", "effort", "skills", "max_minutes", "created_by"] { card[key] = task[key] ?? NSNull() }
             card["goal"] = task["goal"] as? Bool ?? false
@@ -612,6 +615,8 @@ final class FakeHost: @unchecked Sendable {
     var asksBeforeNewChat = false
     /// What the fake Hermes says about an answered card: nil = accept it.
     var respondStatusOverride: String?
+    /// The ack of a switched model card says Hermes confirmed it (plugins since 2026-12-24).
+    var confirmsSwitches = false
     /// The Model button's list (model.picker); nil: Hermes answers with `modelPickerRefusal`.
     var modelPickerCard: [String: Any]?
     var modelPickerRefusal = "Agent is running — wait or /stop first, then switch models."
@@ -630,6 +635,9 @@ final class FakeHost: @unchecked Sendable {
     var mcpServers: [[String: Any]] = [["name": "deepwiki", "description": "Public repos", "source": "catalog", "kind": "url",
                                         "url": "https://mcp.deepwiki.com/mcp", "auth": "none",
                                         "agents": [["profile_id": "default", "enabled": true, "tools": "all"]]]]
+
+    /// An older plugin: a sign-in it has finished is forgotten, so handing it over again is refused.
+    var forgetsSignIns = false
 
     /// An agent's skills (docs/skills.md).
     var skillList: [[String: Any]] = [["name": "golf", "description": "My golf notes", "source": "local", "enabled": true, "essential": false],
@@ -704,6 +712,7 @@ final class FakeHost: @unchecked Sendable {
         if let notice = notices[event.seq] { data["notice"] = notice }
         if let messageTime { data["at"] = messageTime }
         if let messageSession { data["session"] = messageSession }
+        if let clientId = clientIds[event.seq] { data["client_id"] = clientId }
         return data
     }
 
@@ -891,12 +900,34 @@ final class FakeHost: @unchecked Sendable {
         received.filter { $0["type"] as? String == type }
     }
 
-    init(instanceId: String = "inst_test", instanceName: String = "Test Host") throws {
+    // MARK: Sending reliably (docs/message-delivery.md)
+
+    /// Remembers message ids for good and says when the replay is over; false acts like the plugin before that.
+    var resendSafe = true
+    /// Messages get lost on the way: the host never sees them.
+    var losesMessages = false
+    /// A message with these words breaks the connection, every time.
+    var breaksOn: String?
+    /// Messages arrive, but the answers get lost.
+    var losesAnswers = false
+    /// Nothing gets through any more, and nobody says so (needs `answersPings: false`).
+    var isSilent = false
+    /// Sends "recent" even to a phone that has most of it.
+    var sendsRecent = false
+    /// The connection drops (once) after this many missed messages, or pieces of a file.
+    var cutsReplayAfter: Int?
+    var cutsUploadAfter: Int?
+    private var clientIds: [Int: String] = [:]
+    /// false: the host answers pings itself, so `isSilent` can stop it.
+    private let answersPings: Bool
+
+    init(instanceId: String = "inst_test", instanceName: String = "Test Host", answersPings: Bool = true) throws {
+        self.answersPings = answersPings
         self.instanceId = instanceId
         self.instanceName = instanceName
         let parameters = NWParameters.tcp
         let webSocket = NWProtocolWebSocket.Options()
-        webSocket.autoReplyPing = true  // the app's route probe is a WebSocket ping
+        webSocket.autoReplyPing = answersPings  // the app's route probe is a WebSocket ping
         parameters.defaultProtocolStack.applicationProtocols.insert(webSocket, at: 0)
         listener = try NWListener(using: parameters, on: .any)
     }
@@ -939,9 +970,17 @@ final class FakeHost: @unchecked Sendable {
     }
 
     private func receive(on connection: NWConnection) {
-        connection.receiveMessage { [weak self] data, _, _, error in
+        connection.receiveMessage { [weak self] data, context, _, error in
             guard let self, error == nil else { return }
-            if let data, !data.isEmpty,
+            if !self.answersPings, let frame = context?.protocolMetadata(definition: NWProtocolWebSocket.definition)
+                as? NWProtocolWebSocket.Metadata, frame.opcode == .ping {
+                if !self.isSilent {
+                    let pong = NWConnection.ContentContext(identifier: "pong", metadata: [NWProtocolWebSocket.Metadata(opcode: .pong)])
+                    connection.send(content: data, contentContext: pong, isComplete: true, completion: .contentProcessed { _ in })
+                }
+            } else if self.isSilent {
+                // Lost.
+            } else if let data, !data.isEmpty,
                let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
                 self.lock.lock(); self._received.append(json); self.lock.unlock()
                 self.respond(to: json, on: connection)
@@ -979,7 +1018,7 @@ final class FakeHost: @unchecked Sendable {
             if let userName { ack["user_name"] = userName }
             var replay = history.filter { $0.seq > lastSeq }
             if !legacyHello, let sinceRev = data["since_rev"] as? Int {
-                if sinceRev > 0 {
+                if sinceRev > 0, !sendsRecent {
                     ack["replay"] = "changes"
                     replay = history.filter { rev(of: $0.seq) > sinceRev }.sorted { rev(of: $0.seq) < rev(of: $1.seq) }
                 } else {
@@ -989,6 +1028,7 @@ final class FakeHost: @unchecked Sendable {
                     replay = history.filter { keep.contains($0.seq) }
                 }
                 ack["rev"] = currentRev
+                if resendSafe { ack["resend_safe"] = true }
                 if messageTime != nil { ack["message_times"] = true }
                 ack["read"] = Dictionary(uniqueKeysWithValues: profiles.compactMap { $0["profile_id"] }.map { ($0, readMarkers[$0] ?? 0) })
             }
@@ -997,10 +1037,16 @@ final class FakeHost: @unchecked Sendable {
             if let continuityAllowed { ack["continuity_allowed"] = continuityAllowed }
             if let agentsChanging { ack["profile_op_running"] = agentsChanging }
             send(type: "hello.ack", id: id, data: ack, on: connection)
-            for event in replay {
+            for (sent, event) in replay.enumerated() {
+                if let cutsReplayAfter, sent == cutsReplayAfter {
+                    self.cutsReplayAfter = nil
+                    queue.asyncAfter(deadline: .now() + 0.2) { connection.cancel() }
+                    return
+                }
                 send(type: "chat.message", data: legacyHello ? ["seq": event.seq, "role": event.role, "text": event.text] : messageData(event),
                      profileId: event.profile, on: connection)
             }
+            if resendSafe, let rev = ack["rev"] { send(type: "replay.done", id: id, data: ["rev": rev], on: connection) }
 
         case "history.fetch":
             let profile = message["profile_id"] as? String ?? ""
@@ -1115,6 +1161,10 @@ final class FakeHost: @unchecked Sendable {
                 var chosen: [String: Any] = ["model": model, "provider": data["provider"] as? String ?? ""]
                 if let scope = data["scope"] as? String { chosen["scope"] = scope }
                 updateCard(seq: seq, ["status": status, "chosen": chosen])
+                if confirmsSwitches {
+                    send(type: "prompt.respond.ack", id: id, data: ["card_id": cardId, "status": status, "switched": true], on: connection)
+                    return
+                }
             } else if status == "pending" {
                 if let choice = data["choice"] as? String, cards[seq]?["kind"] as? String == "choice" {
                     status = "chosen"
@@ -1186,6 +1236,9 @@ final class FakeHost: @unchecked Sendable {
             send(type: "mcp.signin.start.result", id: id, data: ["flow_id": "f1", "status": "authorization_required",
                                                                  "authorization_url": "https://auth.example/authorize?state=s1"], on: connection)
         case "mcp.signin.finish":
+            if forgetsSignIns, received(type: "mcp.signin.finish").count > 1 {
+                return send(error: "UNKNOWN_FLOW", reason: "That sign-in isn't open any more", id: id, on: connection, close: false)
+            }
             let ok = (data["callback_url"] as? String ?? "").contains("state=s1")
             send(type: "mcp.signin.finish.result", id: id, data: ok ? ["status": "approved", "tools": [["name": "forecast", "description": ""]]]
                  : ["status": "error", "error": "The sign-in didn't match"], on: connection)
@@ -1374,6 +1427,11 @@ final class FakeHost: @unchecked Sendable {
             }
             stored.data.append(piece)
             storedFiles[fileId] = stored
+            if let cutsUploadAfter, stored.data.count >= cutsUploadAfter * fileChunk {
+                self.cutsUploadAfter = nil
+                connection.cancel()
+                return
+            }
             send(type: "file.upload.chunk.result", id: id, data: ["file_id": fileId, "received": stored.data.count], on: connection)
 
         case "file.upload.end":
@@ -1665,9 +1723,21 @@ final class FakeHost: @unchecked Sendable {
                 send(error: "UNKNOWN_PROFILE", reason: "Unknown profile", id: id, on: connection, close: false)
                 return
             }
+            if losesMessages { return }
+            if let breaksOn, data["text"] as? String == breaksOn {
+                connection.cancel()
+                return
+            }
+            if resendSafe, let known = clientIds.first(where: { $0.value == id })?.key,
+               let event = history.first(where: { $0.seq == known }) {
+                // Had it already: only the answer again.
+                send(type: "chat.message", data: messageData(event), profileId: profile, on: connection)
+                return
+            }
             let text = data["text"] as? String ?? ""
             let reply = "\(profile) says: \(text)"
             let seq = (history.last?.seq ?? 0) + 1
+            clientIds[seq] = id
             history.append((seq, "user", text, profile))
             history.append((seq + 1, "assistant", reply, profile))
             // Like the plugin: the sender gets its own message back with its seq and client_id.
@@ -1682,6 +1752,7 @@ final class FakeHost: @unchecked Sendable {
                 messageVoice[history[history.count - 2].seq] = voice
                 sentVoice.append(voice)
             }
+            if losesAnswers { return }
             send(type: "chat.message", data: echo, profileId: profile, on: connection)
             send(type: "chat.message", data: messageData(history[history.count - 1]),
                  profileId: profile, on: connection)
@@ -1730,9 +1801,9 @@ private final class OnceFlag: @unchecked Sendable {
 extension GatewayClient {
     /// After a dropped connection: waits until it's noticed, then connects again.
     @MainActor
-    func comesBack() async -> Bool {
+    func comesBack(within timeout: TimeInterval = 5) async -> Bool {
         minimumRetryInterval = 0
-        _ = await waitUntil { !isOnline }
+        _ = await waitUntil(timeout: timeout) { !isOnline }
         await resumeSavedSession()
         return isOnline
     }

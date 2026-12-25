@@ -153,11 +153,13 @@ public enum KanbanBoard {
         return order.filter(allowed.contains)
     }
 
-    /// "Move to Ready", "Move to “To Review”", "Archive", "Restore to Todo".
+    /// "Move to Ready", "Move to “To Review”", "Archive", "Restore to Todo". From running with "…": it asks
+    /// first, because it stops the work (`TaskStop`).
     public static func moveTitle(_ status: String, from current: String, in board: KanbanBoardResult) -> String {
-        if status == archived { return "Archive" }
+        let asks = current == "running" ? "…" : ""
+        if status == archived { return "Archive\(asks)" }
         if current == archived { return "Restore to \(place(status, in: board))" }
-        return "Move to \(place(status, in: board))"
+        return "Move to \(place(status, in: board))\(asks)"
     }
 
     /// The task just added, when its reply was lost: the same words for the same agent, not there before

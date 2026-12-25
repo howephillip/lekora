@@ -31,7 +31,7 @@ After pairing once, the app reconnects to the host by itself: on launch and when
 - A socket that dies after a newer one has connected is ignored, so it can't knock the new connection offline.
 
 ## Forget Host
-In the chat screen's toolbar and on the Reconnecting screen, with a confirmation. Sends `device.unpair` on its own short-lived socket (10 s probe, 3 s reply timeout) so the host revokes this phone, then deletes the Keychain items, clears the screen and shows the wizard. If the host can't be reached it still forgets locally and the setup screen explains how to revoke the phone with `hermes lekora devices`.
+In the chat screen's toolbar and on the Reconnecting screen, with a confirmation. The question says how many messages haven't been sent yet; they're deleted with it. Sends `device.unpair` on its own short-lived socket (10 s probe, 3 s reply timeout) so the host revokes this phone, then deletes the Keychain items, clears the screen and shows the wizard. If the host can't be reached it still forgets locally and the setup screen explains how to revoke the phone with `hermes lekora devices`.
 
 Pairing sends a descriptive `device_name` (hardware model and OS version, e.g. "iPhone19,2 · iOS 27.0.1"); iOS hides the user's own device name from apps.
 
@@ -42,9 +42,9 @@ Uses `pair.request`/`pair.response`, `hello`/`hello.ack`, `error`, and `device.u
 `app/LekoraTests/AutoReconnectTests.swift` runs against `FakeHost.swift`, a local WebSocket server that answers like the plugin: launch reconnect and history replay, chat after reconnect, what setup and Reconnecting say for each reason (`SetupWordsTests`), `last_seq` after a drop, repeated resume ignored, revoked token, unreachable host, pairing saves the host, invalid pairing code, Forget Host (connected, not connected, host unreachable, already revoked), descriptive device name, and old pairings without endpoints.
 
 ## Offline (owner, 2026-11-15: "each time the gateway restarts, the app kicks me out completely")
-- **Never thrown out for being offline.** Whether the instance is restarting, the network is gone, or the app was relaunched without a connection, the agents list and every chat stay on screen from what's kept on the phone (messages, voice notes, files, artifacts' previews). The header says **Offline**; things that need the instance (model, hands-free, attachments) wait.
+- **Never thrown out for being offline.** Whether the instance is restarting, the network is gone, or the app was relaunched without a connection, the agents list and every chat stay on screen from what's kept on the phone (messages, voice notes, files, artifacts' previews). The header says **Offline**; things that need the instance (model, starting a call) wait.
 - Only a **lost pairing** shows the reconnect screen: the instance's certificate changed, or it refused this phone (`pairingProblem`). A phone the instance no longer knows is forgotten, as before.
-- **Writing offline:** a text message (also an "ask to change" or a review) shows straight away with "Offline · sends when connected", is kept on the phone (it survives quitting the app), and goes out by itself, once, when the connection is back. Voice notes and files need the connection to upload, so they wait.
+- **Writing offline:** a message (text, photos, files, a voice note, an "ask to change" or a review) shows straight away with "Offline · sends when connected", is kept on the phone (it survives quitting the app), and goes out by itself, once, when the connection is back. How that's made sure, and what happens when it can't be: `message-delivery.md`.
 - **Back quickly:** every 5 s for the first two minutes offline (a gateway restart takes seconds), then every 30 s.
 - Tests: `OfflineTests` (written offline, kept through a relaunch, sent once on connecting). Simulator (iOS 27.0, real plugin, the instance stopped and started): stayed in the chat and the list, offline message shown and kept through a force-quit, sent exactly once on reconnecting, back about 3–4 s after the instance came back, "Offline" fits the header.
 

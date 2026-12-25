@@ -377,6 +377,20 @@ final class LiveTranscriber {
     }
 }
 
+/// How loud you are in a call, 0…1. On its own, because it changes with every bit of sound from the microphone:
+/// only what shows it is drawn again, not the whole call screen.
+@MainActor
+final class CallLevel: ObservableObject {
+    @Published private(set) var value: Double = 0
+
+    func heard(_ level: Double) {
+        guard abs(level - value) >= 0.02 else { return }  // too little to see
+        value = level
+    }
+
+    func quiet() { if value != 0 { value = 0 } }
+}
+
 /// One hands-free conversation with the chat's agent.
 @MainActor
 public final class HandsFreeSession: ObservableObject {
@@ -390,18 +404,26 @@ public final class HandsFreeSession: ObservableObject {
     }
 
     @Published public private(set) var phase: Phase = .starting {
-        didSet { if phase == .thinking { thinkingCue.start(after: 0.7) } else { thinkingCue.stop() } }
+        // (Not once the call has ended: a turn still being sent then would start the sound.)
+        didSet { if phase == .thinking, running { thinkingCue.start(after: 0.7) } else { thinkingCue.stop() } }
     }
     @Published public var muted = false {
         didSet {
             if muted, phase == .hearing { microphone.dropTurn(); phase = .listening }
             detector.reset()
+            if muted { level.quiet() }
         }
     }
-    /// 0…1, for the listening animation.
-    @Published public private(set) var level: Double = 0
+    /// For the listening animation.
+    let level = CallLevel()
+    /// The connection is down: what you say is kept, and goes once it's back (docs/message-delivery.md).
+    @Published public private(set) var isReconnecting = false
+    /// What you said last didn't get to the agent, and waits in the chat with Try Again (until you say something new).
+    @Published public private(set) var lastWordsUndelivered = false
 
     let gateway: GatewayClient
+    /// Whose call it is: words go there, whatever chat is open by the time they're sent.
+    private let chat: String
     let player = VoicePlayer()
     let speaker = ReplySpeaker()
     private let microphone = HandsFreeMicrophone()
@@ -415,6 +437,12 @@ public final class HandsFreeSession: ObservableObject {
     private var appended = 0
     private var thinkingTimeout: Task<Void, Never>?
     private var ticker: Task<Void, Never>?
+    /// The call is on: started and not ended.
+    private var running = false
+    /// Counts every start and end. A start that was waiting (the microphone question, recognition being set up)
+    /// goes no further if the call ended meanwhile: it kept the microphone, and voice notes stayed silent.
+    /// Not simply "ended", as the same session starts again when you switch back to your agent's own voice.
+    private var run = 0
     /// The current turn began while the agent was talking (it's paused once words meant for it are heard).
     private var interrupting = false
     /// The agent's voice is paused because you may be talking; it goes on if that wasn't you
@@ -436,6 +464,7 @@ public final class HandsFreeSession: ObservableObject {
 
     public init(gateway: GatewayClient) {
         self.gateway = gateway
+        chat = gateway.activeProfileId
         player.belongsToCall = true
         speaker.belongsToCall = true
     }
@@ -451,14 +480,27 @@ public final class HandsFreeSession: ObservableObject {
     private var lastLevelNote: TimeInterval = 0
 
     public func start() async {
+        run += 1
+        let mine = run
+        running = true
+        // Call Again, after one that failed or ended: as new.
+        phase = .starting
+        lastWordsUndelivered = false
         // From the first moment: everything else goes quiet (a voice note still loading too).
         AudioSessionOwner.handsFree = true
-        guard await AVAudioApplication.requestRecordPermission() else {
+        let allowed = await AVAudioApplication.requestRecordPermission()
+        guard mine == run else { return }
+        guard allowed else {
             phase = .failed("Lekora needs the microphone for hands-free. You can allow it in Settings › Lekora.")
             return
         }
         microphone.onLevel = { [weak self] level, duration in self?.heard(level: level, duration: duration) }
-        if await transcriber.prepare() {
+        let recognizes = await transcriber.prepare()
+        guard mine == run else {
+            if !running { transcriber.stop() }  // it only got ready after the call ended
+            return
+        }
+        if recognizes {
             note("call started: on-device recognition (\(transcriber.kind ?? "?"))")
             // The words tell a turn from noise, so the end of one can come sooner.
             detector.endAfter = 0.9
@@ -489,7 +531,9 @@ public final class HandsFreeSession: ObservableObject {
         ticker = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 300_000_000)
-                self?.tick()
+                guard !Task.isCancelled, let self else { return }
+                self.checkDelivery()
+                self.tick()
             }
         }
         // Follow the chat for the agent's replies.
@@ -500,6 +544,9 @@ public final class HandsFreeSession: ObservableObject {
     }
 
     public func end() {
+        run += 1
+        running = false
+        level.quiet()
         thinkingTimeout?.cancel()
         ticker?.cancel()
         transcriber.stop()
@@ -511,6 +558,7 @@ public final class HandsFreeSession: ObservableObject {
         player.stop()
         speaker.stop()
         thinkingCue.stop()
+        gateway.callEnded(in: chat)  // words still on their way go as an ordinary message
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         #endif
@@ -519,7 +567,7 @@ public final class HandsFreeSession: ObservableObject {
     // MARK: - Listening
 
     private func heard(level dB: Float, duration: TimeInterval) {
-        level = VoiceWaveform.level(fromDecibels: dB)
+        if !muted { level.heard(VoiceWaveform.level(fromDecibels: dB)) }
         listenedFor += duration
         peak = max(peak, dB)
         if listenedFor - lastLevelNote >= (lastLevelNote == 0 ? 3 : 10) {
@@ -615,7 +663,7 @@ public final class HandsFreeSession: ObservableObject {
                 beginWaiting()
                 turnEnded = ended
                 wordsReady = Date()
-                await gateway.sendMessage(words, handsFree: true, heard: heardOfReply)  // straight to the agent: no upload
+                await gateway.sendMessage(words, handsFree: true, heard: heardOfReply, to: chat)  // straight to the agent: no upload
                 sentAt = Date()
                 return
             }
@@ -635,9 +683,10 @@ public final class HandsFreeSession: ObservableObject {
             note("turn: sent the recording")
             beginWaiting()
             do {
-                try await gateway.sendVoiceNote(at: turn.url, duration: turn.duration, waveform: turn.waveform, handsFree: true)
+                try gateway.sendVoiceNote(at: turn.url, duration: turn.duration, waveform: turn.waveform, handsFree: true, to: chat)
             } catch {
                 note("turn didn't send: \(error.localizedDescription)")
+                lastWordsUndelivered = true
                 phase = .listening
             }
             try? FileManager.default.removeItem(at: turn.url)
@@ -685,12 +734,37 @@ public final class HandsFreeSession: ObservableObject {
         since = Date()
         replyId = nil
         appended = 0
+        lastWordsUndelivered = false
         thinkingTimeout?.cancel()
         thinkingTimeout = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 120_000_000_000)
-            guard !Task.isCancelled, let self, self.phase == .thinking else { return }
-            self.phase = .listening  // no reply after two minutes: your turn again
+            var waited = 0
+            while waited < 120 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled, let self, self.phase == .thinking else { return }
+                if !self.isReconnecting { waited += 1 }  // the agent can't answer while the connection is down
+            }
+            self?.phase = .listening  // no reply after two minutes: your turn again
         }
+    }
+
+    /// A few times a second: is the connection there, and did your words get to the agent?
+    private func checkDelivery() {
+        var connected = false
+        if case .connected = gateway.state { connected = true }
+        if isReconnecting == connected {
+            isReconnecting = !connected
+            if connected { note("the connection is back") }
+        }
+        // The app's own retries pause while the screen is locked; a call goes on.
+        if !connected, !gateway.pairingProblem, gateway.retryDue {
+            Task { [gateway] in await gateway.resumeSavedSession() }
+        }
+        guard phase == .thinking,
+              let last = gateway.outbox.last(where: { $0.profileId == chat && $0.handsFree }),
+              last.createdAt >= since, last.state == .failed || last.state == .unsure else { return }
+        note("your words didn't get to the agent (\(last.state.rawValue)); your turn")
+        lastWordsUndelivered = true
+        phase = .listening
     }
 
     // MARK: - The agent's reply

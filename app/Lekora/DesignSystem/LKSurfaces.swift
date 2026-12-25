@@ -40,10 +40,11 @@ private struct LKSoftCardModifier: ViewModifier {
             .background {
                 ZStack {
                     shape.fill(LK.Canvas.card)
+                        // Only the card's: on the whole view, every pill and word in it would cast one too.
+                        .shadow(color: .black.opacity(colorScheme == .dark ? 0 : 0.06), radius: 10, y: 3)
                     if let tint { shape.fill(tint.opacity(colorScheme == .dark ? 0.12 : 0.08)) }
                 }
             }
-            .shadow(color: .black.opacity(colorScheme == .dark ? 0 : 0.06), radius: 10, y: 3)
             .contentShape(shape)
     }
 }
@@ -90,16 +91,16 @@ public struct LKPillLabel: View {
 
     public var body: some View {
         HStack(spacing: 6) {
-            if let systemImage { Image(systemName: systemImage).imageScale(.small) }
+            if let systemImage { Image(systemName: systemImage).imageScale(.small).accessibilityHidden(!title.isEmpty) }
             Text(title).lineLimit(1)
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // one line, whole
         .font(LK.Typography.subheadline.weight(.semibold))
-        .foregroundStyle(filled ? LK.Palette.onAccent : tint)
+        // Off, it's grey, and its words can still be read ("Trying…").
+        .foregroundStyle(!isEnabled ? Color.primary.opacity(0.6) : filled ? LK.Palette.onAccent : tint)
         .padding(.horizontal, 14)
         .frame(minHeight: 36)
-        .background(filled ? tint : tint.opacity(0.13), in: Capsule())
-        .opacity(isEnabled ? 1 : 0.4)
+        .background(!isEnabled ? Color.secondary.opacity(0.16) : filled ? tint : tint.opacity(0.13), in: Capsule())
         .frame(minHeight: 44)
         .contentShape(Rectangle())
     }
@@ -179,7 +180,11 @@ public struct LKBlockingProgress: View {
             }
             .padding(LK.Spacing.xl)
             .glassEffect(LK.Glass.bar, in: RoundedRectangle(cornerRadius: LK.Radius.card, style: .continuous))
+            .accessibilityElement(children: .combine)
         }
-        .accessibilityElement(children: .combine)
+        // VoiceOver stays here too, and says what it's waiting for.
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .onChange(of: title, initial: true) { LKSpoken.now(title) }
     }
 }

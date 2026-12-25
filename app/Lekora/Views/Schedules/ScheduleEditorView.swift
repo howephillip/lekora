@@ -19,6 +19,8 @@ struct ScheduleEditorView: View {
     @State private var start: ScheduleForm
     /// Editing: the job as it was when you opened it (the page behind may load a newer one meanwhile).
     @State private var opened: ScheduleJob?
+    /// Editing: the form as it was last sent, while its reply hasn't come.
+    @State private var sent: ScheduleForm?
     /// Changed elsewhere too, since: which to keep?
     @State private var clash: Clash?
     @StateObject private var adding = ScheduleAdd()
@@ -116,9 +118,8 @@ struct ScheduleEditorView: View {
                 ScheduleSkillsSheet(gateway: gateway, profileId: agent, chosen: form.skills) { form.skills = $0 }
             }
             .sheet(isPresented: $choosingModel) {
-                TaskModelSheet(gateway: gateway, title: "Model for This Job", takesIDs: true, current: form.model.isEmpty ? nil : form.model) {
-                    // The one already chosen, listed by its ID only: its provider stays.
-                    if let choice = $0, choice.provider.isEmpty, choice.model == form.model { return }
+                TaskModelSheet(gateway: gateway, title: "Model for This Job", takesIDs: true,
+                               current: TaskModelChoice(form.model, provider: form.provider)) {
                     form.model = $0?.model ?? ""
                     form.provider = $0?.provider ?? ""
                 }
@@ -128,6 +129,7 @@ struct ScheduleEditorView: View {
                     guard let opened else { return }
                     form = form.onto(clash.now, opened: opened, newer: newer)
                     self.opened = clash.now
+                    sent = nil
                     save()
                 }
             }
@@ -536,15 +538,30 @@ struct ScheduleEditorView: View {
         Task {
             defer { saving = false }
             do {
-                if let opened {
-                    guard !form.changes(from: opened).isEmpty else { return dismiss() }
+                if var opened {
+                    guard sent != nil || !form.changes(from: opened).isEmpty else { return dismiss() }
                     // As it is now: only your changes are sent, and one made elsewhere to the same thing asks first.
                     guard let now = try await gateway.schedules(for: opened.profile_id).first(where: { $0.id == opened.id }) else {
                         return problem = ("Couldn't Save It", "This cron job isn't there any more. It was deleted, or Hermes took it away once it was done.")
                     }
-                    let clashes = form.clashes(opened: opened, now: now)
+                    var mine = form
+                    // Your own save got there, though its reply was lost: not someone else's change.
+                    if let last = sent, let since = mine.since(last, opened: opened, now: now) {
+                        mine = since
+                        opened = now
+                        form = since
+                        self.opened = now
+                        sent = nil
+                    }
+                    let clashes = mine.clashes(opened: opened, now: now)
                     guard clashes.isEmpty else { return clash = Clash(now: now, clashes: clashes) }
-                    saved(try await gateway.updateSchedule(opened.id, form.changes(from: opened), for: opened.profile_id))
+                    let changes = mine.changes(from: opened)
+                    if changes.isEmpty {
+                        saved(now)
+                    } else {
+                        sent = mine
+                        saved(try await gateway.updateSchedule(opened.id, changes, for: opened.profile_id))
+                    }
                 } else {
                     saved(try await adding.add(form.made(), for: agent, on: gateway))
                 }

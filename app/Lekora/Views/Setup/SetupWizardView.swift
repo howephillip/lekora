@@ -240,7 +240,7 @@ enum SetupWords {
 
     static func progress(_ state: GatewayConnectionState) -> (title: String, words: String)? {
         switch state {
-        case .probing: return ("Looking for Your Hermes Instance…", "Trying every address in the code. On slow Wi-Fi this can take a few seconds.")
+        case .probing: return ("Looking for Your Hermes Instance…", "Trying every address in the code. On slow \(InstanceWords.wifi) this can take a few seconds.")
         case .pairing: return ("Found It. Pairing…", "Introducing this iPhone to your Hermes instance.")
         case .connecting: return ("Paired. Connecting…", "Almost there.")
         case .connected, .disconnected, .error: return nil
@@ -280,7 +280,7 @@ enum SetupWords {
             return SetupProblem(kind: .wrongCode, title: "This Code Can't Be Used",
                                 words: "Each code works only once, and this one was used already or isn't right. Run the command in step 1 again and scan the new one.")
         }
-        if reason.hasPrefix("Pairing rejected") {
+        if reason == GatewayClient.pairingRefused {
             return SetupProblem(kind: .wrongCode, title: "Your Hermes Instance Said No",
                                 words: "It didn't accept this code. Run the command in step 1 again and scan the new one.")
         }
@@ -289,11 +289,11 @@ enum SetupWords {
             return SetupProblem(kind: .pairAgain, title: "Please Pair Again",
                                 words: "Lekora now encrypts the connection to \(name), so this iPhone needs a new code.")
         }
-        if let name = between("This phone is no longer paired with ", ". Run the pair", in: reason) {
+        if let name = between("This iPhone is no longer paired with ", ". Run the pair", in: reason) {
             return SetupProblem(kind: .pairAgain, title: "Please Pair Again",
                                 words: "This iPhone is no longer paired with \(name). To connect again, scan a new code.")
         }
-        if let name = between("This phone forgot ", ", but couldn't reach it", in: reason) {
+        if let name = between("This iPhone forgot ", ", but couldn't reach it", in: reason) {
             return SetupProblem(kind: .other, title: "Forgotten on This iPhone Only",
                                 words: "\(name) couldn't be reached, so this iPhone is still on its list. To remove it there, find its ID with this command, then run it again with --revoke and the ID:",
                                 command: "hermes lekora devices")
@@ -432,7 +432,7 @@ struct LKReachGuide: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: LK.Spacing.md) {
-            way("At home", "wifi", KanbanBoard.ocean, "Join the same Wi-Fi as the machine Hermes runs on. If this iPhone asks about devices on your local network, tap Allow.")
+            way("At home", "wifi", KanbanBoard.ocean, "Join the same \(InstanceWords.wifi) as the machine Hermes runs on. If this iPhone asks about devices on your local network, tap Allow.")
             way("Anywhere", "network", LK.Palette.accent, "Install Tailscale on that machine and on this iPhone, signed in to the same account, then pair again. " +
                 (onTailscale ? "This iPhone is on Tailscale." : "This iPhone isn't on Tailscale right now."))
             LKPillButton(onTailscale ? "Open Tailscale" : "Turn On Tailscale", systemImage: "network") { LKTailscaleHelp.open(openURL) }

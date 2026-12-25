@@ -264,6 +264,29 @@ final class SkillsTests: XCTestCase {
         XCTAssertEqual(Set(host.skillFiles.values), [mine])
     }
 
+    func testYourOwnSaveIsntSomeoneElsesVersion() async throws {
+        let gateway = try await connected()
+        let opened = Self.skill("Opened"), mine = Self.skill("Mine"), again = Self.skill("Mine, again")
+        host.skillFiles = ["default/golf": opened, "coder/golf": opened]
+        let saver = SkillSaver()
+        // Saved for one agent; for the other it arrived, but its reply was lost.
+        try await saver.save(mine, over: opened, name: "golf", for: "default", on: gateway)
+        host.loseReplies = ["skill.save"]
+        do {
+            try await saver.save(mine, over: opened, name: "golf", for: "coder", on: gateway)
+            XCTFail("the reply was lost")
+        } catch { XCTAssertTrue(OneAdd.replyLost(error)) }
+        let back = await gateway.comesBack()
+        XCTAssertTrue(back)
+        let newer = try await saver.newer(than: opened, saving: again, name: "golf", for: ["default", "coder"], on: gateway)
+        XCTAssertTrue(newer.isEmpty, "both are your own words")
+        for id in ["default", "coder"] { try await saver.save(again, over: opened, name: "golf", for: id, on: gateway) }
+        XCTAssertEqual(Set(host.skillFiles.values), [again])
+        host.skillFiles["coder/golf"] = Self.skill("Theirs")
+        let theirs = try await saver.newer(than: opened, saving: mine, name: "golf", for: ["default", "coder"], on: gateway)
+        XCTAssertEqual(theirs.map(\.id), ["coder"])
+    }
+
     func testTheSameNewerVersionIsAskedAboutOnce() {
         let clashes = SkillEditorView.clashes([("a", "1"), ("b", "2"), ("c", "1")], mine: "0") { $0.uppercased() }
         XCTAssertEqual(clashes.map(\.title), ["For A and C", "For B"])

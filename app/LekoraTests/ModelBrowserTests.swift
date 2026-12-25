@@ -180,7 +180,7 @@ final class ModelBrowserTests: XCTestCase {
 
     func testOnlyHermesOwnConfirmationIsASwitch() {
         XCTAssertFalse(LKModelPickerSheet.onlyAsked("switched"))
-        XCTAssertTrue(LKModelPickerSheet.onlyAsked("chosen"), "today's plugin says so before Hermes did it")
+        XCTAssertTrue(LKModelPickerSheet.onlyAsked("chosen"), "older plugins say so before Hermes did it")
         XCTAssertTrue(LKModelPickerSheet.onlyAsked("asked"))
     }
 

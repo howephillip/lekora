@@ -615,13 +615,15 @@ struct ChatReaderView: View {
         let fromUser = message.role == "user"
         if let file = message.files?.first {
             let id = "\(message.seq)"
-            LKVoiceBubble(voice, fromUser: fromUser, transcript: message.transcript ?? message.text,
-                          isPlaying: player.currentId == id && player.isPlaying,
-                          progress: player.currentId == id ? player.progress : 0,
-                          loading: fetching == id,
-                          note: player.failedId == id ? "This iPhone can't play it" : nil,
-                          onToggle: { play(file, as: id) },
-                          onSeek: { seek(file, as: id, to: $0) })
+            LKVoiceFollowing(player.currentId == id ? player.position : nil) { progress in
+                LKVoiceBubble(voice, fromUser: fromUser, transcript: message.transcript ?? message.text,
+                              isPlaying: player.currentId == id && player.isPlaying,
+                              progress: progress,
+                              loading: fetching == id,
+                              note: player.failedId == id ? "This iPhone can't play it" : nil,
+                              onToggle: { play(file, as: id) },
+                              onSeek: { seek(file, as: id, to: $0) })
+            }
         } else {
             let heard = message.transcript ?? message.text
             LKMessageBubble(heard.isEmpty ? "Voice note" : "Voice note: \(heard)", from: fromUser ? .user : .agent)
@@ -634,12 +636,14 @@ struct ChatReaderView: View {
         let fromUser = message.role == "user"
         ForEach(files.filter { $0.kind == "audio" }) { file in
             let id = "\(message.seq)-\(file.id)"
-            LKAudioFileBubble(file, fromUser: fromUser,
-                              isPlaying: player.currentId == id && player.isPlaying,
-                              progress: player.currentId == id ? player.progress : 0,
-                              loading: fetching == id,
-                              onToggle: { play(file, as: id) },
-                              onSeek: { seek(file, as: id, to: $0) })
+            LKVoiceFollowing(player.currentId == id ? player.position : nil) { progress in
+                LKAudioFileBubble(file, fromUser: fromUser,
+                                  isPlaying: player.currentId == id && player.isPlaying,
+                                  progress: progress,
+                                  loading: fetching == id,
+                                  onToggle: { play(file, as: id) },
+                                  onSeek: { seek(file, as: id, to: $0) })
+            }
         }
         let others = files.filter { $0.kind != "audio" }
         if !others.isEmpty {

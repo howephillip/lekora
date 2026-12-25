@@ -1,4 +1,5 @@
 import XCTest
+import Combine
 import LiveKit
 import AVFoundation
 @testable import Lekora
@@ -23,6 +24,24 @@ final class HandsFreeTests: XCTestCase {
         XCTAssertEqual(feed(&detector, level: -25, seconds: 1), [])
         XCTAssertEqual(feed(&detector, level: -60, seconds: 1.5), [.ended], "about a second of quiet ends the turn")
         XCTAssertFalse(detector.talking)
+    }
+
+    /// Only what you could see is drawn again: the microphone reports dozens of times a second.
+    @MainActor
+    func testTheLevelOnlyChangesWhenItShows() {
+        let level = CallLevel()
+        var changes = 0
+        let watching = level.objectWillChange.sink { _ in changes += 1 }
+        level.heard(0.5)
+        level.heard(0.51)
+        level.heard(0.6)
+        XCTAssertEqual(level.value, 0.6)
+        XCTAssertEqual(changes, 2)
+        level.quiet()
+        level.quiet()
+        XCTAssertEqual(level.value, 0)
+        XCTAssertEqual(changes, 3)
+        watching.cancel()
     }
 
     func testCoughsAndClicksArentTurns() {
@@ -310,5 +329,35 @@ final class CallScreenTests: XCTestCase {
         XCTAssertEqual(state(.thinking, muted: true, prompt: approval).detail(), "Waiting for your answer · You're muted")
         XCTAssertEqual(state(.speaking, prompt: PromptCard(kind: .question, id: "q", question: "Which?")).title, "Has a question")
         XCTAssertEqual(state(.failed("x"), prompt: approval).kind, .failed, "nothing to answer in a call that's over")
+    }
+
+    /// The microphone is open: VoiceOver says trouble and its end, and nothing about who's talking.
+    func testVoiceOverSaysOnlyTroubleAndItsEnd() {
+        for phase: HandsFreeSession.Phase in [.starting, .listening, .hearing, .thinking, .speaking] {
+            XCTAssertNil(state(phase).news(after: nil), "\(phase)")
+        }
+        XCTAssertNil(state(.listening, muted: true).news(after: nil))
+        XCTAssertEqual(state(.listening, connected: false).news(after: nil), "Reconnecting…")
+        XCTAssertEqual(state(.speaking, connected: false).standing, .reconnecting, "also while a reply still plays")
+        let approval = PromptCard(kind: .approval, id: "a", command: "ls", choices: ["once", "deny"])
+        XCTAssertEqual(state(.thinking, connected: false, prompt: approval).standing, .reconnecting, "and with a card waiting")
+        XCTAssertEqual(state(.listening).news(after: .reconnecting), "Connected again")
+        XCTAssertEqual(state(.failed("No key"), connected: false).news(after: nil), "Call Didn't Start. No key")
+        XCTAssertEqual(state(.failed("x"), microphoneOff: true).news(after: nil),
+                       "Microphone Is Off. Allow it for Lekora in Settings, then call Juniper again.")
+        XCTAssertNil(state(.starting).news(after: .failed), "trying again isn't over yet")
+        XCTAssertEqual(state(.listening).news(after: .failed), "The call is on")
+    }
+
+    /// With VoiceOver, Undo stays long enough to find, and it's said where it is.
+    func testUndoCanBeFoundWithVoiceOver() {
+        let plain = LKToast(text: "Saved")
+        XCTAssertEqual(plain.spoken, "Saved")
+        XCTAssertEqual(plain.stays(voiceOver: true), 5)
+        let undoable = LKToast(text: "Paused", undo: {})
+        XCTAssertEqual(undoable.spoken, "Paused. Undo is near the bottom of the screen.")
+        XCTAssertEqual(LKToast(text: "Moved.", undo: {}).spoken, "Moved. Undo is near the bottom of the screen.")
+        XCTAssertEqual(undoable.stays(voiceOver: true), 20)
+        XCTAssertEqual(undoable.stays(voiceOver: false), 5)
     }
 }

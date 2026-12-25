@@ -11,11 +11,18 @@ import LiveKit
 
 @MainActor
 public final class LiveCallSession: ObservableObject {
-    @Published public private(set) var phase: HandsFreeSession.Phase = .starting { didSet { onChange?() } }
-    @Published public var muted = false {
-        didSet { onChange?(); Task { await applyMute() } }
+    @Published public private(set) var phase: HandsFreeSession.Phase = .starting {
+        didSet { if phase != oldValue { onChange?() } }  // each bit of its voice says "speaking" again
     }
-    @Published public private(set) var level: Double = 0 { didSet { onChange?() } }
+    @Published public var muted = false {
+        didSet {
+            if muted { level.quiet() }
+            onChange?()
+            Task { await applyMute() }
+        }
+    }
+    /// For the listening animation.
+    let level = CallLevel()
     /// The call screen holds this call in a @State, which doesn't follow its changes: it's told here
     /// (owner, 2026-11-23: a connected Fish call still said "Starting…").
     var onChange: (() -> Void)?
@@ -35,6 +42,8 @@ public final class LiveCallSession: ObservableObject {
     private var room: Room?
     private var roomEvents: FishRoomEvents?
     private var ended = false
+    /// The live call begun last, for one that ended while it was starting.
+    private static weak var newest: LiveCallSession?
 
     public init(gateway: GatewayClient, profileId: String, engine: String) {
         self.gateway = gateway
@@ -42,21 +51,34 @@ public final class LiveCallSession: ObservableObject {
         self.engine = engine
     }
 
+    /// Closed while it's still starting, it goes no further: each wait is followed by a look at `ended`.
     public func start() async {
+        guard !ended else { return }
+        Self.newest = self
         AudioSessionOwner.handsFree = true
-        guard await AVAudioApplication.requestRecordPermission() else {
+        let allowed = await AVAudioApplication.requestRecordPermission()
+        guard !ended else { return }
+        guard allowed else {
             phase = .failed("Lekora needs the microphone for calls. You can allow it in Settings › Lekora.")
             return
         }
         do {
             let started = try await gateway.startLive(engine, for: profileId)
+            guard !ended else {
+                // `end` told the instance to stop before there was anything to stop: again, or the live voice
+                // (paid by the minute) runs on with nobody there. Not when another live call took its place.
+                if Self.newest === self { await gateway.stopLive(for: profileId) }
+                return
+            }
             if engine == "fish-live" {
                 try await startFish(url: started.livekit_url ?? "", token: started.token ?? "")
             } else {
                 try startGpt()
             }
+            guard !ended else { return }
             gateway.reportVoiceLog("live call started: \(engine)", profileId: profileId)
         } catch {
+            guard !ended else { return }
             phase = .failed("\(engineName) couldn't start: \(error.localizedDescription)")
         }
     }
@@ -133,8 +155,8 @@ public final class LiveCallSession: ObservableObject {
     /// GPT-Live decides turn-taking itself but says nothing when you cut in, so the phone drops what's
     /// still queued of its voice the moment you start talking (louder than its echo: about -30 dB).
     private func heard(level dB: Float, duration: TimeInterval) {
-        level = VoiceWaveform.level(fromDecibels: dB)
         guard !muted else { return }
+        level.heard(VoiceWaveform.level(fromDecibels: dB))
         let talking = microphone.speech.isSpeaking
         let counted = talking && dB < -30 ? min(dB, detector.threshold - 1) : dB
         if detector.feed(level: counted, duration: duration) == .started, talking {
@@ -184,7 +206,9 @@ public final class LiveCallSession: ObservableObject {
         self.room = room
         self.roomEvents = events
         try await room.connect(url: url, token: token)
+        guard !ended else { return await room.disconnect() }
         try await room.localParticipant.setMicrophone(enabled: !muted)
+        guard !ended else { return await room.disconnect() }
         phase = .listening
     }
 

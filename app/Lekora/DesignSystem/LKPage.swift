@@ -26,6 +26,18 @@ struct LKPage<Content: View>: View {
 }
 
 extension View {
+    /// For a scroll with something under it: what's cut at its bottom edge fades out instead. Leave
+    /// `LK.Spacing.xl` of room at the scroll's end, so its last line can come clear.
+    func lkFadedBottom(_ on: Bool = true) -> some View {
+        mask {
+            VStack(spacing: 0) {
+                Color.black
+                LinearGradient(colors: [.black, on ? .clear : .black], startPoint: .top, endPoint: .bottom)
+                    .frame(height: LK.Spacing.xl)
+            }
+        }
+    }
+
     /// The page's main button, always in reach at the bottom; what scrolls under it fades out.
     func lkBottomBar<Bar: View>(@ViewBuilder _ bar: () -> Bar) -> some View {
         let bar = bar()
@@ -60,7 +72,7 @@ struct LKSectionTitle: View {
     var body: some View {
         HStack(spacing: 6) {
             Text(title).foregroundStyle(.primary)
-            if let count { Text("\(count)").monospacedDigit().foregroundStyle(.tertiary) }
+            if let count { Text("\(count)").monospacedDigit().foregroundStyle(.secondary) }
         }
         .font(LK.Typography.title)
         .padding(.leading, 4)
@@ -78,7 +90,7 @@ struct LKSectionNote: View {
     init(_ text: String) { self.text = text }
 
     var body: some View {
-        Text(text).font(LK.Typography.footnote).foregroundStyle(.secondary)
+        Text(text).font(LK.Typography.footnote).foregroundStyle(LK.Palette.quietText)
             .padding(.horizontal, LK.Spacing.xs)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -144,7 +156,7 @@ struct LKEmpty: View {
         VStack(spacing: LK.Spacing.sm) {
             Image(systemName: symbol).font(.largeTitle).foregroundStyle(tint).accessibilityHidden(true)
             Text(title).font(LK.Typography.headline).multilineTextAlignment(.center)
-            Text(words).font(LK.Typography.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Text(words).font(LK.Typography.subheadline).foregroundStyle(LK.Palette.quietText).multilineTextAlignment(.center)
             if let button, let action {
                 LKPillButton(button, filled: true, action: action).padding(.top, LK.Spacing.xs)
             }
@@ -213,18 +225,25 @@ struct LKStatTile: View {
                 .dynamicTypeSize(...DynamicTypeSize.xxLarge)  // stays inside its circle
                 .frame(width: 28, height: 28)
                 .background(tint.opacity(0.16), in: Circle())
-            Text(value)
-                .font(.system(.title, design: .rounded).weight(.bold))
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.5)
-                .contentTransition(.numericText())
-                .foregroundStyle(quiet ? .secondary : .primary)
-            Text(title)
-                .font(LK.Typography.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
+            // The hidden ones keep each line's height when its words had to shrink, so tiles side by side match.
+            ZStack(alignment: .leadingLastTextBaseline) {
+                Text("0").font(.system(.title, design: .rounded).weight(.bold)).hidden()
+                Text(value)
+                    .font(.system(.title, design: .rounded).weight(.bold))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                    .contentTransition(.numericText())
+                    .foregroundStyle(quiet ? .secondary : .primary)
+            }
+            ZStack(alignment: .leadingLastTextBaseline) {
+                Text("0").font(LK.Typography.caption.weight(.medium)).hidden()
+                Text(title)
+                    .font(LK.Typography.caption.weight(.medium))
+                    .foregroundStyle(LK.Palette.quietText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+            }
         }
         .lkSoftCard(padding: 12, tint: selected ? tint : nil)
         .overlay {
@@ -235,15 +254,20 @@ struct LKStatTile: View {
     }
 }
 
-/// Tiles side by side; two in a row at large text sizes.
+/// Tiles side by side. At large text sizes four go two by two, and three go one under the other at the
+/// largest: never a hole beside the last one.
 struct LKStatGrid<Content: View>: View {
     let columns: Int
     @ViewBuilder let content: Content
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    private var across: Int {
+        guard typeSize >= .xxxLarge, columns > 2 else { return columns }
+        return columns.isMultiple(of: 2) ? 2 : typeSize.isAccessibilitySize ? 1 : columns
+    }
+
     var body: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: typeSize >= .xxxLarge ? min(columns, 2) : columns),
-                  spacing: 10) { content }
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: across), spacing: 10) { content }
     }
 }
 
@@ -261,7 +285,7 @@ struct LKTag: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            if let symbol { Image(systemName: symbol).imageScale(.small).foregroundStyle(tint) }
+            if let symbol { Image(systemName: symbol).imageScale(.small).foregroundStyle(tint).accessibilityHidden(!text.isEmpty) }
             Text(text).foregroundStyle(.primary.opacity(0.8)).lineLimit(1)
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // one line, whole
@@ -288,9 +312,9 @@ struct LKChip: View {
         Button(action: action) {
             HStack(spacing: 6) {
                 if let icon, !icon.isEmpty {
-                    Text(icon)
+                    Text(icon).accessibilityHidden(!title.isEmpty)
                 } else if let symbol {
-                    Image(systemName: symbol).imageScale(.small).foregroundStyle(tint)
+                    Image(systemName: symbol).imageScale(.small).foregroundStyle(tint).accessibilityHidden(!title.isEmpty)
                 }
                 Text(title).fontWeight(.semibold).lineLimit(1)
                 if let count {
@@ -443,6 +467,7 @@ private struct LKFactLabel: View {
     var body: some View {
         HStack(spacing: LK.Spacing.md) {
             Image(systemName: symbol).foregroundStyle(tint ?? LK.Palette.accent).frame(width: iconWidth)
+                .accessibilityHidden(true)
             if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading) { name; valueText }
                 Spacer(minLength: 0)
@@ -452,6 +477,7 @@ private struct LKFactLabel: View {
                 valueText
             }
             Image(systemName: glyph).font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // words stay whole
         .foregroundStyle(.primary)
@@ -487,6 +513,7 @@ struct LKToggleRow: View {
     var tint: Color
     @Binding var isOn: Bool
     @ScaledMetric(relativeTo: .body) private var iconWidth: CGFloat = 24
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     init(_ title: String, _ symbol: String, words: String? = nil, tint: Color = LK.Palette.accent, isOn: Binding<Bool>) {
         self.title = title
@@ -497,14 +524,20 @@ struct LKToggleRow: View {
     }
 
     var body: some View {
-        Toggle(isOn: $isOn) {
-            HStack(spacing: LK.Spacing.md) {
-                Image(systemName: symbol).foregroundStyle(tint).frame(width: iconWidth)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                    if let words { Text(words).font(LK.Typography.caption).foregroundStyle(.secondary) }
+        // At the largest sizes the words go under the switch, with the whole width.
+        let below = typeSize.isAccessibilitySize ? words : nil
+        VStack(alignment: .leading, spacing: LK.Spacing.xs) {
+            Toggle(isOn: $isOn) {
+                HStack(spacing: LK.Spacing.md) {
+                    Image(systemName: symbol).foregroundStyle(tint).frame(width: iconWidth).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                        if let words, below == nil { Text(words).font(LK.Typography.caption).foregroundStyle(LK.Palette.quietText) }
+                    }
                 }
             }
+            .accessibilityHint(below ?? "")
+            if let below { Text(below).font(LK.Typography.caption).foregroundStyle(LK.Palette.quietText).accessibilityHidden(true) }
         }
         .tint(tint)
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // words stay whole
@@ -515,16 +548,35 @@ struct LKToggleRow: View {
 
 // MARK: - What just happened
 
+/// Something VoiceOver should say by itself, over whatever it's reading (nothing without VoiceOver).
+enum LKSpoken {
+    static func now(_ text: String) {
+        var words = AttributedString(text)
+        words.accessibilitySpeechAnnouncementPriority = .high
+        AccessibilityNotification.Announcement(words).post()
+    }
+}
+
 /// What just happened, for a few seconds, with Undo when there's a way back.
 struct LKToast: Equatable {
     var id = UUID()
     var text: String
     var undo: (() -> Void)?
     static func == (a: LKToast, b: LKToast) -> Bool { a.id == b.id }
+
+    /// What VoiceOver says: also where Undo is.
+    var spoken: String {
+        guard undo != nil else { return text }
+        return text + (text.hasSuffix(".") ? "" : ".") + " Undo is near the bottom of the screen."
+    }
+
+    /// How long it stays, in seconds: with VoiceOver there's time to find Undo.
+    func stays(voiceOver: Bool) -> Double { voiceOver && undo != nil ? 20 : 5 }
 }
 
 struct LKToastView: View {
     let toast: LKToast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: LK.Spacing.md) {
@@ -545,12 +597,13 @@ struct LKToastView: View {
         .overlay { RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(.quaternary, lineWidth: 0.5) }
         .shadow(color: .black.opacity(0.18), radius: 14, y: 5)
         .padding(.horizontal, LK.Spacing.lg)
-        .transition(.move(edge: .bottom).combined(with: .opacity))
+        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
     }
 }
 
 extension View {
-    /// Shows it at the bottom for five seconds, `above` whatever floats there (100 for a compose button).
+    /// Shows it at the bottom for five seconds (20 with VoiceOver when there's Undo), `above` whatever floats there
+    /// (100 for a compose button).
     func lkToast(_ toast: Binding<LKToast?>, above: CGFloat = 12) -> some View {
         modifier(LKToastModifier(toast: toast, above: above))
     }
@@ -560,6 +613,7 @@ private struct LKToastModifier: ViewModifier {
     @Binding var toast: LKToast?
     let above: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
     func body(content: Content) -> some View {
         content
@@ -569,8 +623,8 @@ private struct LKToastModifier: ViewModifier {
             .animation(LK.Motion.respecting(reduceMotion, LK.Motion.snap), value: toast)
             .task(id: toast) {
                 guard let shown = toast else { return }
-                AccessibilityNotification.Announcement(shown.text).post()
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                AccessibilityNotification.Announcement(shown.spoken).post()
+                try? await Task.sleep(for: .seconds(shown.stays(voiceOver: voiceOver)))
                 guard !Task.isCancelled else { return }
                 toast = nil
             }

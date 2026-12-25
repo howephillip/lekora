@@ -5,7 +5,7 @@ Talk to your agents and hear them back. Three features, built and confirmed in t
 Owner's decisions (2026-11-11): spoken replies use iPhone voices by default (instant, sentence by sentence) with a per-agent option to use Hermes' own voice when a cloud voice is set up there; voice note transcripts show in small print under the voice bubble, like Messages; hands-free is built in this phase.
 
 ## 1. Voice notes
-- **Recording** (as in Messages; owner's request 2026-11-11): a waveform button inside the message bar, on the right, while nothing is typed (typing turns it into Send). Hold it for half a second (a red ring fills, so a stray tap does nothing); recording starts with a haptic and you can let go and talk. The bar becomes a red live waveform with the time and a stop button. Stopping (light haptic) turns the bar, with a spring animation, into: **×** on the far left to throw it away; in the bar, play it back (drag the waveform to skip), **+ 0:07** records more onto the end, and Send. Up to 10 minutes.
+- **Recording** (as in Messages; owner's request 2026-11-11): a waveform button inside the message bar, on the right, while nothing is typed (typing turns it into Send). Hold it for half a second (a red ring fills, so a stray tap does nothing); recording starts with a haptic and you can let go and talk. The bar becomes a red live waveform with the time and a stop button. Stopping (light haptic) turns the bar, with a spring animation, into: **×** on the far left to throw it away; in the bar, play it back (drag the waveform to skip), **+ 0:07** records more onto the end, and Send. Up to 10 minutes. A recording that stops by itself (that limit, a phone call) is kept; leaving the chat stops it and keeps it for when you're back (while the app runs). A note that doesn't send stays in the chat with Try Again (`message-delivery.md`).
 - **In the chat:** a voice bubble with play/pause, a waveform you can drag to skip around, and the length. Under it, in small print, what Hermes heard (its transcript), once it arrives.
 - **How:** the recording (AAC in .m4a) is uploaded like any file (`docs/files.md`) and sent with `voice` details (length, waveform). The plugin hands it to Hermes as a **voice message** (`MessageType.VOICE`), so Hermes transcribes it with its own speech-to-text (by default a free local Whisper, set up by Hermes on first use; or whatever `stt.provider` is set to) and the agent answers the words. Hermes posts the transcript back (`🎙️ "…"`, its `stt.echo_transcripts` setting, on by default); the plugin attaches it to the voice message instead of showing it as a separate line.
 - If Hermes can't transcribe it, the agent still gets the recording's location (Hermes' own behaviour) and no transcript shows.
@@ -40,9 +40,14 @@ Chat Settings keeps **Voice Replies**; everything else is one tap away in **More
 - Tests: `VoiceOptionsTests` (in `HearingRepliesTests.swift`).
 
 ## 3. Hands-free conversation
-Owner's choices (2026-11-12): full-screen like a call; talking over the agent interrupts it; keeps going with the screen locked (background audio). Plus: a Voice / Personality switch on the call screen, and (for speed) the iPhone's own speech recognition instead of uploading a recording for Hermes to transcribe.
+Owner's choices (2026-11-12): full-screen like a call; talking over the agent interrupts it; keeps going with the screen locked (background audio). Plus: a choice of plain or personality voice on the call screen, and (for speed) the iPhone's own speech recognition instead of uploading a recording for Hermes to transcribe.
 
-- **Start:** the phone (Call) button at the top of a chat. Full screen: the agent's face with rings that move with your voice, its status (Listening… / Thinking… / Speaking… talk to interrupt / Muted), **Voice | Personality** (the agent's Hermes voice, plain or personality), **Mute** and **End**.
+- **Start:** the phone (Call) button at the top of a chat.
+- **The call screen** (new look, 2026-12-24; every state is in `live-calls.md`, "The call screen"): full screen, readable at arm's length.
+  - The agent's name and its face, big, on its own colour. What surrounds the face shows the state: rings that swell with your voice while it listens, waves while it speaks.
+  - What's happening, in big words: Listening, Thinking or Working, Speaking, You're Muted, Reconnecting…
+  - An approval or question the agent waits on: its whole card, answered right there; the call goes on.
+  - **Mute** and **End**, big and always on screen. Above them, smaller: **Engine** (your agent or a live voice), **Voice** (Plain or Personality, for an agent with a Hermes voice) and **Call Model**.
 - **Your turn:** the app listens continuously (microphone with the iPhone's echo cancellation, so it doesn't hear the agent). It measures the room for the first two seconds, then notices talking (well above the background noise, which it keeps adapting to) and the end of it (about a second of quiet; one turn at most a minute).
 - **Words, not loudness, decide.** The iPhone's on-device speech recognition (Apple's SpeechTranscriber, or the dictation recognizer on iPhones without it) transcribes as you talk; when your turn ends, the **words are sent straight to the agent** as a message (no upload, no waiting for Hermes' speech-to-text). A turn with no words (a cough, a door, background noise) is never sent. Talking over the agent stops it only once words are heard.
 - Without on-device recognition (some older iPhones, the simulator): the recording is sent as a voice note for Hermes to transcribe, and only if it's long enough and mostly sound.
@@ -62,8 +67,9 @@ Owner's choices (2026-11-12): full-screen like a call; talking over the agent in
 - **Polished (owner, 2026-11-22: "rough around the edges and not fast")**:
   - **Speed: a call model per agent.** Words said in a call already reach Hermes as voice turns, which
     Hermes runs on the agent's `auxiliary.voice_chat` model when one is set.
-    - The call screen's **Call model** picks it: a quick OpenRouter model (quick picks are the
-      cheapest flash/mini/haiku/fast/lite models), or the main model.
+    - The call screen's **Call Model** picks it: the main model, or an OpenRouter one. Quick picks are the
+      eight cheapest flash/haiku/mini/fast/lite/instant models; any other, from the search or OpenRouter's
+      whole list, asks first, with its price.
     - Only `auxiliary.voice_chat` in that agent's config.yaml changes, through Hermes' config writer,
       after a backup (rule 8 exception, like OpenRouter routing). Typed chats keep the main model.
     - The measured wait was the agent's first words: 4.5–13 s on the owner's calls (2026-11-20/21).
@@ -71,7 +77,8 @@ Owner's choices (2026-11-12): full-screen like a call; talking over the agent in
   - **No dead air.**
     - A soft two-note sound every 2.4 s while the agent works (after 0.7 s; made on the phone,
       quiet, stops the moment it answers).
-    - The call screen shows what the agent is doing ("Searching the web…") instead of "Thinking…".
+    - The call screen shows what the agent is doing ("Working", and under it "Searching the web…"), and
+      how long once it takes over 10 seconds.
   - **Short replies.** CALL_NOTE now asks for one to three short sentences, the headline first, and
     an offer to go on.
   - **Pause, then resume.** Talking over the agent **pauses** it. If the turn turns out not to be you

@@ -2,31 +2,17 @@
 
 For the next session picking up Lekora. Read `AGENTS.md` and `STATUS.md` first. This file holds what they don't.
 
-## Where things stand
-- **Everything is merged into `main` and pushed** (latest: `ce9f47c`). Plugin tests: 596 pass (5 real-Hermes files skip on the Mac). App tests: 306 pass. Real-Hermes tests on the owner's instance pass.
-- **The owner's Hermes instance runs the latest plugin** (updated and restarted 2026-12-24 13:11 CST; "✓ lekora connected").
-- **The latest app is installed on the owner's iPhone** (2026-12-24). It didn't open by itself because the phone was locked.
-- **Nothing is in progress.** No half-built feature.
+## Where things stand (2026-12-24, late evening)
+- **`main` is pushed** (latest: `4d38b9d`). It has the Board, Cron Jobs, Skills, MCP, Analytics, Chat Settings, the chat's top bar and All Chats in the new look.
+- **The rest of today's rebuild is on the branch `next-look`**: built and tested together, not yet in `main`, on GitHub, on the phone or on the owner's Hermes instance. It holds choosing a model, Artifacts, groups and agents, Hermes Instances, setup, Reconnecting and the call screen (`docs/look-rollout.md`, the items marked **Built**).
+- **It changes the plugin too.** After it's pushed, the instance needs the plugin update and a restart (below), not only a new app.
+- **Still being built:** sending that never loses or repeats a message (`docs/message-delivery.md`). The plugin's half is in `next-look`; the app's half is on the branch `worktree-agent-ae3c4c805955972f5`.
+- **Test counts, and what's installed where:** `STATUS.md`, in each section's **Checked** and **Installed** lines.
 
-### Waiting for the owner's phone check (in `STATUS.md`, "Built, waiting for your phone check")
-1. **Home redesign + agent page + brand colours + rename + polish** (2026-12-24). Specs: `docs/home-feed.md`, `docs/continuity.md`.
-2. **Chats everywhere, round 2:**
-   - Ted's desktop replies being caught up.
-   - Delete any chat.
-   - Sort All Chats.
-   - The new app icon.
-3. **Chats everywhere:**
-   - A real Continue Here.
-   - Real desktop turns arriving in a Lekora chat.
-   - The edge swipe to open the menu.
-4. **Fine-tuning round 1:**
-   - Short replies.
-   - Status Updates: Minimal.
-   - The model button opening the list directly.
-   - The phone icon for calls.
-5. **Older items:**
-   - Live calling part 1.
-   - GPT-Live, which needs an OpenAI key, and the owner said they won't use it.
+### Waiting for the owner's phone check
+The list is `STATUS.md`, every section called "Built, waiting for your phone check", newest first. Today's rebuild joins it once it's on the phone.
+
+GPT-Live needs an OpenAI key, and the owner said they won't use it: don't ask for that check.
 
 ### What's next
 1. Whatever the owner reports from the phone checks above.
@@ -38,7 +24,7 @@ For the next session picking up Lekora. Read `AGENTS.md` and `STATUS.md` first. 
 
 ### Unfinished or uncommitted
 - `docs/designs/icon/` and `tools/icon/` are **uncommitted on purpose**. They hold the rejected icon concepts and the drawing scripts. The owner said to keep them out of the repo. Keep them locally; don't commit them.
-- Old helper copies of the repo are in `.claude/worktrees/agent-*`. All 5 are fully merged with nothing uncommitted, so they're safe to remove (`git worktree remove …`).
+- Agents' copies of the repo are in `.claude/worktrees/agent-*` (about 20). All but the message-sending one above were fully in `next-look` with nothing uncommitted on 2026-12-24. Once `next-look` is in `main` they can go (`git worktree remove …`); check each first, and leave the ones marked `locked` in `git worktree list`: an agent may still be in them.
 - `LKChatLine` / `LKSourceTag` / `LKHomeChats` in `DesignSystem/LKAgents.swift` are no longer used by the app, only by one test (`PastChatsTests`). Remove them in a later tidy-up if wanted.
 - Rename limits:
   - It doesn't rename a Telegram forum topic (Hermes' own `/title` does).
@@ -88,7 +74,7 @@ All approved exceptions are in AGENTS.md (added 2026-12-24, at the owner's OK).
 - **Real-Hermes tests:**
   - Hermes' Python has no pytest. Copy a pure-Python pytest folder there (`pip install --target /tmp/lk-pytest pytest` locally, then rsync it).
   - rsync `plugin/` to a folder of your own under `/tmp`.
-  - Run: `cd /tmp/<yours> && PYTHONPATH=/tmp/lk-pytest HERMES_DISABLE_LAZY_INSTALLS=1 ~/.hermes/hermes-agent/.venv/bin/python -m pytest -q -p no:cacheprovider tests/test_*_hermes.py`.
+  - Run: `cd /tmp/<yours> && PYTHONPATH=/tmp/lk-pytest HERMES_DISABLE_LAZY_INSTALLS=1 ~/.hermes/hermes-agent/.venv/bin/python -m pytest -q -p no:cacheprovider tests/test_*_hermes.py`. Better, one file at a time, each with its own throwaway home: `LEKORA_TEST_ALONE=1 HERMES_HOME=$(mktemp -d)` in front (`test_prompts_hermes.py` runs only that way: it loads `gateway.run`, which fixes the home for the whole process).
   - The tests use throwaway Hermes homes. Remove your `/tmp` folder afterwards.
 - **Updating the plugin** (after pushing to GitHub):
   1. `hermes plugins update lekora-platform`. It pulls from GitHub.
@@ -109,8 +95,8 @@ All approved exceptions are in AGENTS.md (added 2026-12-24, at the owner's OK).
   - From the command line: `cd app && xcodebuild test -project Lekora.xcodeproj -scheme Lekora -destination 'id=8E9DEF66-32BD-4540-9308-8CAE22A3C3FA' -derivedDataPath /tmp/dd-<name>`.
   - After merges, Xcode's own test run sometimes fails with a stale build. `xcodebuild build-for-testing` followed by `test-without-building` works.
 - **Project file gotchas:**
-  - `Views/Chat` and `DesignSystem` are not synchronized folders, so a new file there needs a `project.pbxproj` entry, plus `app/project.yml`.
-  - Analytics, Skills, MCP, Calls and Resources are synchronized and pick new files up automatically.
+  - Analytics, Skills, MCP, Calls and Resources are synchronized folders and pick new files up automatically.
+  - Every other folder isn't (`DesignSystem`, `Services`, `Views/Chat`, `Views/Board`, `Views/Schedules`, `Views/Setup`…): a new file there needs a `project.pbxproj` entry.
   - The test target lists its files by hand.
 - **Simulators** (iOS 27.0), by UUID because the list sometimes shows none:
   - iPhone 18 Pro: `8E9DEF66-32BD-4540-9308-8CAE22A3C3FA`
@@ -129,10 +115,12 @@ All approved exceptions are in AGENTS.md (added 2026-12-24, at the owner's OK).
   4. Launch: `xcrun devicectl device process launch --device 00008160-001E508E2E200036 app.lekora.Lekora`.
   - The phone must be connected and unlocked. It was often "unavailable" (CoreDeviceError 4016) or locked; ask the owner to unlock it.
   - Check the launch doesn't crash. Device-only crashes have happened before (LiveKit frameworks missing from the runpath).
-- **Helpers in parallel:**
-  - Give each its own worktree and its own `-derivedDataPath`.
-  - Worktree helpers can't use the Xcode tools; they use `xcodebuild`.
-  - Merge their branches into `main` yourself.
+- **Several agents at once** (how it works since 2026-12-24):
+  - Each agent has one job and its own copy of the repo (a worktree). It writes and commits there; it doesn't merge or push.
+  - The session leading the work merges their branches into `next-look`, then does **one build and one test run for everything together**. So nobody waits in line to build, and the Mac isn't slowed by many builds at once (some app tests fail when it's busy).
+  - What fails goes back to the agent whose job it was. When all of it passes, `next-look` goes into `main`.
+  - Merges clash when two agents change the same file. Give each file to one agent, or split it by section and say who has which.
+  - Agents name the files they commit and never use a bare `git stash` (all copies share it). They can't use the Xcode tools; one that has to build uses `xcodebuild` with its own `-derivedDataPath`.
 
 ## Where secrets live (never copy them into files)
 - **Fish Audio key:** in the agent's `.env` on the Hermes instance (`FISH_API_KEY` / `FISH_AUDIO_API_KEY`), or entered in the app, in which case it's kept in Lekora's store (`~/.hermes/lekora.db`) on the instance.

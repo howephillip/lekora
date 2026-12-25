@@ -482,6 +482,7 @@ struct PersonalityVoiceView: View {
                         commit()
                     }
                     .accessibilityLabel("\(title), \(names[index])")
+                    .accessibilityInputLabels([names[index], "\(title) \(names[index])"])  // Voice Control: the words on it
                 }
             }
         }

@@ -91,7 +91,11 @@ final class AgentSwitchingTests: XCTestCase {
         await gateway.sendMessage("fix the build")
 
         _ = await waitUntil { self.sentProfiles().count == 2 }  // let both reach the host
-        XCTAssertEqual(sentProfiles(), ["default", "coder"])
+        // Each chat keeps its own order; different chats don't wait for each other (docs/message-delivery.md).
+        let sent = host.received(type: "chat.send").map { [$0["profile_id"] as? String, ($0["data"] as? [String: Any])?["text"] as? String] }
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertTrue(sent.contains(["default", "hi home"]))
+        XCTAssertTrue(sent.contains(["coder", "fix the build"]))
         let replied = await waitUntil { gateway.timeline.entries(for: "coder").last?.text == "coder says: fix the build" }
         XCTAssertTrue(replied)
         XCTAssertFalse(gateway.timeline.entries(for: "default").contains { $0.text == "fix the build" })

@@ -324,14 +324,14 @@ final class MultipleComputersTests: XCTestCase {
 
     func testWhatAnInstanceSays() {
         let on = GatewayConnectionState.connected(instanceName: "Pi", profileName: "Default")
-        XCTAssertEqual(InstanceWords.line(on, via: "wss://192.168.1.20:8790"), "Connected through home Wi-Fi")
+        XCTAssertEqual(InstanceWords.line(on, via: "wss://192.168.1.20:8790"), "Connected through home \(InstanceWords.wifi)")
         XCTAssertEqual(InstanceWords.line(on, via: "wss://100.90.1.2:8790"), "Connected through Tailscale")
         XCTAssertEqual(InstanceWords.line(on, via: nil), "Connected")
         XCTAssertEqual(InstanceWords.line(.error("x"), via: "wss://100.90.1.2:8790"), "Not connected")
         XCTAssertEqual(InstanceWords.line(.probing, via: nil), "Connecting…")
         XCTAssertNil(InstanceWords.why(on))
         XCTAssertEqual(InstanceWords.why(.error("Can't reach Pi right now.")), "Can't reach Pi right now.")
-        XCTAssertFalse(InstanceWords.why(.error("Handshake rejected by host."))?.contains("host") ?? true)
+        XCTAssertFalse(InstanceWords.why(.error(GatewayClient.connectionRefused))?.contains("host") ?? true)
         XCTAssertNil(InstanceWords.agents(0))
         XCTAssertEqual(InstanceWords.agents(1), "1 agent")
         XCTAssertNil(InstanceWords.down([on, .connecting]))

@@ -2,11 +2,11 @@
 
 import asyncio
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from lekora.prompts import Prompts, Resolvers, hermes_switched
+from lekora.prompts import PromptError, Prompts, Resolvers, hermes_switched
 from tests.test_gateway import PROFILES, env, gw, hello, recv  # noqa: F401  (gw fixture)
 from tests.test_history import drain, hello_rev
 
@@ -16,14 +16,23 @@ class FakeHermes:
 
     def __init__(self):
         self.approvals = []      # (session_key, choice, reason)
+        self.queue = None        # a newer Hermes: its waiting approvals, [request id, command], oldest first
+        self.ran = {}            # command -> the choice it got (with a queue)
         self.answers = []        # (clarify_id, text)
         self.pending_approvals = 1
         self.pending_questions = {"q1"}
         self.waiting_now = None  # what `waiting` reports; None = can't tell
 
     def resolvers(self):
-        def approve(session_key, choice, reason):
+        def approve(session_key, choice, reason, request_id):
             self.approvals.append((session_key, choice, reason))
+            if self.queue is not None:
+                hit = next((e for e in self.queue if request_id in (None, e[0])), None)
+                if hit is None:
+                    return 0
+                self.queue.remove(hit)
+                self.ran[hit[1]] = choice
+                return 1
             if self.pending_approvals <= 0:
                 return 0
             self.pending_approvals -= 1
@@ -36,7 +45,10 @@ class FakeHermes:
                 return True
             return False
 
-        return Resolvers(approve=approve, answer=answer, approval_timeout=lambda: 300,
+        def approval_request(session_key, command, description, smart_denied, taken):
+            return next((i for i, c in self.queue or [] if c == command and i and i not in taken), None)
+
+        return Resolvers(approve=approve, answer=answer, approval_timeout=lambda: 300, approval_request=approval_request,
                          waiting=lambda kind, session_key, clarify_id: self.waiting_now)
 
 
@@ -194,6 +206,84 @@ async def test_card_stays_while_hermes_still_waits(gw, store, prompts, hermes):
     assert not [m for m in got if "card" in m.get("data", {})]
     assert prompts.pending_count() == 1
     await ws.close()
+
+
+# ---- two approvals waiting in one chat ---------------------------------------------
+
+async def ask_two(prompts, hermes, ids=("r-a", "r-b"), commands=("rm -rf ./a", "rm -rf ./b")):
+    hermes.queue = [list(e) for e in zip(ids, commands)]
+    return [(await prompts.ask_approval("assistant", "sess-1", c, "recursive delete", ["once", "always", "deny"]))[5:]
+            for c in commands]
+
+
+async def answer(prompts, card_id, choice, **data):
+    return (await prompts.respond("assistant", dict(card_id=card_id, choice=choice, **data)))[1]
+
+
+async def test_the_newer_approval_answered_first_runs_only_its_own_command(gw, prompts, hermes):
+    a, b = await ask_two(prompts, hermes)
+    assert await answer(prompts, b, "once") == "allowed_once"
+    assert hermes.ran == {"rm -rf ./b": "once"} and hermes.queue == [["r-a", "rm -rf ./a"]]
+    assert prompts._stored_card("assistant", a)["status"] == "pending", "the other still waits"
+    assert await answer(prompts, a, "deny") == "denied"
+    assert hermes.ran == {"rm -rf ./b": "once", "rm -rf ./a": "deny"}
+
+
+async def test_deny_one_and_allow_the_other(gw, prompts, hermes):
+    a, b = await ask_two(prompts, hermes)
+    assert await answer(prompts, b, "deny", reason="no") == "denied"
+    assert await answer(prompts, a, "once") == "allowed_once"
+    assert hermes.ran == {"rm -rf ./a": "once", "rm -rf ./b": "deny"}
+
+
+async def test_an_approval_that_ran_out_never_answers_the_other(gw, prompts, hermes):
+    a, b = await ask_two(prompts, hermes)
+    del hermes.queue[0]  # Hermes stopped waiting for the first
+    assert await answer(prompts, a, "once") == "expired"
+    assert hermes.ran == {} and prompts._stored_card("assistant", a)["status"] == "expired"
+    assert await answer(prompts, b, "once") == "allowed_once"
+    assert hermes.ran == {"rm -rf ./b": "once"}
+
+
+async def test_the_same_command_twice_is_two_requests(gw, prompts, hermes):
+    a, b = await ask_two(prompts, hermes, commands=("make clean", "make clean"))
+    assert await answer(prompts, b, "deny") == "denied"
+    assert hermes.queue == [["r-a", "make clean"]]
+    assert await answer(prompts, a, "once") == "allowed_once" and hermes.queue == []
+
+
+async def test_a_typed_approve_closes_only_the_one_it_answered(gw, prompts, hermes):
+    a, b = await ask_two(prompts, hermes)
+    prompts.resolvers.waiting = lambda kind, session_key, request_id: any(e[0] == request_id for e in hermes.queue)
+    del hermes.queue[0]  # the typed /approve took the oldest
+    await prompts.user_message("assistant", "/approve")
+    await asyncio.gather(*prompts._tasks)
+    assert [prompts._stored_card("assistant", c)["status"] for c in (a, b)] == ["answered_in_chat", "pending"]
+
+
+async def test_without_ids_only_the_oldest_can_be_answered(gw, prompts, hermes):
+    a, b = await ask_two(prompts, hermes, ids=(None, None))
+    with pytest.raises(PromptError, match="An older request is still waiting"):
+        await answer(prompts, b, "once")
+    assert hermes.ran == {} and prompts._stored_card("assistant", b)["status"] == "pending"
+    assert await answer(prompts, a, "deny") == "denied"
+    assert await answer(prompts, b, "once") == "allowed_once"
+    assert hermes.ran == {"rm -rf ./a": "deny", "rm -rf ./b": "once"}
+
+
+async def test_without_ids_one_that_ran_out_is_refused_and_does_not_block_for_long(gw, prompts, hermes):
+    now = [NOW]
+    prompts._clock = lambda: now[0]
+    a = (await ask_two(prompts, hermes, ids=(None,), commands=("rm -rf ./a",)))[0]
+    now[0] += timedelta(seconds=200)
+    b = (await ask_two(prompts, hermes, ids=(None,), commands=("rm -rf ./b",)))[0]
+    now[0] += timedelta(seconds=101)  # a is past its five minutes; Hermes may still be dropping it
+    with pytest.raises(PromptError, match="ran out of time"):
+        await answer(prompts, a, "once")
+    with pytest.raises(PromptError, match="An older request"):
+        await answer(prompts, b, "once")
+    now[0] += timedelta(seconds=30)
+    assert await answer(prompts, b, "once") == "allowed_once" and hermes.ran == {"rm -rf ./b": "once"}
 
 
 # ---- questions -------------------------------------------------------------------
@@ -575,7 +665,7 @@ async def test_model_for_this_chat_or_as_the_default_uses_hermes_own_flags(gw, s
     await recv(ws)
     await ws.send(respond(store, card_id, model="claude-sonnet-5-5", provider="anthropic", scope="global"))
     got = await drain(ws)
-    assert ack_of(got)["status"] == "chosen"
+    assert ack_of(got) == {"card_id": card_id, "status": "chosen", "switched": True}, "Hermes confirmed it"
     messages = [m["data"] for m in got if m["type"] == "chat.message"]
     assert messages[0]["card"]["chosen"]["scope"] == "global"
     assert messages[1]["role"] == "system" and messages[1]["text"].startswith("Model switched to")

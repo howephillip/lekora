@@ -62,6 +62,9 @@ struct ComputersView: View {
 enum InstanceWords {
     enum Health: Equatable { case connected, connecting, down }
 
+    /// With a hyphen that never ends a line: "Wi-" and "Fi" stay together.
+    static let wifi = "Wi\u{2011}Fi"
+
     static func health(_ state: GatewayConnectionState) -> Health {
         switch state {
         case .connected: return .connected
@@ -108,7 +111,7 @@ enum InstanceWords {
 
     static func route(_ route: LKRoute) -> String {
         switch route {
-        case .home: return "home Wi-Fi"
+        case .home: return "home \(wifi)"
         case .tailscale: return "Tailscale"
         case .internet: return "the internet"
         }
@@ -118,8 +121,8 @@ enum InstanceWords {
     static func why(_ state: GatewayConnectionState) -> String? {
         switch state {
         case .error(let reason):
-            if reason.hasPrefix("Handshake rejected") {
-                return "It didn't accept this phone. If trying again doesn't help, add it again with a new pairing code."
+            if reason == GatewayClient.connectionRefused {
+                return "It didn't accept this iPhone. If trying again doesn't help, add it again with a new pairing code."
             }
             return reason
         case .disconnected: return "Lekora isn't connected to it right now. It keeps trying by itself."
@@ -248,6 +251,7 @@ private struct TryAgainButton: View {
         }
         .disabled(trying)
         .accessibilityLabel(trying ? "Trying to connect to \(InstanceWords.name(gateway))" : "Try \(InstanceWords.name(gateway)) again")
+        .accessibilityInputLabels([trying ? "Trying…" : "Try Again"])  // Voice Control: the words on it
     }
 }
 
@@ -309,10 +313,10 @@ private struct ComputerDetailView: View {
                 .confirmationDialog("Forget \(name)?", isPresented: $confirmingForget, titleVisibility: .visible) {
                     Button("Disconnect and Forget", role: .destructive) { forget() }
                 } message: {
-                    Text("This phone will disconnect from \(name) and be removed from its device list. To connect again you'll need a new pairing code from that Hermes instance. Your other instances stay connected.")
+                    Text("This iPhone will disconnect from \(name) and be removed from its device list. To connect again you'll need a new pairing code from that Hermes instance. Your other instances stay connected." + gateway.forgetWarning)
                 }
                 .padding(.top, LK.Spacing.lg)
-            LKSectionNote("Only this instance is removed from the phone; your others stay. Its chats stay on the instance.")
+            LKSectionNote("Only this instance is removed from this iPhone; your others stay. Its chats stay on the instance.")
         }
         .task(id: isConnected) { await loadUsage() }
         .refreshable { await loadUsage() }
@@ -357,7 +361,7 @@ private struct ComputerDetailView: View {
 
     private var troubleCard: some View {
         VStack(alignment: .leading, spacing: LK.Spacing.md) {
-            Text(InstanceWords.why(state) ?? "Looking for it on every address this phone knows.")
+            Text(InstanceWords.why(state) ?? "Looking for it on every address this iPhone knows.")
                 .font(LK.Typography.callout)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)

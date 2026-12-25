@@ -42,7 +42,8 @@ final class ArtifactWebController: NSObject, ObservableObject, WKNavigationDeleg
     var onLine: ((Int) -> Void)?
     var onComment: ((String) -> Void)?
     /// What the page now keeps in localStorage (after it changes; pages shown with `remembering`).
-    var onPageState: (([String: String]) -> Void)?
+    var onPageState: (([String: String]) -> Void)? { didSet { listeners += 1 } }
+    private var listeners = 0
     private let reportsErrors: Bool
     /// An error the page hit (its scripts, a diagram that wouldn't draw): only text comes across,
     /// to offer "Ask the agent to fix" (docs/artifacts.md). Nothing goes back into the page.
@@ -137,6 +138,15 @@ final class ArtifactWebController: NSObject, ObservableObject, WKNavigationDeleg
     /// Asks the page to report what it keeps now, if a change is still waiting (before closing).
     func saveNow() async {
         _ = try? await webView.evaluateJavaScript("window.__lekoraSaveNow && window.__lekoraSaveNow(); true")
+    }
+
+    /// The viewer closed: once the page's last change is saved, nobody listens any more. What listened holds the
+    /// viewer, which holds this: its web views stayed in memory, the page still running. (Not when the viewer
+    /// came back while that was being saved: it listens again.)
+    func close() async {
+        let mine = listeners
+        await saveNow()
+        if listeners == mine { onPageState = nil }
     }
 
     func pdf() async throws -> Data {
@@ -266,6 +276,8 @@ struct LKArtifactCard: View {
     #if canImport(UIKit)
     /// Draws a page, image, diagram or component for the card's preview (nil: no picture).
     var preview: (() async -> UIImage?)?
+    /// A picture that didn't come is asked for again when this turns true.
+    var connected = true
     #endif
     let open: () -> Void
 
@@ -277,10 +289,11 @@ struct LKArtifactCard: View {
     }
 
     #if canImport(UIKit)
-    init(artifact: ArtifactCard, fromUser: Bool, compact: Bool = false,
+    init(artifact: ArtifactCard, fromUser: Bool, compact: Bool = false, connected: Bool = true,
          preview: (() async -> UIImage?)?, open: @escaping () -> Void) {
         self.init(artifact: artifact, fromUser: fromUser, compact: compact, open: open)
         self.preview = preview
+        self.connected = connected
     }
     #endif
 
@@ -292,7 +305,7 @@ struct LKArtifactCard: View {
         } else {
             #if canImport(UIKit)
             if let preview, ["html", "svg", "mermaid", "react"].contains(artifact.kind) {
-                ArtifactPreviewImage(card: artifact, load: preview)
+                ArtifactPreviewImage(card: artifact, connected: connected, load: preview)
             }
             #endif
         }
@@ -565,7 +578,11 @@ struct ArtifactViewer: View {
                 }
                 await load(nil)
             }
-            .onDisappear { Task { [web] in await web.saveNow() } }
+            .onDisappear {
+                linesPage.onLine = nil
+                linesPage.onComment = nil
+                Task { [web] in await web.close() }
+            }
             .onChange(of: linesPage.loads) { _, _ in showMarks() }
             .onChange(of: comments) { _, _ in
                 saveDrafts()
@@ -1269,16 +1286,22 @@ struct CommentSheet: View {
                 }
                 .lkSoftCard(padding: 16)
                 LKSectionNote("Comments wait here until you send them all to \(agentName) together.")
+            }
+            .toolbar {
+                // Up here: over the keyboard it would sit right against Save.
                 if !target.isNew {
-                    LKSecondaryButton("Delete Comment…", systemImage: "trash", role: .destructive) { confirmingDelete = true }
-                        .confirmationDialog("Delete this comment?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-                            Button("Delete", role: .destructive) {
-                                delete()
-                                dismiss()
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Delete Comment…", systemImage: "trash", role: .destructive) { confirmingDelete = true }
+                            .tint(LK.Palette.danger)
+                            .confirmationDialog("Delete this comment?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+                                Button("Delete", role: .destructive) {
+                                    delete()
+                                    dismiss()
+                                }
+                            } message: {
+                                Text("\(agentName) hasn't seen it yet.")
                             }
-                        } message: {
-                            Text("\(agentName) hasn't seen it yet.")
-                        }
+                    }
                 }
             }
             .lkBottomBar {
@@ -1326,6 +1349,30 @@ private struct ArtifactQuote: View {
     }
 }
 
+/// While it's written in, a page's field stays in sight above the page's bottom bar, also as it grows.
+private struct StaysAboveBar: ViewModifier {
+    /// The field's `.id`.
+    let id: String
+    let writing: Bool
+    let text: String
+
+    func body(content: Content) -> some View {
+        ScrollViewReader { scroll in
+            content
+                .onChange(of: writing) { _, now in
+                    guard now else { return }
+                    Task {
+                        try? await Task.sleep(nanoseconds: 400_000_000)  // the keyboard is up by then
+                        withAnimation(.snappy) { scroll.scrollTo(id, anchor: .bottom) }
+                    }
+                }
+                .onChange(of: text) { _, _ in
+                    if writing { scroll.scrollTo(id, anchor: .bottom) }
+                }
+        }
+    }
+}
+
 /// Every comment, an optional note, and Send: one structured message to the agent.
 struct ReviewSheet: View {
     let title: String
@@ -1341,6 +1388,7 @@ struct ReviewSheet: View {
     @State private var changing: CommentTarget?
     @State private var sending = false
     @State private var pendingDelete: CommentDraft?
+    @FocusState private var writingNote: Bool
 
     var body: some View {
         NavigationStack {
@@ -1353,7 +1401,9 @@ struct ReviewSheet: View {
                     TextField(typeSize.isAccessibilitySize ? "A note (optional)" : "Anything about it as a whole? (optional)",
                               text: $note, axis: .vertical)
                         .lineLimit(2...6)
+                        .focused($writingNote)
                         .lkSoftCard(padding: 16)
+                        .id("note")
                 }
             }
             .lkBottomBar {
@@ -1369,6 +1419,7 @@ struct ReviewSheet: View {
                     .disabled(sending)
                 }
             }
+            .modifier(StaysAboveBar(id: "note", writing: writingNote, text: note))
             .sheet(item: $changing) { target in
                 CommentSheet(target: target, agentName: agentName, newest: newest) { text in
                     comments.keep(target, text: text)

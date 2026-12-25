@@ -190,7 +190,7 @@ public final class HostsModel: ObservableObject {
         let outcome = await client.forgetHost()
         remove(client)
         if outcome == .hostUnreachable {
-            return "This phone forgot \(name), but couldn't reach it to remove this phone from its list. Running `hermes lekora devices` where it runs can revoke it."
+            return "This iPhone forgot \(name), but couldn't reach it to remove this iPhone from its list. Running `hermes lekora devices` where it runs can revoke it."
         }
         return nil
     }

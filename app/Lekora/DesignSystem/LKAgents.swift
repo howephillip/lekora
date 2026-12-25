@@ -13,7 +13,6 @@ public struct LKAgentAvatar: View {
     private let palette: Int?
     private let size: CGFloat
     private let working: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// - Parameters:
     ///   - id: the agent's profile id (decides its look and rhythm).
@@ -29,13 +28,34 @@ public struct LKAgentAvatar: View {
 
     public var body: some View {
         let look = LKAgentLook(id: id, palette: palette)
-        TimelineView(.animation(paused: reduceMotion)) { context in
-            let motion = LKAgentMotion(look: look, working: working,
-                                       time: reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate)
-            LKBot(look: look, motion: motion, size: size)
+        LKMoving { time in
+            LKBot(look: look, motion: LKAgentMotion(look: look, working: working, time: time ?? 0), size: size)
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
+    }
+}
+
+/// Something that keeps moving by itself: drawn 24 times a second (every frame for each face on screen kept
+/// the iPhone warm), and standing still with Reduce Motion on or while the app isn't in front.
+struct LKMoving<Content: View>: View {
+    private let fps: Double
+    private let paused: Bool
+    private let content: (TimeInterval?) -> Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+
+    /// - content: what it looks like at a moment, in seconds; nil with Reduce Motion: its resting look.
+    init(fps: Double = 24, paused: Bool = false, @ViewBuilder content: @escaping (TimeInterval?) -> Content) {
+        self.fps = fps
+        self.paused = paused
+        self.content = content
+    }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / fps, paused: paused || reduceMotion || scenePhase != .active)) { context in
+            content(reduceMotion ? nil : context.date.timeIntervalSinceReferenceDate)
+        }
     }
 }
 

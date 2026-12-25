@@ -8,12 +8,15 @@ final class SkillSaver: ObservableObject {
 
     /// The version each agent's copy is expected to be: the one you opened, or a newer one you've seen since.
     private var seen: [String: String] = [:]
+    /// What was last sent for each agent: found there, it's your own save, not someone's newer version.
+    private var sent: [String: String] = [:]
 
     /// Copies that aren't the version you started from. Looked at before anything is saved.
     func newer(than opened: String, saving file: String, name: String, for ids: [String], on gateway: GatewayClient) async throws -> Newer {
         var out: Newer = []
         for id in ids {
             let now = try await gateway.skill(name, for: id).content
+            if now == sent[id] { seen[id] = now }
             if now != file, now != seen[id] ?? opened { out.append((id, now)) }
         }
         return out
@@ -23,6 +26,7 @@ final class SkillSaver: ObservableObject {
     func replace(_ newer: Newer) { for one in newer { seen[one.id] = one.content } }
 
     func save(_ file: String, over opened: String, name: String, for id: String, on gateway: GatewayClient) async throws {
+        sent[id] = file
         try await gateway.saveSkill(content: file, name: name, category: nil, create: false, for: id, base: seen[id] ?? opened)
     }
 
@@ -129,7 +133,7 @@ struct SkillEditorView: View {
                 }
                 .onAppear(perform: start)
                 .sheet(item: $clash) { clash in
-                    EditClashSheet(what: "This skill", clashes: Self.clashes(clash.newer, mine: clash.mine, name: gateway.agentName)) { kept in
+                    EditClashSheet(what: "This skill", copies: true, clashes: Self.clashes(clash.newer, mine: clash.mine, name: gateway.agentName)) { kept in
                         settle(clash, newerStays: kept)
                     }
                 }
@@ -373,7 +377,7 @@ struct SkillEditorView: View {
         saver.replace(clash.newer.filter { !kept.contains($0.id) })
         let rest = owners.filter { !kept.contains($0) }
         guard !rest.isEmpty else {
-            saved("Kept the newer version")
+            saved("Kept what was there")
             return dismiss()
         }
         saving = true

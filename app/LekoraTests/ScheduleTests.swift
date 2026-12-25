@@ -361,6 +361,30 @@ final class ScheduleTests: XCTestCase {
         XCTAssertNotNil(form.onto(now, opened: opened, newer: []).changes(from: now).schedule)
     }
 
+    func testYourOwnLostSaveIsntSomeoneElsesChange() throws {
+        let opened = try job("a")
+        var sent = ScheduleForm(opened)
+        sent.name = "Mine"
+        XCTAssertNil(sent.since(sent, opened: opened, now: opened), "it didn't arrive")
+        XCTAssertNil(sent.since(sent, opened: opened, now: try job("a", ["name": "Theirs"])), "someone wrote over it: asked about")
+        // It arrived, and someone changed something else since.
+        let now = try job("a", ["name": "Mine", "prompt": "Their words"])
+        XCTAssertEqual(sent.since(sent, opened: opened, now: now)?.changes(from: now).isEmpty, true, "nothing left to send")
+        var later = sent
+        later.name = "Mine, again"
+        XCTAssertEqual(later.since(sent, opened: opened, now: now)?.changes(from: now), ScheduleChanges(name: "Mine, again"))
+        XCTAssertEqual(ScheduleForm(opened).since(sent, opened: opened, now: now)?.changes(from: now), ScheduleChanges(name: "a"),
+                       "going back to the old name is a change too")
+    }
+
+    func testTheSameModelFromAnotherProviderIsAnotherChoice() throws {
+        let opened = try job("a", ["model": "gpt-x", "provider": "openai"])
+        var sent = ScheduleForm(opened)
+        sent.provider = "openrouter"
+        XCTAssertNil(sent.since(sent, opened: opened, now: opened), "it isn't there yet")
+        XCTAssertNotNil(sent.since(sent, opened: opened, now: try job("a", ["model": "gpt-x", "provider": "openrouter"])))
+    }
+
     func testAPickedModelTakesItsProviderAlong() throws {
         var form = ScheduleForm(try job("a"))
         form.model = "gpt-x"

@@ -37,6 +37,24 @@ public enum VoiceWaveform {
     }
 }
 
+/// How far a voice note has played, 0…1: 20 times a second. On its own, so only that note is drawn again, not
+/// the whole chat (docs/voice.md).
+@MainActor
+public final class VoicePosition: ObservableObject {
+    @Published public fileprivate(set) var value: Double = 0
+    /// For a note that isn't the one playing.
+    static let still = VoicePosition()
+}
+
+/// A recording's length and newest levels, 20 times a second: only the recording bar follows them.
+@MainActor
+public final class RecordingMeter: ObservableObject {
+    /// Length so far (including earlier parts of the same note).
+    @Published public fileprivate(set) var elapsed: TimeInterval = 0
+    /// The newest levels (0…1), for the live waveform.
+    @Published public fileprivate(set) var levels: [Double] = []
+}
+
 /// Records one voice note at a time (AAC in .m4a), as in Messages: tap to start, stop to
 /// review, record more onto the end, then send or throw away. Live levels for the waveform.
 @MainActor
@@ -49,10 +67,9 @@ public final class VoiceRecorder: ObservableObject {
     }
 
     @Published public private(set) var isRecording = false
-    /// Length so far (including earlier parts of the same note).
-    @Published public private(set) var elapsed: TimeInterval = 0
-    /// The newest levels (0…1), for the live waveform.
-    @Published public private(set) var levels: [Double] = []
+    public let meter = RecordingMeter()
+    private var elapsed: TimeInterval { get { meter.elapsed } set { meter.elapsed = newValue } }
+    private var levels: [Double] { get { meter.levels } set { meter.levels = newValue } }
     @Published public private(set) var draft: Draft?
     /// True while a stopped part is being joined onto the note.
     @Published public private(set) var isFinishing = false
@@ -103,20 +120,28 @@ public final class VoiceRecorder: ObservableObject {
 
     private func sample() {
         guard let recorder, isRecording else { return }
+        guard recorder.isRecording else {  // the 10-minute limit, or a phone call: its time reads 0 from now on
+            Task { await stop() }
+            return
+        }
         recorder.updateMeters()
         allLevels.append(VoiceWaveform.level(fromDecibels: recorder.averagePower(forChannel: 0)))
         levels = Array(allLevels.suffix(60))
         elapsed = (draft?.duration ?? 0) + recorder.currentTime
-        if !recorder.isRecording { Task { await stop() } }  // reached the 10-minute limit
     }
 
     /// Stops recording: the note (with any earlier parts) becomes the draft to review.
     public func stop() async {
         guard let recorder else { return }
         let part = recorder.url
-        let partLength = recorder.currentTime
+        let byItself = !recorder.isRecording
+        let seen = max(recorder.currentTime, elapsed - (draft?.duration ?? 0))
+        if byItself { isFinishing = true }
+        defer { isFinishing = false }
         stopRecorder()
-        guard partLength >= 0.3 else {  // a slip of the finger adds nothing
+        var inFile: TimeInterval?
+        if byItself { inFile = try? await AVURLAsset(url: part).load(.duration).seconds }
+        guard let partLength = Self.length(seen: seen, inFile: inFile, byItself: byItself) else {
             try? FileManager.default.removeItem(at: part)
             return
         }
@@ -127,12 +152,41 @@ public final class VoiceRecorder: ObservableObject {
         }
         // More recorded onto the end: the note stays shown (Send waits) while the parts are joined.
         isFinishing = true
-        defer { isFinishing = false }
         let joined = (try? await Self.join(earlier.url, part)) ?? earlier.url
         try? FileManager.default.removeItem(at: part)
         if joined != earlier.url { try? FileManager.default.removeItem(at: earlier.url) }
         let length = (try? await AVURLAsset(url: joined).load(.duration).seconds) ?? (earlier.duration + partLength)
         draft = Draft(url: joined, duration: length, waveform: VoiceWaveform.bars(allLevels))
+    }
+
+    /// How long the stopped part is; nil when there's nothing worth keeping. Stopped by you, a part under 0.3 s is a
+    /// slip of the finger. One that stopped by itself is always kept if it has any sound.
+    nonisolated static func length(seen: TimeInterval, inFile: TimeInterval?, byItself: Bool) -> TimeInterval? {
+        let length = max(seen, inFile.flatMap { $0.isFinite ? $0 : nil } ?? 0)
+        return length >= (byItself ? 0.001 : 0.3) ? length : nil
+    }
+
+    /// Leaving the chat: the note so far (recording stops), to be put back later. Its file stays where it is.
+    func setAside() async -> Draft? {
+        await stop()
+        while isFinishing { try? await Task.sleep(nanoseconds: 50_000_000) }
+        defer {
+            draft = nil
+            allLevels = []
+            levels = []
+            elapsed = 0
+        }
+        return draft
+    }
+
+    /// A note set aside earlier, or one that couldn't be sent.
+    func putBack(_ note: Draft) {
+        guard draft == nil, !isRecording else { return }
+        draft = note
+        // As many levels as were measured (20 a second), so recording more onto the end keeps its shape.
+        let each = max(1, Int(note.duration * 20) / max(note.waveform.count, 1))
+        allLevels = note.waveform.flatMap { Array(repeating: $0, count: each) }
+        elapsed = note.duration
     }
 
     /// Hands over the finished note (named for the chat) and clears it.
@@ -203,7 +257,9 @@ public final class VoicePlayer: NSObject, ObservableObject, AVAudioPlayerDelegat
     @Published public private(set) var currentId: String?
     @Published public private(set) var isPlaying = false
     /// 0…1 through the current one.
-    @Published public private(set) var progress: Double = 0
+    /// (Reading it doesn't follow it: views follow `position`, see `LKVoiceFollowing`.)
+    public private(set) var progress: Double { get { position.value } set { position.value = newValue } }
+    public let position = VoicePosition()
     /// The note whose audio this iPhone couldn't play (shown, instead of a silent "playing").
     @Published public private(set) var failedId: String?
 

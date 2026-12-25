@@ -593,6 +593,75 @@ final class KanbanTests: XCTestCase {
         XCTAssertEqual(host.kanbanTasks.first?["status"] as? String, "ready")
     }
 
+    /// A task, its comments and its history, as an opened task shows them.
+    private func opened(_ status: String, comments: [KanbanComment] = [], events: [KanbanEvent] = []) -> KanbanTaskResult {
+        KanbanTaskResult(board: "default", task: KanbanCard(id: "t_1", title: "Pick a venue", status: status), comments: comments,
+                         runs: [], parents: [], children: [], events: events)
+    }
+
+    func testATaskWentOnOnlyAfterTheAnswer() {
+        let answer = KanbanComment(id: 2, author: "user", body: "Yes", created_at: 100)
+        func event(_ kind: String, _ at: Double) -> KanbanEvent { KanbanEvent(id: 1, kind: kind, created_at: at, summary: "") }
+        XCTAssertTrue(TaskWords.wentOn(opened("running"), since: answer))
+        XCTAssertTrue(TaskWords.wentOn(opened("blocked", events: [event("unblocked", 100), event("blocked", 160)]), since: answer))
+        XCTAssertFalse(TaskWords.wentOn(opened("blocked", events: [event("unblocked", 40), event("blocked", 60), event("commented", 100)]), since: answer),
+                       "it went on before, not since")
+        XCTAssertTrue(TaskWords.wentOn(opened("review", events: [event("review_reopened", 101)]), since: answer))
+    }
+
+    @MainActor
+    func testTheSameWordsDontAnswerTheNextQuestion() async throws {
+        let host = try FakeHost()
+        let gateway = try await connected(host)
+        defer { host.stop() }
+        host.kanbanTasks = [["id": "t_1", "title": "Pick a venue", "status": "blocked", "needs": "Lakeside?", "created_at": 1_794_800_000]]
+        let words = TaskWords("Yes", continues: true)
+        host.loseReplies = ["kanban.answer"]
+        let lost = await refusal { try await words.send(to: "t_1", on: "default", through: gateway) }
+        XCTAssertNotNil(lost)
+        // It arrived, the agent went on, and stopped with another question.
+        host.kanbanComments["t_1"]?[0]["author"] = "user"
+        host.kanbanTasks[0]["status"] = "blocked"
+        host.kanbanTasks[0]["needs"] = "Pay the deposit?"
+        host.kanbanEvents["t_1"] = [["id": 2, "kind": "unblocked", "created_at": 1_794_800_000, "summary": "Ready again"],
+                                    ["id": 3, "kind": "blocked", "created_at": 1_794_800_060, "summary": "Waiting"]]
+        let back = await gateway.comesBack()
+        XCTAssertTrue(back)
+        let now = try await gateway.kanbanTask("t_1", board: "default")
+        XCTAssertTrue(words.settled(by: now, on: gateway), "an open task clears them from the field")
+        let card = try await words.send(to: "t_1", on: "default", through: gateway)
+        XCTAssertTrue(words.askedAgain)
+        XCTAssertEqual(card.needs, "Pay the deposit?")
+        XCTAssertEqual(host.kanbanTasks.first?["status"] as? String, "blocked", "the new question still waits")
+        XCTAssertEqual(host.received(type: "kanban.move").count, 0)
+
+        // Meant for this one too: a new answer.
+        try await TaskWords("Yes", continues: true).send(to: "t_1", on: "default", through: gateway)
+        XCTAssertEqual(host.kanbanComments["t_1"]?.count, 2)
+        XCTAssertEqual(host.kanbanTasks.first?["status"] as? String, "ready")
+    }
+
+    @MainActor
+    func testAnAnswerThatNeverMovedTheTaskOnStillDoes() async throws {
+        let host = try FakeHost()
+        let gateway = try await connected(host)
+        defer { host.stop() }
+        host.kanbanTasks = [["id": "t_1", "title": "Pick a venue", "status": "blocked", "created_at": 1_794_800_000]]
+        let words = TaskWords("Yes", continues: true)
+        host.loseReplies = ["kanban.answer"]
+        _ = await refusal { try await words.send(to: "t_1", on: "default", through: gateway) }
+        host.kanbanComments["t_1"]?[0]["author"] = "user"
+        host.kanbanTasks[0]["status"] = "blocked"
+        let back = await gateway.comesBack()
+        XCTAssertTrue(back)
+        let now = try await gateway.kanbanTask("t_1", board: "default")
+        XCTAssertFalse(words.settled(by: now, on: gateway))
+        try await words.send(to: "t_1", on: "default", through: gateway)
+        XCTAssertFalse(words.askedAgain)
+        XCTAssertEqual(host.kanbanTasks.first?["status"] as? String, "ready")
+        XCTAssertEqual(host.kanbanComments["t_1"]?.count, 1)
+    }
+
     @MainActor
     func testAnOpenTaskLoadsAgainWhenTheConnectionReturns() async throws {
         let host = try FakeHost()
@@ -633,6 +702,66 @@ final class KanbanTests: XCTestCase {
         XCTAssertEqual(keptMine.edit(from: now), KanbanEdit(body: "Mine"))
         XCTAssertEqual(mine.onto(now, opened: opened, newer: ["body"]).edit(from: now), KanbanEdit(), "nothing left to send")
         XCTAssertEqual(TaskWordsEdit(title: "Venue", body: "Theirs").clashes(opened: opened, now: now), [], "both made the same change")
+    }
+
+    func testYourOwnLostSaveIsntSomeoneElsesChange() {
+        let start = TaskWordsEdit(title: "Venue", body: "Find one"), sent = TaskWordsEdit(title: "Venue", body: "Mine")
+        XCTAssertEqual(start.after(nil, now: sent), start)
+        // It arrived: a further change is on top of it, and going back to the old words is one too.
+        let base = start.after(sent, now: sent)
+        XCTAssertEqual(TaskWordsEdit(title: "Venue", body: "Mine, again").clashes(opened: base, now: sent), [])
+        XCTAssertEqual(start.edit(from: base), KanbanEdit(body: "Find one"))
+        XCTAssertEqual(sent.edit(from: base), KanbanEdit(), "nothing left to send")
+        // It didn't.
+        XCTAssertEqual(start.after(sent, now: start), start)
+        // Someone wrote over it: still asked about.
+        let theirs = TaskWordsEdit(title: "Venue", body: "Theirs")
+        XCTAssertEqual(sent.clashes(opened: start.after(sent, now: theirs), now: theirs).map(\.id), ["body"])
+        // A newer description you never touched isn't put back.
+        let renamed = TaskWordsEdit(title: "Pick a venue", body: "Find one"), now = TaskWordsEdit(title: "Pick a venue", body: "Theirs")
+        XCTAssertEqual(renamed.edit(from: start.after(renamed, now: now)), KanbanEdit())
+    }
+
+    func testATitleIsComparedAsTheBoardKeepsIt() {
+        XCTAssertEqual(TaskWordsEdit(title: " Pick  a\nvenue ", body: ""), TaskWordsEdit(title: "Pick a venue", body: ""))
+    }
+
+    // MARK: - A task's model
+
+    func testAModelIsTickedWithItsProvider() {
+        let providers = [KanbanModelProvider(slug: "openrouter", name: "OpenRouter", models: ["gpt-x", "claude-y"]),
+                         KanbanModelProvider(slug: "openai", name: "OpenAI", models: ["gpt-x"])]
+        XCTAssertNil(TaskModelChoice(nil, provider: "openai"), "the agent's own")
+        XCTAssertNil(TaskModelChoice("", provider: ""))
+        XCTAssertEqual(TaskModelChoice("gpt-x", provider: "openai")?.isListed(in: providers), true)
+        XCTAssertNotEqual(TaskModelChoice("gpt-x", provider: "openai"), TaskModelChoice(model: "gpt-x", provider: "openrouter"))
+        XCTAssertEqual(TaskModelChoice("claude-y", provider: "openai")?.isListed(in: providers), false, "another provider has it")
+        XCTAssertEqual(TaskModelChoice("gpt-x", provider: nil)?.isListed(in: providers), false, "shown as it is, and it stays")
+    }
+
+    // MARK: - Stopping an agent's work
+
+    func testMovingOrArchivingARunningTaskAsksFirst() {
+        func name(_ id: String?) -> String? { id.map { $0.capitalized } }
+        let running = KanbanCard(id: "1", title: "Pick a venue", status: "running", assignee: "ada")
+        let other = KanbanCard(id: "2", title: "Book it", status: "running", assignee: "bo")
+        let waiting = KanbanCard(id: "3", title: "Pay", status: "todo", assignee: "cy")
+        func ask(_ tasks: [KanbanCard], _ status: String) -> TaskStop? { TaskStop.question(tasks, to: status, in: board([]), name: name) }
+        XCTAssertNil(ask([waiting], "ready"), "nobody is stopped")
+        XCTAssertNil(ask([waiting], KanbanBoard.archived))
+        XCTAssertNil(ask([running], "running"))
+        let move = ask([running], "ready")
+        XCTAssertEqual(move, TaskStop(title: "Stop Ada?", words: "Ada is working on “Pick a venue” now. Moving it to Ready stops that work.",
+                                      button: "Stop and Move"))
+        let archive = ask([waiting, running, other], KanbanBoard.archived)
+        XCTAssertTrue(archive?.title.contains("Ada") == true && archive?.title.contains("Bo") == true)
+        XCTAssertTrue(archive?.words.contains("2 of these tasks") == true && archive?.words.contains("Archiving them stops that work.") == true)
+        XCTAssertEqual(archive?.button, "Stop and Archive")
+        // What it waits for is asked in the same question.
+        XCTAssertEqual(TaskStop.waitingTitle(move), "Stop Ada?")
+        XCTAssertEqual(TaskStop.waitingTitle(nil), "What Is It Waiting For?")
+        XCTAssertEqual(KanbanBoard.moveTitle("ready", from: "running", in: board([])), "Move to Ready…")
+        XCTAssertEqual(KanbanBoard.moveTitle(KanbanBoard.archived, from: "running", in: board([])), "Archive…")
     }
 
     // MARK: - Giving a task to someone else

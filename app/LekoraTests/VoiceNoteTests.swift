@@ -20,7 +20,7 @@ final class VoiceNoteTests: XCTestCase {
 
         let recording = FileManager.default.temporaryDirectory.appendingPathComponent("Voice note test.m4a")
         try Data("aac audio".utf8).write(to: recording)
-        try await gateway.sendVoiceNote(at: recording, duration: 3.4, waveform: [0.2, 0.9, 0.4])
+        try gateway.sendVoiceNote(at: recording, duration: 3.4, waveform: [0.2, 0.9, 0.4])
 
         let sent = await waitUntil { host.sentVoice.count == 1 }
         XCTAssertTrue(sent)

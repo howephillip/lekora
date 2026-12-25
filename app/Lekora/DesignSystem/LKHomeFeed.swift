@@ -371,7 +371,7 @@ public struct LKAgentCircle: View {
 
     private let content: Content
     private let size: CGFloat
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     public init(_ content: Content, size: CGFloat = 60) {
         self.content = content
@@ -413,7 +413,7 @@ public struct LKAgentCircle: View {
                 .foregroundStyle(lit ? .primary : .secondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
-                .frame(maxWidth: size + 20)
+                .frame(maxWidth: typeSize.isAccessibilitySize ? 180 : size + 20)  // large names stay whole
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
@@ -426,9 +426,8 @@ public struct LKAgentCircle: View {
     @ViewBuilder
     private var ring: some View {
         if lit {
-            TimelineView(.animation(paused: !content.working || reduceMotion)) { context in
-                let turn = content.working && !reduceMotion
-                    ? (context.date.timeIntervalSinceReferenceDate * 72).truncatingRemainder(dividingBy: 360) : 0
+            LKMoving(paused: !content.working) { time in
+                let turn = content.working ? ((time ?? 0) * 72).truncatingRemainder(dividingBy: 360) : 0
                 Circle()
                     .strokeBorder(AngularGradient(colors: [look.top, look.bottom, look.top.opacity(content.working ? 0.25 : 1), look.top],
                                                   center: .center), lineWidth: 3)
@@ -458,6 +457,7 @@ public struct LKComposeButton: View {
             Image(systemName: symbol)
                 .font(.title2.weight(.semibold))
                 .foregroundStyle(LK.Palette.onAccent)
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge)  // stays inside its circle
                 .frame(width: 60, height: 60)
                 .contentShape(Circle())
         }

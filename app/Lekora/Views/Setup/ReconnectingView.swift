@@ -39,6 +39,9 @@ public struct ReconnectingView: View {
         .scrollBounceBehavior(.basedOnSize)
         .animation(LK.Motion.respecting(reduceMotion, LK.Motion.appear), value: gateway.state)
         .animation(LK.Motion.respecting(reduceMotion, LK.Motion.appear), value: slow)
+        .onChange(of: trouble?.title) { _, title in
+            if let title { LKSpoken.now(title) }
+        }
         .lkBottomBar {
             if failed || trouble != nil {
                 LKPrimaryButton(isWorking ? "Trying…" : "Try Again", systemImage: "arrow.clockwise") {
@@ -77,7 +80,7 @@ public struct ReconnectingView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("This phone will stop connecting to it and ask it to remove this phone from its device list. To connect again you'll need a new pairing code from that Hermes instance.")
+                Text("This iPhone will stop connecting to it and ask it to remove this iPhone from its device list. To connect again you'll need a new pairing code from that Hermes instance." + gateway.forgetWarning)
             }
             .padding(.top, LK.Spacing.xl)
     }
@@ -131,7 +134,7 @@ enum ReconnectWords {
     }
 
     static func looking(slow: Bool) -> String {
-        slow ? "Still looking. On slow Wi-Fi this can take up to 15 seconds."
+        slow ? "Still looking. On slow \(InstanceWords.wifi) this can take up to 15 seconds."
              : "Looking for it on every address this iPhone knows."
     }
 
@@ -146,14 +149,14 @@ enum ReconnectWords {
                                words: "What answered isn't the \(name) this iPhone was paired with: its security certificate doesn't match. If you reinstalled Lekora there, forget this instance and pair again with a new code.",
                                networkMightHelp: false)
             }
-            if reason.hasPrefix("Handshake rejected") {
+            if reason == GatewayClient.connectionRefused {
                 return Trouble(title: "It Didn't Accept This iPhone",
                                words: "If trying again doesn't help, forget this instance and pair again with a new code.",
                                networkMightHelp: false)
             }
             if reason.hasPrefix("Can't reach") {
                 return Trouble(title: "Can't Reach It Right Now",
-                               words: "Check that the machine Hermes runs on is on, and that this iPhone is on the same Wi-Fi or on Tailscale. You're still paired.")
+                               words: "Check that the machine Hermes runs on is on, and that this iPhone is on the same \(InstanceWords.wifi) or on Tailscale. You're still paired.")
             }
             return Trouble(title: "Couldn't Connect", words: reason)
         case .probing, .pairing, .connecting, .connected:
@@ -175,11 +178,11 @@ struct LKTailscaleHelp: View {
     var body: some View {
         Group {
             if instanceOnTailscale && !onTailscale {
-                help("Away from home? This phone isn't on Tailscale right now. Turn it on, then try again.") {
+                help("Away from home? This iPhone isn't on Tailscale right now. Turn it on, then try again.") {
                     LKPillButton("Turn On Tailscale", systemImage: "network") { Self.open(openURL) }
                 }
             } else if !instanceOnTailscale {
-                help("This instance can only be reached on its home network. To use Lekora anywhere, install Tailscale on your Hermes instance and this phone (same account); Lekora finds the new address by itself.") {
+                help("This instance can only be reached on its home network. To use Lekora anywhere, install Tailscale on the machine Hermes runs on and on this iPhone (same account); Lekora finds the new address by itself.") {
                     LKPillButton("Get Tailscale", systemImage: "arrow.down.app") { openURL(LKRoute.tailscaleAppStore) }
                 }
             }

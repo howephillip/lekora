@@ -101,7 +101,7 @@ struct McpAddView: View {
                     }
                 }
                 if offer.needs.contains(where: \.secret) {
-                    LKSectionNote("Keys are saved by Hermes on your Hermes instance, never on this phone, and aren't shown again.")
+                    LKSectionNote("Keys are saved by Hermes on your Hermes instance, never on this iPhone, and aren't shown again.")
                 }
             }
             if offer.signsIn { LKNotice(.info, "After adding it, you sign in to your account once. Every agent you pick uses it.") }

@@ -136,6 +136,20 @@ final class ArtifactPageMemoryTests: XCTestCase {
         try await Task.sleep(for: .seconds(1.5))
         XCTAssertNil(reported, "comparisons and other pages keep nothing")
     }
+
+    /// What listens holds the viewer, which holds the page: kept, a closed artifact stayed in memory, running.
+    func testClosingSavesTheLastChangeThenLetsGo() async throws {
+        let controller = ArtifactWebController(reportsErrors: true)
+        var reported: [String: String]?
+        controller.onPageState = { reported = $0 }
+        controller.show("<!doctype html><body><script>localStorage.setItem('count', '1');</script></body>",
+                        artifactId: "art_close", remembering: [:])
+        let loaded = await waitUntil(timeout: 60) { !controller.loading }
+        XCTAssertTrue(loaded)
+        await controller.close()
+        XCTAssertEqual(reported, ["count": "1"], "saved first")
+        XCTAssertNil(controller.onPageState)
+    }
 }
 
 /// The viewer stays on the artifact's own page (docs/artifacts.md, "Viewer").

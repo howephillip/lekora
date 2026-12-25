@@ -146,14 +146,18 @@ async def test_a_refusal_in_hermes_words(world):
 
 
 def test_hermes_words_in_every_language():
+    """An agent may speak another language than the default one: its confirmation counts, its refusals don't."""
     from agent import i18n
     languages = getattr(i18n, "SUPPORTED_LANGUAGES", None) or ["en"]
     for lang in languages:
         try:
-            said = t("gateway.model.switched", lang=lang, model="{}")
+            said = t("gateway.model.switched", lang=lang, model="x/pro")
         except TypeError:
             pytest.skip("this Hermes takes no language here")
-        assert "{}" in said and said.strip("{} `"), lang
+        assert hermes_switched(said + "\nProvider: OpenRouter"), lang
+        assert not hermes_switched(t("gateway.model.error_prefix", lang=lang, error="x")), lang
+        assert not hermes_switched(t("gateway.model.err_switch_failed", lang=lang, model="x/pro", error="e", current="y")), lang
+        assert not hermes_switched(t("gateway.model.switch_cancelled", lang=lang, model="y")), lang
 
 
 def test_switched_and_not():

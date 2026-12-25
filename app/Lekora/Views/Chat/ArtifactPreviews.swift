@@ -67,10 +67,11 @@ final class ArtifactPreviews: NSObject, WKNavigationDelegate {
         let key = "\(Self.series)\(gateway.savedHost?.instanceId ?? "x")-\(card.artifact_id)-v\(card.version)"
         if let image = memory.object(forKey: key as NSString) { return image }
         let file = folder.appendingPathComponent(key + ".png")
-        if let data = try? Data(contentsOf: file), let image = UIImage(data: data) {
+        if let image = await Self.read(file) {
             remember(image, key)
             return image
         }
+        if let image = memory.object(forKey: key as NSString) { return image }  // drawn while that was looked up
         if let since = unready[key], since.timeIntervalSinceNow > -60 { return nil }
         let me = UUID()
         waiting[key, default: []].insert(me)
@@ -196,9 +197,23 @@ final class ArtifactPreviews: NSObject, WKNavigationDelegate {
             unready[key] = Date()
             return .none
         }
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try? picture.pngData()?.write(to: file)
+        await Self.write(picture, to: file, in: folder)
         return .picture(picture)
+    }
+
+    /// Reading and writing pictures away from the main thread, so a chat doesn't hitch as its cards come in.
+    nonisolated private static func read(_ file: URL) async -> UIImage? {
+        await Task.detached(priority: .userInitiated) { () -> UIImage? in
+            guard let data = try? Data(contentsOf: file), let image = UIImage(data: data) else { return nil }
+            return image.preparingForDisplay() ?? image
+        }.value
+    }
+
+    nonisolated private static func write(_ picture: UIImage, to file: URL, in folder: URL) async {
+        await Task.detached(priority: .utility) {
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try? picture.pngData()?.write(to: file)
+        }.value
     }
 
     /// Until this page (not one before it) has loaded, at most 8 s.
@@ -224,7 +239,8 @@ final class ArtifactPreviews: NSObject, WKNavigationDelegate {
         switch kind {
         case "mermaid": ready = "!!document.querySelector('.mermaid svg')"
         case "react":
-            ready = "(document.getElementById('root')||{}).childElementCount > 0"
+            // Words alone count too: a component may draw only text.
+            ready = "(r => !!r && (r.childElementCount > 0 || r.textContent.trim() !== ''))(document.getElementById('root'))"
             stopped = "!!(document.getElementById('lekora-error')||{}).textContent"
         default: ready = "document.readyState === 'complete'"
         }

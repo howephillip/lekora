@@ -293,16 +293,15 @@ class Store:
         self._db.commit()
 
     def _create_received_messages(self) -> None:
-        existed = self._db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='received_messages'").fetchone()
         self._db.executescript(RECEIVED_MESSAGES)
-        if not existed:
-            # Messages saved before this table existed count too.
-            self._db.execute(
-                "INSERT OR IGNORE INTO received_messages (instance_id, profile_id, client_id, seq, received_at) "
-                "SELECT instance_id, profile_id, json_extract(payload_json, '$.client_id'), seq, created_at "
-                "FROM events WHERE event_type = 'chat.message' "
-                "AND json_extract(payload_json, '$.client_id') IS NOT NULL ORDER BY seq")
+        # Messages saved without their id being remembered count too: those from before this table existed, and
+        # those an older plugin saved after going back to it for a while. So at every start, from the last known on.
+        self._db.execute(
+            "INSERT OR IGNORE INTO received_messages (instance_id, profile_id, client_id, seq, received_at) "
+            "SELECT instance_id, profile_id, json_extract(payload_json, '$.client_id'), seq, created_at "
+            "FROM events WHERE seq > (SELECT COALESCE(MAX(seq), 0) FROM received_messages) "
+            "AND event_type = 'chat.message' "
+            "AND json_extract(payload_json, '$.client_id') IS NOT NULL ORDER BY seq")
         self._db.commit()
 
     def now(self) -> datetime:
@@ -542,20 +541,25 @@ class Store:
                 payload = {**payload, "session": session}
         with self._lock:
             now = _iso(self._clock())
-            cur = self._db.execute(
-                "INSERT INTO events (instance_id, profile_id, event_type, "
-                "payload_json, created_at, rev) VALUES (?,?,?,?,?,?)",
-                (self.instance_id, profile_id, event_type,
-                 json.dumps(payload), created_at or now, self._next_rev()),
-            )
-            seq = int(cur.lastrowid)
-            if event_type == "chat.message" and payload.get("client_id"):
-                # Together with the message: it's never saved without its id being remembered.
-                self._db.execute(
-                    "INSERT OR IGNORE INTO received_messages "
-                    "(instance_id, profile_id, client_id, seq, received_at) VALUES (?,?,?,?,?)",
-                    (self.instance_id, profile_id, str(payload["client_id"]), seq, now))
-            self._db.commit()
+            try:
+                cur = self._db.execute(
+                    "INSERT INTO events (instance_id, profile_id, event_type, "
+                    "payload_json, created_at, rev) VALUES (?,?,?,?,?,?)",
+                    (self.instance_id, profile_id, event_type,
+                     json.dumps(payload), created_at or now, self._next_rev()),
+                )
+                seq = int(cur.lastrowid)
+                if event_type == "chat.message" and payload.get("client_id"):
+                    # Together with the message: it's never saved without its id being remembered.
+                    self._db.execute(
+                        "INSERT OR IGNORE INTO received_messages "
+                        "(instance_id, profile_id, client_id, seq, received_at) VALUES (?,?,?,?,?)",
+                        (self.instance_id, profile_id, str(payload["client_id"]), seq, now))
+                self._db.commit()
+            except Exception:
+                # Nothing half-saved, which the next save would complete after the phone heard "not delivered".
+                self._db.rollback()
+                raise
             return seq
 
     def received_seq(self, client_id: str) -> Optional[int]:

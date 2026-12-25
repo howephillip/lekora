@@ -219,6 +219,17 @@ final class PromptCardTests: XCTestCase {
         XCTAssertEqual(LKPromptText.outcome(of: done, agentName: "Bruce").text, "Switched to claude-sonnet-5-5\non anthropic · always for Bruce")
     }
 
+    func testACardHermesConfirmedIsNotOnlyAsked() async throws {
+        let gateway = try await connected()
+        host.confirmsSwitches = true
+        host.ask(profile: "bruce", card: modelCard(), role: "model", text: "x")
+        _ = await waitUntil { gateway.timeline.entries.contains { $0.card?.kind == .model } }
+        let card = try XCTUnwrap(gateway.timeline.entries.first { $0.card?.kind == .model }?.card)
+        let (status, _) = try await gateway.pickModel(card, in: "bruce", model: "claude-sonnet-5-5", provider: "anthropic", scope: "session")
+        XCTAssertFalse(LKModelPickerSheet.onlyAsked(status))
+        XCTAssertEqual(gateway.timeline.entries.first { $0.card?.kind == .model }?.card?.status, "chosen", "the card itself still reads as chosen")
+    }
+
     func testExpensiveModelNeedsConfirming() async throws {
         let gateway = try await connected()
         host.ask(profile: "bruce", card: modelCard(warn: "Costs $75 per million tokens."), role: "model", text: "x")
