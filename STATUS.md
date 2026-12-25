@@ -22,7 +22,7 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 ## Built, waiting for your phone check: fast calls again after sending a photo (your report, 2026-12-25; specs: `docs/files.md`, `docs/voice.md`)
 - **What was wrong:** your agent took 31 to 51 seconds to start answering on a call. Hermes sends a chat's newest photos to the AI again with every reply, and that chat had a full-size 7.8 MB photo in it. Hearing you (1 s) and making the voice (0.5 s) were fine.
 - **Now:** agents get a small copy of each photo (that one: 180 KB), as Telegram does, in every chat and for every agent. Your chat keeps the original. The small copy also doesn't say where the photo was taken.
-- **Checked:** plugin 691 tests pass, real-Hermes tests 49 pass, and that photo made small on the instance itself. Only the plugin changed; the app stays as it is.
+- **Checked:** plugin 691 tests pass, real-Hermes tests 49 pass, and that photo made small on the instance itself. Only the plugin changed; the app stays as it is. It's on your instance, and Hermes' copy of the big photo was moved to its backups folder, so that chat is quick again too. **Try:** call your agent in the same chat; the call itself hasn't been timed since the fix.
 
 ## Built, waiting for your phone check: nothing you send gets lost, and safer links (2026-12-24, second update; specs: `docs/message-delivery.md`, `docs/kanban.md`)
 - **Messages, photos and voice notes** count as sent only once your Hermes instance has them. Until then they stay on the phone, also after quitting, and go out by themselves in order. If Lekora can't be sure one arrived, it says so, with Try Again and Delete. Nothing is sent twice by itself.
