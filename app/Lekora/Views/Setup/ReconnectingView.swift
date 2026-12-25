@@ -64,7 +64,7 @@ public struct ReconnectingView: View {
     }
 
     private var forgetButton: some View {
-        LKSecondaryButton("Forget This Instance", systemImage: "xmark.circle", role: .destructive) { confirmingForget = true }
+        LKSecondaryButton("Forget This Instance…", systemImage: "xmark.circle", role: .destructive) { confirmingForget = true }
             .dynamicTypeSize(...DynamicTypeSize.accessibility1)  // stays a button
             // On the button, so the question points at it.
             .confirmationDialog(
@@ -179,7 +179,7 @@ struct LKTailscaleHelp: View {
                     LKPillButton("Turn On Tailscale", systemImage: "network") { Self.open(openURL) }
                 }
             } else if !instanceOnTailscale {
-                help("This instance can only be reached on its home network. To use Lekora anywhere, install Tailscale on the Hermes machine and this phone (same account); Lekora finds the new address by itself.") {
+                help("This instance can only be reached on its home network. To use Lekora anywhere, install Tailscale on your Hermes instance and this phone (same account); Lekora finds the new address by itself.") {
                     LKPillButton("Get Tailscale", systemImage: "arrow.down.app") { openURL(LKRoute.tailscaleAppStore) }
                 }
             }

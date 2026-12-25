@@ -232,7 +232,7 @@ struct GroupEditorView: View {
         }
         .disabled(!isConnected)
         LKSectionNote(ChatSettingsWords.statusUpdatesNote(gateway.statusUpdates(for: group.key)))
-        LKSecondaryButton(busy == deleting ? deleting : "Delete Group", systemImage: "trash", role: .destructive) { confirmingDelete = true }
+        LKSecondaryButton(busy == deleting ? deleting : "Delete Group…", systemImage: "trash", role: .destructive) { confirmingDelete = true }
             .disabled(!isConnected || busy != nil)
             .dynamicTypeSize(...DynamicTypeSize.accessibility2)
             // On the button, so the question points at it.
@@ -491,11 +491,11 @@ enum GroupWords {
     /// Faces in a row: fewer as the text grows, so names stay whole.
     static func columns(_ size: DynamicTypeSize) -> Int { size.isAccessibilitySize ? 1 : size >= .xxLarge ? 2 : 3 }
 
-    /// A member's side of the group: its model, then how full its memory is and its tokens.
+    /// A member's side of the group: its model, then how full its chat is and its tokens.
     static func side(_ member: GroupDetails.Member?, asked: Bool, failed: Bool) -> [String] {
         guard let member else { return asked ? ["Nothing yet"] : failed ? [] : ["Asking Hermes…"] }
         let model = member.model?.components(separatedBy: "/").last.flatMap { $0.isEmpty ? nil : $0 }
-        let lines = [model, LKUsageText.context(member.usage),
+        let lines = [model, ChatSettingsWords.fullness(member.usage).map { ChatSettingsWords.full($0) },
                      LKUsageText.tokens(in: member.usage?.input_tokens, out: member.usage?.output_tokens).map { "Tokens: \($0)" }]
             .compactMap { $0 }
         return lines.isEmpty ? ["Nothing yet"] : lines
@@ -577,7 +577,7 @@ struct LKMentionSuggestions: View {
     }
 }
 
-/// Usage in words: "$0.15", "12k in · 2k out", "3% of 200k context".
+/// Usage in words: "$0.15", "12k in · 2k out".
 enum LKUsageText {
     static func cost(_ usd: Double?) -> String? {
         guard let usd else { return nil }
@@ -587,11 +587,6 @@ enum LKUsageText {
     static func tokens(in input: Int?, out output: Int?) -> String? {
         guard input != nil || output != nil else { return nil }
         return "\(short(input ?? 0)) in · \(short(output ?? 0)) out"
-    }
-
-    static func context(_ usage: ChatSettingsData.Usage?) -> String? {
-        guard let used = usage?.context_tokens, let total = usage?.context_length, total > 0 else { return nil }
-        return "\(Int((Double(used) / Double(total) * 100).rounded()))% of \(short(total)) context"
     }
 
     static func short(_ n: Int) -> String {

@@ -187,12 +187,7 @@ public enum KanbanBoard {
         }
     }
 
-    /// Hermes' priority is a number (higher first); 0 is ordinary.
-    public static func priorityLabel(_ priority: Int) -> String? {
-        priority == 0 ? nil : "P\(priority)"
-    }
-
-    /// Low, Normal, High, Urgent for Hermes' number.
+    /// Low, Normal, High, Urgent for Hermes' number (higher first; 0 is ordinary).
     public static func priorityName(_ priority: Int) -> String {
         switch priority {
         case ..<0: return "Low"
@@ -208,7 +203,7 @@ public enum KanbanBoard {
         switch effort {
         case nil: return "As the agent's"
         case "none": return "Off"
-        case "xhigh": return "Extra high"
+        case "xhigh": return "Extra High"
         case let effort?: return effort.prefix(1).uppercased() + effort.dropFirst()
         }
     }

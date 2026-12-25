@@ -46,8 +46,6 @@ final class KanbanTests: XCTestCase {
         XCTAssertEqual(KanbanBoard.duration(30), "under a minute")
         XCTAssertEqual(KanbanBoard.duration(125 * 60), "2 h 5 min")
         XCTAssertEqual(KanbanBoard.duration(3 * 86_400), "3 days")
-        XCTAssertNil(KanbanBoard.priorityLabel(0))
-        XCTAssertEqual(KanbanBoard.priorityLabel(3), "P3")
         let agents = [ProfileData(profile_id: "coder", name: "Coder", avatar: "terminal")]
         XCTAssertEqual(KanbanBoard.agentName("coder", among: agents), "Coder")
         XCTAssertEqual(KanbanBoard.agentName("gone", among: agents), "gone")

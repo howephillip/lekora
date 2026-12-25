@@ -39,7 +39,7 @@ For the next session picking up Lekora. Read `AGENTS.md` and `STATUS.md` first. 
 ### Unfinished or uncommitted
 - `docs/designs/icon/` and `tools/icon/` are **uncommitted on purpose**. They hold the rejected icon concepts and the drawing scripts. The owner said to keep them out of the repo. Keep them locally; don't commit them.
 - Old helper copies of the repo are in `.claude/worktrees/agent-*`. All 5 are fully merged with nothing uncommitted, so they're safe to remove (`git worktree remove …`).
-- `LKAgentRow` / `LKAgentChatList` in `DesignSystem/LKAgents.swift` are no longer used by Home. Only previews and the `LKHomeChats` tests use them. Remove them in a later tidy-up if wanted.
+- `LKChatLine` / `LKSourceTag` / `LKHomeChats` in `DesignSystem/LKAgents.swift` are no longer used by the app, only by one test (`PastChatsTests`). Remove them in a later tidy-up if wanted.
 - Rename limits:
   - It doesn't rename a Telegram forum topic (Hermes' own `/title` does).
   - A name the phone set stays in effect until the app restarts, even if the desktop renames it again meanwhile.

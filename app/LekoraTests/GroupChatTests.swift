@@ -147,7 +147,7 @@ final class GroupChatTests: XCTestCase {
         XCTAssertEqual(details.members.map(\.profile_id), ["coder", "writer"])
         XCTAssertEqual(details.members.first?.title, "Launch plan")
         XCTAssertEqual(details.totals.cost_usd, 0.12)
-        XCTAssertEqual(LKUsageText.context(details.members.first?.usage), "3% of 200k context")
+        XCTAssertEqual(ChatSettingsWords.full(ChatSettingsWords.fullness(details.members.first?.usage)), "This chat is 3% full")
     }
 
     func testUsageWords() {
@@ -345,7 +345,7 @@ final class GroupChatTests: XCTestCase {
         let gateway = try await connected()
         let details = try await gateway.groupDetails("g1")
         XCTAssertEqual(GroupWords.side(details.members[0], asked: true, failed: false),
-                       ["fast-model", "3% of 200k context", "Tokens: 12k in · 2k out"])
+                       ["fast-model", "This chat is 3% full", "Tokens: 12k in · 2k out"])
         XCTAssertEqual(GroupWords.side(details.members[1], asked: true, failed: false), ["Nothing yet"])
         XCTAssertEqual(GroupWords.side(nil, asked: false, failed: false), ["Asking Hermes…"])
         XCTAssertEqual(GroupWords.side(nil, asked: false, failed: true), [])

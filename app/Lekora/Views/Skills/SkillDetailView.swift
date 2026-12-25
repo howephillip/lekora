@@ -136,7 +136,7 @@ struct SkillDetailView: View {
                     .disabled(agent.essential == true)
                 if Self.canRemove(agent) {
                     Menu {
-                        Button("Remove from \(gateway.agentName(id))", systemImage: "trash", role: .destructive) { removing = [id] }
+                        Button("Remove from \(gateway.agentName(id))…", systemImage: "trash", role: .destructive) { removing = [id] }
                     } label: {
                         Image(systemName: "ellipsis").foregroundStyle(.secondary)
                             .dynamicTypeSize(...DynamicTypeSize.xxLarge)  // stays inside its place
@@ -210,7 +210,7 @@ struct SkillDetailView: View {
                 }
             }
             if removable.count > 1 {
-                Button("Remove from Everyone", systemImage: "trash", role: .destructive) { removing = removable }
+                Button("Remove from Everyone…", systemImage: "trash", role: .destructive) { removing = removable }
             }
         } label: {
             Label("More", systemImage: "ellipsis")

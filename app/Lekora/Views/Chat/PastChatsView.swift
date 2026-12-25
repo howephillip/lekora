@@ -1,3 +1,4 @@
+import QuickLook
 import SwiftUI
 
 /// All Chats (docs/chats.md, docs/continuity.md): an agent's conversations from every app (Lekora,
@@ -9,7 +10,7 @@ struct PastChatsView: View {
     @ObservedObject var gateway: GatewayClient
     let profileId: String
     let agentName: String
-    /// Opened on its own (the chat's "Earlier chats"), not pushed from Chat Settings.
+    /// Opened on its own (from the chat), not pushed from Chat Settings.
     var standalone = false
     /// From Home: the current chat opens the agent's Lekora chat instead of being read here.
     var openCurrent: (() -> Void)? = nil
@@ -60,7 +61,7 @@ struct PastChatsView: View {
             #endif
             .toolbar {
                 if standalone {
-                    ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
                 }
             }
             .navigationDestination(isPresented: Binding(get: { opened != nil }, set: { if !$0 { opened = nil } })) {
@@ -247,7 +248,7 @@ struct PastChatsView: View {
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             // Not `.destructive`: that takes the card away before the question is answered.
-            Button("Delete", systemImage: "trash") { pendingDelete = chat }
+            Button("Delete…", systemImage: "trash") { pendingDelete = chat }
                 .tint(LK.Palette.danger)
         }
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
@@ -423,6 +424,12 @@ struct ChatReaderView: View {
     @State private var pendingDelete: ChatSessionInfo?
     @State private var pendingRename: ChatSessionInfo?
     @State private var presence = Presence()
+    @State private var openedArtifact: ArtifactCard?
+    /// A file shown in Quick Look.
+    @State private var previewURL: URL?
+    /// The file or voice note on its way to the phone.
+    @State private var fetching: String?
+    @StateObject private var player = VoicePlayer()
     @Environment(\.dismiss) private var dismissReader
 
     /// Whether this page is still open, for work that ends after it's gone.
@@ -494,7 +501,17 @@ struct ChatReaderView: View {
         .deletingChats($pendingDelete, gateway: { _ in gateway }, profileId: profileId) { _ in dismissReader() }
         .renamingChats($pendingRename, gateway: { _ in gateway }, profileId: profileId)
         .onAppear { presence.open = true }
-        .onDisappear { presence.open = false }
+        .onDisappear {
+            presence.open = false
+            player.stop()
+        }
+        .quickLookPreview($previewURL)
+        #if os(iOS)
+        .fullScreenCover(item: $openedArtifact) { artifact in
+            ArtifactViewer(gateway: gateway, profileId: profileId, artifactId: artifact.artifact_id, agentName: agentName,
+                           title: artifact.title, sent: { toast = LKToast(text: "\(agentName) answers in its Lekora chat") })
+        }
+        #endif
         .task {
             await load()
             // New messages from the other app show up while it's open.
@@ -568,16 +585,90 @@ struct ChatReaderView: View {
         } else if let tree = message.delegation {
             LKDelegationCard(tree, agentName: agentName, nameFor: gateway.agentName, stop: nil)
         } else if let artifact = message.artifact {
-            LKArtifactCard(artifact: artifact, fromUser: fromUser) {}
+            LKArtifactCard(artifact: artifact, fromUser: fromUser) { openedArtifact = artifact }
+            words(message)
         } else if let review = message.review, !review.isEmpty {
-            LKReviewCard(artifact: message.about, comments: review) {}
+            LKReviewCard(artifact: message.about, comments: review) { openedArtifact = message.about }
+            words(message)
         } else {
-            let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let shown = !text.isEmpty ? message.text
-                : message.voice != nil ? "🎤 Voice note" + (message.transcript.map { ": \($0)" } ?? "")
-                : (message.files?.isEmpty == false ? "📎 " + (message.files ?? []).map(\.name).joined(separator: ", ") : "")
-            if !shown.isEmpty {
-                LKMessageBubble(shown, from: fromUser ? .user : .agent)
+            if let about = message.about {
+                LKArtifactChip(artifact: about) { openedArtifact = about }
+            }
+            if let voice = message.voice {
+                voiceNote(voice, in: message)
+            } else {
+                if let files = message.files, !files.isEmpty { attached(files, to: message) }
+                words(message)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func words(_ message: ChatMessageData) -> some View {
+        if !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            LKMessageBubble(message.text, from: message.role == "user" ? .user : .agent)
+        }
+    }
+
+    @ViewBuilder
+    private func voiceNote(_ voice: VoiceDetails, in message: ChatMessageData) -> some View {
+        let fromUser = message.role == "user"
+        if let file = message.files?.first {
+            let id = "\(message.seq)"
+            LKVoiceBubble(voice, fromUser: fromUser, transcript: message.transcript ?? message.text,
+                          isPlaying: player.currentId == id && player.isPlaying,
+                          progress: player.currentId == id ? player.progress : 0,
+                          loading: fetching == id,
+                          note: player.failedId == id ? "This iPhone can't play it" : nil,
+                          onToggle: { play(file, as: id) },
+                          onSeek: { seek(file, as: id, to: $0) })
+        } else {
+            let heard = message.transcript ?? message.text
+            LKMessageBubble(heard.isEmpty ? "Voice note" : "Voice note: \(heard)", from: fromUser ? .user : .agent)
+        }
+    }
+
+    /// Audio plays right here; photos and other files open in Quick Look (as in the chat).
+    @ViewBuilder
+    private func attached(_ files: [ChatFile], to message: ChatMessageData) -> some View {
+        let fromUser = message.role == "user"
+        ForEach(files.filter { $0.kind == "audio" }) { file in
+            let id = "\(message.seq)-\(file.id)"
+            LKAudioFileBubble(file, fromUser: fromUser,
+                              isPlaying: player.currentId == id && player.isPlaying,
+                              progress: player.currentId == id ? player.progress : 0,
+                              loading: fetching == id,
+                              onToggle: { play(file, as: id) },
+                              onSeek: { seek(file, as: id, to: $0) })
+        }
+        let others = files.filter { $0.kind != "audio" }
+        if !others.isEmpty {
+            LKMessageFiles(others, fromUser: fromUser, opening: fetching,
+                           load: { file in try? await gateway.fileURL(for: file) },
+                           open: { file in fetch(file, as: file.file_id) { previewURL = $0 } })
+        }
+    }
+
+    private func play(_ file: ChatFile, as id: String) {
+        fetch(file, as: id) { player.toggle(id: id, url: $0) }
+    }
+
+    private func seek(_ file: ChatFile, as id: String, to fraction: Double) {
+        fetch(file, as: id) { player.seek(id: id, url: $0, to: fraction) }
+    }
+
+    /// The file on the phone, fetched first if it isn't here yet; says so if it can't be.
+    private func fetch(_ file: ChatFile, as id: String, then use: @escaping (URL) -> Void) {
+        if let here = gateway.cachedFileURL(file) { return use(here) }
+        fetching = id
+        Task {
+            defer { if fetching == id { fetching = nil } }
+            do {
+                let url = try await gateway.fileURL(for: file)
+                // Gone back, or something else tapped meanwhile: it doesn't open by itself.
+                if presence.open, fetching == id { use(url) }
+            } catch {
+                toast = LKToast(text: "Couldn't open \(file.name): \(error.localizedDescription)")
             }
         }
     }
@@ -669,6 +760,8 @@ struct ChatRenaming: ViewModifier {
     /// For chats without one (older plugins): the agent it belongs to.
     var profileId: String?
     var renamed: (ChatSessionInfo, String) -> Void = { _, _ in }
+    /// How to rename it, when not by its id alone (Chat Settings: a new chat may not be saved yet).
+    var rename: ((ChatSessionInfo, String) async throws -> Void)?
     @State private var name = ""
     @State private var failure: String?
 
@@ -716,6 +809,7 @@ struct ChatRenaming: ViewModifier {
         }
         Task {
             do {
+                if let rename { return try await rename(chat, wanted) }
                 let stored = try await client.renameChat(chat.session_id, to: wanted, in: agent)
                 renamed(chat, stored)
             } catch let error as HostError {
@@ -731,7 +825,8 @@ extension View {
     /// Asks for a new name for `pending` (filled in with its current one), then renames it everywhere.
     func renamingChats(_ pending: Binding<ChatSessionInfo?>, gateway: @escaping (ChatSessionInfo) -> GatewayClient?,
                        profileId: String? = nil,
-                       renamed: @escaping (ChatSessionInfo, String) -> Void = { _, _ in }) -> some View {
-        modifier(ChatRenaming(pending: pending, gateway: gateway, profileId: profileId, renamed: renamed))
+                       renamed: @escaping (ChatSessionInfo, String) -> Void = { _, _ in },
+                       rename: ((ChatSessionInfo, String) async throws -> Void)? = nil) -> some View {
+        modifier(ChatRenaming(pending: pending, gateway: gateway, profileId: profileId, renamed: renamed, rename: rename))
     }
 }

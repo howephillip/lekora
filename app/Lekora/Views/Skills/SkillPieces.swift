@@ -375,7 +375,7 @@ enum LKSkillText {
         case "execution": return "Runs programs"
         case "traversal": return "Reaches files outside its own folder"
         case "supply_chain": return "Downloads other software"
-        case "privilege_escalation": return "Asks for more control of the machine"
+        case "privilege_escalation": return "Asks for more control of the Hermes instance"
         case "credential_exposure": return "Has a password or key written in it"
         default: return nil
         }

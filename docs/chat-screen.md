@@ -10,11 +10,11 @@ Owner: "I would rather see the voice mode on the main chat view for ease of acce
 - **"…"**:
   - **Model**, with its name under it: straight to the model list (`model-picker.md`). The chip button that did this is gone from the bar.
   - **Voice Style**: Plain Voice or Personality Voice, a tick on the current one. It changes only the style, as in Chat Settings: if voice replies are off they stay off, and a short message says so. Not shown for an agent without a Hermes voice.
-  - **New Chat**: straight away, no question (owner's decision). The old chat stays in Past Chats. Only while the agent is working it asks first (**Stop and Start New** / **Keep Working**), because Hermes stops that work at once. If it can't start, a message says why.
-  - **Past Chats** and **Chat Settings**.
+  - **New Chat**: straight away, no question (owner's decision). The old chat stays in All Chats. Only while the agent is working it asks first (**Stop and Start New** / **Keep Working**), because Hermes stops that work at once. If it can't start, a message says why.
+  - **All Chats** and **Chat Settings**.
 - **The agent** (tap: Chat Settings): its bot, its name, and under it the model. The name is always whole. When there's little room (a long name, unread count, small iPhone, large text), the real width decides, in this order: the model is shortened or left out (it's in "…"), the name goes on two lines, then smaller. **Offline**, the amber **Auto** badge (at its smallest just the amber symbol) and the instance's name (with several) stay.
 - **Unread count** (other agents with new replies): a small number between the back button and the agent. It used to be a button-sized circle of its own, which on a small iPhone (375 points wide) left no room for the agent: iOS then hid its name.
-- **Offline:** Call, voice, Model, Voice Style, New Chat and Past Chats are dimmed; Chat Settings opens.
+- **Offline:** Call, voice, Model, Voice Style, New Chat and All Chats are dimmed; Chat Settings opens.
 - **Groups:** just the group; tapping it opens its name and members.
 - **Background:** the plain canvas of every other page, not the teal wash.
 

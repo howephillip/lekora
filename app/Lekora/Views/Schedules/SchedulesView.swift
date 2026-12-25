@@ -202,7 +202,7 @@ struct SchedulesView: View {
         // Like Messages (owner, 2026-11-17): swipe left for Delete (asked first) and Run Now.
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             // Not `.destructive`: that takes the row away before the question is answered.
-            Button { deleting = job.key } label: { Label("Delete", systemImage: "trash") }
+            Button { deleting = job.key } label: { Label("Delete…", systemImage: "trash") }
                 .tint(LK.Palette.danger)
             if job.canRun {
                 Button { run(job) } label: { Label("Run Now", systemImage: "play.fill") }

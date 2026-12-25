@@ -409,19 +409,23 @@ struct LKMenuRow<Choices: View>: View {
     let title: String
     let symbol: String
     let value: String
+    /// What it does, in a line under its name.
+    var words: String?
     var tint: Color?
     let choices: Choices
 
-    init(_ title: String, _ symbol: String, value: String, tint: Color? = nil, @ViewBuilder choices: () -> Choices) {
+    init(_ title: String, _ symbol: String, words: String? = nil, value: String, tint: Color? = nil,
+         @ViewBuilder choices: () -> Choices) {
         self.title = title
         self.symbol = symbol
+        self.words = words
         self.value = value
         self.tint = tint
         self.choices = choices()
     }
 
     var body: some View {
-        Menu { choices } label: { LKFactLabel(title: title, symbol: symbol, value: value, tint: tint, glyph: "chevron.up.chevron.down") }
+        Menu { choices } label: { LKFactLabel(title: title, symbol: symbol, words: words, value: value, tint: tint, glyph: "chevron.up.chevron.down") }
             .buttonStyle(.plain)
     }
 }
@@ -429,6 +433,7 @@ struct LKMenuRow<Choices: View>: View {
 private struct LKFactLabel: View {
     let title: String
     let symbol: String
+    var words: String?
     let value: String
     let tint: Color?
     let glyph: String
@@ -439,10 +444,10 @@ private struct LKFactLabel: View {
         HStack(spacing: LK.Spacing.md) {
             Image(systemName: symbol).foregroundStyle(tint ?? LK.Palette.accent).frame(width: iconWidth)
             if typeSize.isAccessibilitySize {
-                VStack(alignment: .leading) { Text(title); valueText }
+                VStack(alignment: .leading) { name; valueText }
                 Spacer(minLength: 0)
             } else {
-                Text(title)
+                name
                 Spacer(minLength: LK.Spacing.sm)
                 valueText
             }
@@ -450,9 +455,21 @@ private struct LKFactLabel: View {
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // words stay whole
         .foregroundStyle(.primary)
+        .padding(.vertical, words == nil ? 0 : 8)
         .frame(minHeight: 48)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+    }
+
+    private var name: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+            if let words {
+                Text(words).font(LK.Typography.caption).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     private var valueText: some View {

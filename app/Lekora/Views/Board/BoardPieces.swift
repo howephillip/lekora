@@ -723,9 +723,6 @@ struct BoardEditSheet: View {
                         }
                     }
                     .lkSoftCard()
-                    if let problem { LKNotice(.warning, problem) }
-                    LKPrimaryButton(board == nil ? "Make Board" : "Save") { save() }
-                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || busy)
                     if let board {
                         if !board.current {
                             LKSecondaryButton("Make It the Main Board", systemImage: "star") { run { try await gateway.useBoard(board.slug) } }
@@ -733,13 +730,18 @@ struct BoardEditSheet: View {
                                 .font(LK.Typography.footnote).foregroundStyle(.secondary)
                         }
                         if board.slug != "default" {
-                            LKSecondaryButton("Archive Board", systemImage: "archivebox", role: .destructive) { confirmingArchive = true }
+                            LKSecondaryButton("Archive Board…", systemImage: "archivebox", role: .destructive) { confirmingArchive = true }
                         }
                     }
                 }
                 .padding(LK.Spacing.lg)
             }
             .background(LK.Canvas.page.ignoresSafeArea())
+            .lkBottomBar {
+                if let problem { LKNotice(.warning, problem) }
+                LKPrimaryButton(board == nil ? "Make Board" : "Save") { save() }
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || busy)
+            }
             .navigationTitle(board == nil ? "New Board" : "Edit Board")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
