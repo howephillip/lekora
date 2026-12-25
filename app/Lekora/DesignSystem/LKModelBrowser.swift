@@ -1031,6 +1031,7 @@ struct LKModelDetail: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // names stay whole
         .padding(.vertical, 10)
         .frame(minHeight: 56)
         .contentShape(Rectangle())
