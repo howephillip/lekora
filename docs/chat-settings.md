@@ -11,8 +11,8 @@ Tap the agent (avatar and name) at the top of a chat to open **Chat Settings**. 
 - **All of <agent>'s Chats:** Personality, Approvals (Ask Me / Smart / Never Ask), Show Reasoning, Tools. Saved for that agent only.
 - **Voice** (`voice.md`):
   - Voice Replies: Off / To My Voice Notes / Always.
-  - Voice: the voice replies are spoken in. With a Hermes voice that's its service (or the one Direct Voice uses), and a tap opens Direct Voice. Without one it's the iPhone voice, and a tap opens the iPhone voices. A note says when the speaker under a text reply uses another voice.
-  - More Voice Options: everything else (style, voice personality, direct voice, the speaker's voice, the iPhone voice and its speed).
+  - Voice: the voice replies are spoken in. With a Hermes voice that's its service (or the one chosen on the Voice page), and a tap opens the Voice page, the only way in. Without one it's the iPhone voice, and a tap opens the iPhone voices. A note says when the speaker under a text reply uses another voice.
+  - More Voice Options: everything else (style, voice personality, the speaker's voice, the iPhone voice and its speed).
 - **Fix This Chat:** Retry Last Message, Undo Last Turn (asks first), Compress. The sheet closes and Hermes answers in the chat.
 - **When something's off:** a change that didn't work goes back and a short message at the bottom says why. A value Hermes can't report shows "Unknown" ("…" while it's being asked); the rest keep working. Not connected: a line at the top says so, and what needs Hermes is dimmed.
 

@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// More Voice Options › Direct Voice (docs/voice.md §4): where the agent's voice comes from
-/// when Lekora talks to the voice service itself, streaming the sound while it's made. Saved on
+/// Chat Settings › Voice, for an agent with a Hermes voice ("direct voice", docs/voice.md §4): where
+/// its voice comes from when Lekora talks to the voice service itself, streaming the sound while it's made. Saved on
 /// the Hermes instance; a key typed here is kept there and never shown again.
 struct DirectVoiceView: View {
     @ObservedObject var gateway: GatewayClient
@@ -21,12 +21,17 @@ struct DirectVoiceView: View {
     /// The page is closed: a sample that arrives now isn't played.
     @State private var left = false
     @StateObject private var player = VoicePlayer()
+    /// Back with something unsaved: asks first.
+    @State private var askingToLeave = false
+    /// Goes back once what's being saved is saved.
+    @State private var leaving = false
     @FocusState private var typing: Bool
+    @Environment(\.dismiss) private var dismiss
 
     private var source: String { settings?.source ?? "auto" }
     private var provider: String? { ["fish", "elevenlabs", "openai"].contains(source) ? source : nil }
     private var typedKey: String { newKey.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var unsaved: Bool { settings != nil && (settings != info?.settings || !typedKey.isEmpty) }
+    private var unsaved: Bool { DirectVoiceWords.unsaved(settings, saved: info?.settings, key: typedKey) }
 
     private var isConnected: Bool {
         if case .connected = gateway.state { return true }
@@ -43,7 +48,7 @@ struct DirectVoiceView: View {
                     from("fish", "Your Fish Audio voice")
                     from("elevenlabs", "Your ElevenLabs voice")
                     from("openai", "OpenAI, Kokoro, or any service that works like it")
-                    from("off", "\(agentName)'s Hermes voice, a sentence at a time")
+                    from("off", "\(agentName)'s Hermes voice, each sentence once it's ready")
                 }
                 if let note = DirectVoiceWords.note(settings.source, agentName: agentName, streaming: info?.hermes_streaming) {
                     LKSectionNote(note)
@@ -52,9 +57,9 @@ struct DirectVoiceView: View {
                 if let provider { key(provider) }
                 sample
             } else if let failure {
-                LKEmpty.failed("Couldn't Load Direct Voice", failure) { Task { await load() } }
+                LKEmpty.failed("Couldn't Load the Voice", failure) { Task { await load() } }
             } else if !isConnected {
-                LKEmpty.notConnected("Direct Voice is", gateway.savedHost?.instanceName)
+                LKEmpty.notConnected("\(agentName)'s voice is", gateway.savedHost?.instanceName)
             } else {
                 LKLoading()
             }
@@ -66,8 +71,26 @@ struct DirectVoiceView: View {
                     .disabled(saving || !isConnected)
             }
         }
-        .navigationTitle("Direct Voice")
+        .navigationTitle("Voice")
         .navigationBarTitleDisplayMode(.inline)
+        // Nothing is dropped by going back, swiping back or pulling the sheet down.
+        .navigationBarBackButtonHidden(unsaved || saving)
+        .interactiveDismissDisabled(unsaved || saving)
+        .toolbar {
+            if unsaved || saving {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { back() } label: { Image(systemName: "chevron.backward") }
+                        .accessibilityLabel("Back")
+                }
+            }
+        }
+        .alert("Save your changes?", isPresented: $askingToLeave) {
+            Button("Save") { save(thenLeave: true) }
+            Button("Discard", role: .destructive) { dismiss() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(DirectVoiceWords.leaving(withKey: !typedKey.isEmpty))
+        }
         .sensoryFeedback(.selection, trigger: source)
         .sensoryFeedback(.success, trigger: saves)
         .lkToast($toast, above: unsaved ? 84 : 12)
@@ -192,10 +215,16 @@ struct DirectVoiceView: View {
         return false
     }
 
-    private func save(clearingKey: Bool = false) {
+    private func back() {
+        typing = false
+        if saving { leaving = true } else { askingToLeave = true }
+    }
+
+    private func save(clearingKey: Bool = false, thenLeave: Bool = false) {
         guard let sent = settings, !saving, addressIsFine else { return }
         typing = false
         saving = true
+        leaving = thenLeave
         let typed = typedKey
         // An empty field leaves the saved key alone; "Forget Saved Key" clears it.
         let key = provider.flatMap { provider -> (provider: String, value: String)? in
@@ -208,7 +237,10 @@ struct DirectVoiceView: View {
                 if typedKey == typed || clearingKey { newKey = "" }
                 saves += 1
                 toast = LKToast(text: clearingKey ? "Key forgotten" : "Saved")
+                if leaving, !unsaved { dismiss() }
+                leaving = false
             } catch {
+                leaving = false
                 toast = LKToast(text: VoiceWords.notSaved(error, connected: isConnected))
             }
         }
@@ -238,8 +270,18 @@ struct DirectVoiceView: View {
     }
 }
 
-/// Direct Voice's words.
+/// The Voice page's words.
 enum DirectVoiceWords {
+    /// Something here isn't on the instance yet.
+    static func unsaved(_ now: DirectVoiceSettings?, saved: DirectVoiceSettings?, key: String) -> Bool {
+        now != nil && (now != saved || !key.isEmpty)
+    }
+
+    /// Says that a key was typed, never the key itself.
+    static func leaving(withKey: Bool) -> String {
+        withKey ? "What you changed and the key you typed aren't saved yet." : "What you changed isn't saved yet."
+    }
+
     /// An address the plugin can't use; empty means OpenAI's own.
     static func addressProblem(_ settings: DirectVoiceSettings) -> String? {
         let address = settings.openai.base_url.trimmingCharacters(in: .whitespacesAndNewlines)

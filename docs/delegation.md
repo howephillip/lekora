@@ -8,6 +8,8 @@
 - **The chat is never blocked (owner, 2026-11-19).** The card only shows. The agent stays free to talk while the work runs; results reach it the way Hermes already delivers them (board updates and sub-agent results wake the agent), and it tells the user in the chat.
 - Handoffs from one chat within two minutes share a card. The card updates live, is the same on every phone, and survives reconnects and app restarts (a saved chat item). After a Hermes restart, board tasks are followed again (they live on in Hermes); sub-agents that were working show **Stopped**.
 
+- **Look (2026-12-24):** a soft card like the others in the chat, and the opened work is a page in Home's look: where it's at first, then Open in Board and Stop, the task, and what came back.
+
 ## How it works (plugin)
 - **Board handoffs**, from the board itself (every 3 seconds): a new task whose origin is one of the agent's Lekora conversations (`session_id`, `created_by`) goes to that agent's chat; a task whose creator is a followed task (`creator_task_id` in its `created` event) goes under it. Followed tasks are re-read each time (status, assignee, last history line, result). The `post_tool_call` hook also catches a `kanban_create` from a Lekora chat the moment it happens. Tasks made elsewhere (terminal, other apps) aren't shown.
 - **Sub-agents**, from Hermes' official hooks: `subagent_start` (row), `post_tool_call` with a sub-agent's id (`sa-…`: a step, and "doing now"), `subagent_stop` (ending, report, duration; Hermes fires it when the batch ends, so in between a sub-agent shows **Finishing**). Hermes' running list refreshes them every second while any work.

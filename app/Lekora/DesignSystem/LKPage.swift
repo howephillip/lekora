@@ -293,11 +293,11 @@ struct LKChip: View {
                     Image(systemName: symbol).imageScale(.small).foregroundStyle(tint)
                 }
                 Text(title).fontWeight(.semibold).lineLimit(1)
-                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // one line, whole
                 if let count {
                     Text("\(count)").monospacedDigit().foregroundStyle(.secondary)
                 }
             }
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // one line, whole
             .font(LK.Typography.subheadline)
             .foregroundStyle(.primary)
             .padding(.horizontal, 14)
@@ -373,7 +373,8 @@ struct LKHeadRow<Heading: View, Action: View>: View {
     var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack { heading; Spacer(); button }
-            VStack(alignment: .leading, spacing: LK.Spacing.xs) { heading; button }
+            // A button wider than the card gets smaller words, not cut ones.
+            VStack(alignment: .leading, spacing: LK.Spacing.xs) { heading; button.minimumScaleFactor(0.5) }
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }

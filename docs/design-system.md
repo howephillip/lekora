@@ -25,6 +25,7 @@ Following Apple's guidance, **Liquid Glass is for the control layer** that float
 | `LKTextField` (`.surface` in forms, `.glass` in bars) | Text input |
 | `LKStatusBadge` (connected / connecting / offline / problem) | Connection state on the Reconnecting screen. Not used in chat: "connected" is the normal state and needs no badge. |
 | `LKMessageBubble` (user / agent, sending / failed) | Chat content |
+| `LKPromptCard`, `LKDelegationCard` (heading `LKCardHead`, trouble `LKCardProblem`) | Cards in the chat: approvals, questions, choices, delegated work |
 | `LKComposer` | Message bar: glass field + send button in one `GlassEffectContainer`, placed with `safeAreaBar` so messages scroll under it with the system edge blur |
 | `LKBlockingProgress` | "Forgetting host…" style overlays |
 
