@@ -36,10 +36,18 @@ Agents make web pages, documents, code and images that open in the app as their 
 - An older version, an error the page hit, a selected line and waiting comments show as small cards over the page, each with one main button (Restore, Ask <agent> to Fix, Comment, Review & Send).
 - **Comment, Review, Ask to Change and Versions** are pages of cards with their main button at the bottom. Deleting a comment asks first.
 
+## Nothing lost, nothing overwritten (2026-12-24)
+- **Edit Myself** saves over the version it was opened on. If the agent (or another phone) saved a newer one meanwhile, nothing is saved: your text stays, a card says which version came in, and only **Save Mine as Newest** saves it. The other version stays under Versions. If yet another one comes before you tap, it asks again.
+- **Typed words stay.** While there's something typed in Ask to Change, a comment or the review note, swiping down doesn't close the page and Cancel asks first. The review note is kept with the draft comments on this phone; tapping a comment in the review changes it on top of the review and comes back to it.
+- **Draft comments remember the version they were made on.** One from an older version says so ("On version 1") in the review, in the comment and on the lines. The message sent ends with that fact, e.g. "Comments made on version 2." (or which lines on which version, when they differ), because the plugin's own heading names the newest version. Nothing changed in the plugin. Drafts kept by an earlier Lekora still load; their version isn't known, so none is named.
+- **Show Changes** compares only when there is a version before the one shown: version 1 shows as itself, with its line tools. If the version before can't be loaded, it says so and turns the switch off.
+- **Pictures:** only a finished drawing is kept. One that didn't get ready shows the symbol and is tried again after a minute, or on reconnecting while the list is open. Pictures kept before this change are thrown away once. At most about 64 MB stays in memory, a drawing whose card has been scrolled past is skipped, and the hidden page is emptied after each picture.
+
 ## Protocol
 `protocol.md` §18.
 
 ## Tests
+Nothing lost (2026-12-24): app `ArtifactKeepingTests` (a newer version is never overwritten without the choice, only finished pictures kept, a drawing nobody waits for skipped, version 1 not compared, old drafts load, the version in the message).
 In Home's look (2026-12-24): app `ArtifactListTests` (search, kinds, when and who, first lines read once and kept); looked at in the simulator with a fake Hermes in dark, light and the largest text.
 Previews and new kinds (simulator, iOS 27.0, real plugin, 2026-11-15): card pictures of a page, a diagram and a component, coloured first lines of code; the diagram and component drawn and working; version arrows, Show Changes, Copy; a broken page's real error and Ask to Fix. Plugin `test_cards_carry_a_preview_and_new_kinds`, `test_line_edits_and_find_replace`; app `ArtifactsPlusTests`.
 Comments (simulator, iOS 27.0, real plugin, an agent that echoes what it got): select a line and a range, comment, edit, drafts kept after closing, Review & Send, the review card, the agent's text with every comment in order and the quoted lines, Show Source on a web page. Plugin `test_a_review_sends_every_line_comment_together`; app `ArtifactCommentsTests`.
