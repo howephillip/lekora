@@ -495,6 +495,73 @@ final class MessageDeliveryTests: XCTestCase {
         }
     }
 
+    func testWhatIsStillHereGoesBelowWhatWasMissed() async throws {
+        for recent in [false, true] {
+            host.sendsRecent = false
+            let gateway = await connected()
+            gateway.disconnect()
+            await gateway.sendMessage("/approve")  // written offline: stays, not delivered
+            await gateway.sendMessage("Later")
+            host.say(profile: "atlas", text: "missed")
+            host.sendsRecent = recent
+            await gateway.resumeSavedSession()
+            let answered = await waitUntil { gateway.timeline.entries(for: "atlas").last?.text == "atlas says: Later" }
+            XCTAssertTrue(answered, "recent: \(recent)")
+            XCTAssertEqual(gateway.timeline.entries(for: "atlas").map(\.text),
+                           ["Hello", "Hi!", "missed", "/approve", "Later", "atlas says: Later"], "recent: \(recent)")
+            gateway.shutDown()
+            host.history = Array(host.history.prefix(2))
+            try? FileManager.default.removeItem(at: folder)
+        }
+    }
+
+    /// Reached, but it goes no further. A call asks whether to try again a few times a second.
+    func testATryThatFailsAtHelloWaitsBeforeTheNext() async throws {
+        let gateway = await connected()
+        gateway.disconnect()
+        XCTAssertTrue(gateway.retryDue)
+        host.dropsHello = true
+        await gateway.resumeSavedSession()
+        guard case .error = gateway.state else { return XCTFail("expected an error, got \(gateway.state)") }
+        XCTAssertTrue(gateway.lastTryFailed)
+        XCTAssertFalse(gateway.retryDue, "not straight away again")
+
+        host.dropsHello = false
+        await gateway.resumeSavedSession()
+        XCTAssertTrue(gateway.isOnline)
+        XCTAssertFalse(gateway.lastTryFailed)
+    }
+
+    func testAHelloNobodyAnswersIsGivenUp() async throws {
+        let gateway = await connected()
+        gateway.disconnect()
+        gateway.helloTimeout = 0.5
+        host.ignoresHello = true
+        let asked = Date()
+        await gateway.resumeSavedSession()
+        XCTAssertLessThan(Date().timeIntervalSince(asked), 10)
+        guard case .error(let reason) = gateway.state else { return XCTFail("expected an error, got \(gateway.state)") }
+        XCTAssertTrue(reason.hasPrefix("Can't reach"), reason)
+        XCTAssertFalse(gateway.retryDue)
+    }
+
+    func testAMessageWrittenWhileTheOutboxCantBeReadShowsOnce() async throws {
+        let first = await connected()
+        first.disconnect()
+        await first.sendMessage("Before")
+        first.saveCacheNow()
+        first.shutDown()
+        let file = folder.appendingPathComponent("outbox-\(host.instanceId).json").path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file)
+        let second = launch()
+        XCTAssertEqual(second.queuedCount, 0, "it can't be read yet")
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file)
+        await second.sendMessage("After", to: "atlas")
+        XCTAssertEqual(second.queuedCount, 2)
+        XCTAssertEqual(second.timeline.entries(for: "atlas").map(\.text), ["Hello", "Hi!", "Before", "After"])
+    }
+
     func testAnApprovalIsNeverSentLaterByItself() async throws {
         let gateway = await connected()
         host.losesMessages = true

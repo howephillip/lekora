@@ -45,7 +45,7 @@ Uses `pair.request`/`pair.response`, `hello`/`hello.ack`, `error`, and `device.u
 - **Never thrown out for being offline.** Whether the instance is restarting, the network is gone, or the app was relaunched without a connection, the agents list and every chat stay on screen from what's kept on the phone (messages, voice notes, files, artifacts' previews). The header says **Offline**; things that need the instance (model, starting a call) wait.
 - Only a **lost pairing** shows the reconnect screen: the instance's certificate changed, or it refused this phone (`pairingProblem`). A phone the instance no longer knows is forgotten, as before.
 - **Writing offline:** a message (text, photos, files, a voice note, an "ask to change" or a review) shows straight away with "Offline · sends when connected", is kept on the phone (it survives quitting the app), and goes out by itself, once, when the connection is back. How that's made sure, and what happens when it can't be: `message-delivery.md`.
-- **Back quickly:** every 5 s for the first two minutes offline (a gateway restart takes seconds), then every 30 s.
+- **Back quickly:** every 5 s for the first two minutes offline (a gateway restart takes seconds), then every 30 s. The same pause follows a try that finds the instance but fails, or gets no answer within 30 s, when it says hello.
 - Tests: `OfflineTests` (written offline, kept through a relaunch, sent once on connecting). Simulator (iOS 27.0, real plugin, the instance stopped and started): stayed in the chat and the list, offline message shown and kept through a force-quit, sent exactly once on reconnecting, back about 3–4 s after the instance came back, "Offline" fits the header.
 
 ## Slow links (owner's report, 2026-11-22)
