@@ -19,13 +19,27 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 >
 > **Handoff checked (2026-12-24, new session):** plugin 596 pass, app 306 pass; your instance is up and its plugin files match `main` exactly. Real-Hermes tests: 45 pass. The five approved exceptions that were missing from AGENTS.md (short replies; call model; skills switch; MCP servers; continuing chats) are now in it, at your OK.
 
+## Built, waiting for your phone check: nothing you send gets lost, and safer links (2026-12-24, second update; specs: `docs/message-delivery.md`, `docs/kanban.md`)
+- **Messages, photos and voice notes** count as sent only once your Hermes instance has them. Until then they stay on the phone, also after quitting, and go out by themselves in order. If Lekora can't be sure one arrived, it says so, with Try Again and Delete. Nothing is sent twice by itself.
+- **Approvals:** your answer goes to the command on the card you tapped, also with several waiting (needs the plugin of 2026-12-24 evening).
+- **The Board** asks before moving or archiving a task stops an agent at work; a cron job keeps its provider when its model isn't changed; your own save is no longer shown as someone else's change.
+- **Smoother and cooler:** less work while a reply comes in or a voice note plays; faces rest when the app isn't in front. A call closed while it starts stays closed (it could mute voice notes, or keep a paid voice running).
+- **Looks:** very large text and light mode tidied; a failed call has Call Again.
+- **Pairing links ask first.** Tapping a pairing link asks before connecting and says where it leads. If it would take the place of an instance you already have, it says so by name. Scanning and pasting in Lekora work as before.
+- **Links from agents:** only web, mail and phone links can be tapped in what an agent writes. Other links show as plain text.
+- **Forget** now also deletes this phone's copies of that instance's photos, files, voice notes and artifact pictures. Your other instances' stay, and so does everything on the instance itself.
+- **Artifacts stay on their own page.** Links still open in Safari, but a page can't swap itself for another website. A button that sends you elsewhere by script now does nothing.
+- **Left as it is:** an artifact's small picture still loads the page's online parts when its card comes into sight, before you open it. Limiting that would leave online images and fonts out of the pictures.
+- **Not checked:** not built, tests written but not run, nothing seen on screen (the pairing question over an open sheet or call needs a look). App only: no Hermes update needed.
+- **Checked:** all app tests, plugin tests (669) and 49 tests against real Hermes on your instance; two agents read the lost messages fix for mistakes. **Not checked on a phone:** all of the above; losing the connection for real; calls that lose the connection.
+- **Known:** chosen photos and an unsent recording are kept only while the app runs. If the agent is deleted from another phone, messages waiting for it stay hidden here.
+
 ## Built, waiting for your phone check: the new look on every screen (your request, 2026-12-24; list: `docs/look-rollout.md`)
 - **New look:** the side menu, Hermes Instances, Artifacts, Choose a Model, group chats, Manage Agents, calls, setup and pairing, Reconnecting, approval cards and the small pop-ups. With the parts below, every screen now matches Home.
 - **Calls:** the agent's face reacts, the state is in big words, Mute and End are large. Approvals and questions can be answered during the call.
-- **Safer approvals:** if two approvals wait at once, a call shows the one your answer goes to. Before this was fixed (never on your phone), the call screen could have shown one command and allowed another. In a chat with two waiting cards, answers go to the older one until the plugin fix below is in.
+- **Safer approvals:** if two approvals wait at once, a call shows the one your answer goes to. Before this was fixed (never on your phone), the call screen could have shown one command and allowed another. In chats, the plugin fix above does the same.
 - **Fixed along the way:** a chat opened from search for an agent that's off on this phone could write to another agent; tasks, comments and cron jobs added twice after a lost connection; your edits saved over someone's newer ones (it asks now); an open group closing on a reconnect; muting during "Connecting…" with Fish Live 3 not holding; the pairing code written to the phone's log.
 - **Checked:** app tests, plugin tests, and 45 tests against real Hermes on your instance; nine agents read the changes for mistakes. The side menu and instances were tried on screen in the simulator, and the other new pages were looked at in pictures. **Not checked:** pop-ups on screen, real sound, the camera, VoiceOver by ear.
-- **Known:** messages and voice notes sent at the moment the connection drops can still get lost. The fix is the next update (`docs/message-delivery.md`).
 
 ## Built, waiting for your phone check: Chat Settings, the chat's top bar, All Chats, Tools and voice (your request, 2026-12-24; specs: `docs/chat-settings.md`, `docs/chat-screen.md`, `docs/chats.md`, `docs/agent-tools.md`, `docs/voice.md`)
 - **Top of the chat:** Call, voice replies (one tap) and "…" side by side. "…" has the model, Voice Style, New Chat, All Chats and Chat Settings. Tapping the agent opens Chat Settings.
@@ -34,18 +48,10 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 - **Tools:** plain words, grouped, with Undo.
 - **New Chat** is one tap everywhere, but asks when the agent is working or waiting for your answer: Hermes would stop the work at once without asking. Before this, New Chat from Home could do that.
 - **Also fixed:** tapping the voice button right after opening a chat could wipe that agent's voice settings; voice turned off could come back during the same reply; the old chat's voice talked on after New Chat; a voice service address without "http://" sent your key to OpenAI; Undo asked twice; VoiceOver now reads the short messages at the bottom.
-- **One name per thing, and small annoyances:** "All Chats" everywhere; "Hermes instance" in setup and connection messages; Reasoning and Fast Mode say what they do, also in tasks. Artifacts, files and voice notes open in old chats. Done is always top right; Add Task, Save and Make Board stay at the bottom, in reach. "Delete…" wherever a question follows. Not yet built or tried on screen.
-- **Easier with VoiceOver, Voice Control, large text and Reduce Motion:** in a call, VoiceOver goes to an approval or question when it appears, and says when the call is reconnecting or failed and when that's over; it says why an answer didn't go through; Undo stays 20 seconds and it says where; small voice buttons are easier to hit and look the same. Not yet built or tried.
+- **One name per thing, and small annoyances:** "All Chats" everywhere; "Hermes instance" in setup and connection messages; Reasoning and Fast Mode say what they do, also in tasks. Artifacts, files and voice notes open in old chats. Done is always top right; Add Task, Save and Make Board stay at the bottom, in reach. "Delete…" wherever a question follows. Not tried on screen.
+- **Easier with VoiceOver, Voice Control, large text and Reduce Motion:** in a call, VoiceOver goes to an approval or question when it appears, and says when the call is reconnecting or failed and when that's over; it says why an answer didn't go through; Undo stays 20 seconds and it says where; small voice buttons are easier to hit and look the same. Not tried by ear.
 - **Checked (before the two lines above):** app tests 400 pass; three agents looked for mistakes; on screen against a stand-in Hermes: the top bar, New Chat while working (both answers), Chat Settings, Continue Here from there. Not checked: your real instance, real sound, VoiceOver by ear.
 - **App only:** no Hermes update needed. **Being fixed next:** some older chats can be missing when scrolling far down All Chats (search finds them); the full fix is in the plugin and needs an update at your OK.
-
-## Written, not built or tried yet: safety fixes from the security review (2026-12-24)
-- **Pairing links ask first.** Tapping a pairing link asks before connecting and says where it leads. If it would take the place of an instance you already have, it says so by name. Scanning and pasting in Lekora work as before.
-- **Links from agents:** only web, mail and phone links can be tapped in what an agent writes. Other links show as plain text.
-- **Forget** now also deletes this phone's copies of that instance's photos, files, voice notes and artifact pictures. Your other instances' stay, and so does everything on the instance itself.
-- **Artifacts stay on their own page.** Links still open in Safari, but a page can't swap itself for another website. A button that sends you elsewhere by script now does nothing.
-- **Left as it is:** an artifact's small picture still loads the page's online parts when its card comes into sight, before you open it. Limiting that would leave online images and fonts out of the pictures.
-- **Not checked:** not built, tests written but not run, nothing seen on screen (the pairing question over an open sheet or call needs a look). App only: no Hermes update needed.
 
 ## Cron Jobs, Skills, MCP and Analytics, rebuilt: you said they look good (2026-12-24; specs: `docs/scheduler.md`, `docs/skills.md`, `docs/mcp.md`, `docs/analytics.md`)
 - **Cron Jobs:** what needs a look comes first, then what's coming up by day with the time large, then paused and finished. Each job has a page with its next run, what the agent is asked, and its history. New Cron Job starts with "Describe It". Pause has Undo; swiping still gives Run Now and Delete.

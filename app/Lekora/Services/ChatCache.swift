@@ -327,6 +327,7 @@ public struct DeliveryStore: Sendable {
         let aside = "outbox-\(Self.safe(instanceId)).unreadable-"
         for file in (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         where file.lastPathComponent.hasPrefix(aside) { try? FileManager.default.removeItem(at: file) }
+        guard !Self.safe(instanceId).isEmpty else { return }  // would be the folder of every instance
         try? FileManager.default.removeItem(at: filesRoot.appendingPathComponent(Self.safe(instanceId), isDirectory: true))
     }
 
