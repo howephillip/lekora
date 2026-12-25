@@ -260,7 +260,7 @@ final class MultipleComputersTests: XCTestCase {
 
     func testWhatAnInstanceSays() {
         let on = GatewayConnectionState.connected(instanceName: "Pi", profileName: "Default")
-        XCTAssertEqual(InstanceWords.line(on, via: "wss://192.168.1.20:8790"), "Connected through home Wi-Fi")
+        XCTAssertEqual(InstanceWords.line(on, via: "wss://192.168.1.20:8790"), "Connected through home \(InstanceWords.wifi)")
         XCTAssertEqual(InstanceWords.line(on, via: "wss://100.90.1.2:8790"), "Connected through Tailscale")
         XCTAssertEqual(InstanceWords.line(on, via: nil), "Connected")
         XCTAssertEqual(InstanceWords.line(.error("x"), via: "wss://100.90.1.2:8790"), "Not connected")

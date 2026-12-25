@@ -76,6 +76,7 @@ private struct LKApprovalCard: View {
     @State private var askingReason = false
     @State private var reason = ""
     @State private var confirmingAlways = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -145,9 +146,9 @@ private struct LKApprovalCard: View {
     }
 
     private var buttons: some View {
-        // Side by side, or one under the other when they don't fit (large text).
+        // Side by side, or one under the other when they don't fit (large text). Large ones stand further apart.
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: LK.Spacing.md) { choices }
+            HStack(spacing: typeSize.isAccessibilitySize ? LK.Spacing.xl : LK.Spacing.md) { choices }
             VStack(alignment: .leading, spacing: LK.Spacing.lg) { choices }
         }
         .disabled(sending != nil)
@@ -352,6 +353,7 @@ private struct LKConfirmCard: View {
     @State private var sending: String?
     @State private var failure: String?
     @State private var confirmingAlways = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     @ViewBuilder
     private var choices: some View {
@@ -377,7 +379,7 @@ private struct LKConfirmCard: View {
                 }
                 if open {
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: LK.Spacing.md) { choices }
+                        HStack(spacing: typeSize.isAccessibilitySize ? LK.Spacing.xl : LK.Spacing.md) { choices }
                         VStack(alignment: .leading, spacing: LK.Spacing.lg) { choices }
                     }
                     .disabled(sending != nil)

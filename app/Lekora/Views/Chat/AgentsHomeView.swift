@@ -545,6 +545,7 @@ public struct AgentsHomeView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
         }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // clear of the compose button
         .frame(maxWidth: .infinity)
         .padding(.vertical, LK.Spacing.xxl)
     }

@@ -240,7 +240,7 @@ enum SetupWords {
 
     static func progress(_ state: GatewayConnectionState) -> (title: String, words: String)? {
         switch state {
-        case .probing: return ("Looking for Your Hermes Instance…", "Trying every address in the code. On slow Wi-Fi this can take a few seconds.")
+        case .probing: return ("Looking for Your Hermes Instance…", "Trying every address in the code. On slow \(InstanceWords.wifi) this can take a few seconds.")
         case .pairing: return ("Found It. Pairing…", "Introducing this iPhone to your Hermes instance.")
         case .connecting: return ("Paired. Connecting…", "Almost there.")
         case .connected, .disconnected, .error: return nil
@@ -432,7 +432,7 @@ struct LKReachGuide: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: LK.Spacing.md) {
-            way("At home", "wifi", KanbanBoard.ocean, "Join the same Wi-Fi as the machine Hermes runs on. If this iPhone asks about devices on your local network, tap Allow.")
+            way("At home", "wifi", KanbanBoard.ocean, "Join the same \(InstanceWords.wifi) as the machine Hermes runs on. If this iPhone asks about devices on your local network, tap Allow.")
             way("Anywhere", "network", LK.Palette.accent, "Install Tailscale on that machine and on this iPhone, signed in to the same account, then pair again. " +
                 (onTailscale ? "This iPhone is on Tailscale." : "This iPhone isn't on Tailscale right now."))
             LKPillButton(onTailscale ? "Open Tailscale" : "Turn On Tailscale", systemImage: "network") { LKTailscaleHelp.open(openURL) }

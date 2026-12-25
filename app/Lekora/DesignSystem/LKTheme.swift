@@ -39,6 +39,17 @@ public enum LK {
         /// The icon's apricot, for secondary highlights (not for text on white: decoration only).
         public static let warm = Color.lkAdaptive(light: (0.93, 0.58, 0.28), dark: (0.97, 0.67, 0.35))
 
+        /// Small words on the page and its cards: the system's grey in dark mode; darker in light mode, where
+        /// the system's is too pale for them (3.4:1 on a white card, this 5.7:1).
+        #if canImport(UIKit)
+        public static let quietText = Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark ? UIColor.secondaryLabel.resolvedColor(with: traits)
+                : UIColor(red: 0.40, green: 0.40, blue: 0.43, alpha: 1)
+        })
+        #else
+        public static let quietText = Color.secondary
+        #endif
+
         public static let success = Color.green
         public static let warning = Color.orange
         public static let danger = Color.red

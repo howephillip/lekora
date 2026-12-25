@@ -295,7 +295,7 @@ struct McpCustomView: View {
                 }
             }
             if byAddress {
-                LKSectionNote("A token is saved by Hermes on your Hermes instance, never on this phone, and isn't shown again.")
+                LKSectionNote("A token is saved by Hermes on your Hermes instance, never on this iPhone, and isn't shown again.")
             } else {
                 settingsCard
             }
@@ -333,7 +333,7 @@ struct McpCustomView: View {
             .mcpOneLine()
             .padding(.vertical, 8)
         }
-        LKSectionNote("If it needs a key or other settings. You can paste several at once, one NAME=value on each line. Hermes saves them on your Hermes instance, never on this phone, and they aren't shown again.")
+        LKSectionNote("If it needs a key or other settings. You can paste several at once, one NAME=value on each line. Hermes saves them on your Hermes instance, never on this iPhone, and they aren't shown again.")
     }
 
     private var offer: McpOffer {

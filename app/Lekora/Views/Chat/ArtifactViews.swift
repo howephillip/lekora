@@ -1257,16 +1257,22 @@ struct CommentSheet: View {
                 }
                 .lkSoftCard(padding: 16)
                 LKSectionNote("Comments wait here until you send them all to \(agentName) together.")
+            }
+            .toolbar {
+                // Up here: over the keyboard it would sit right against Save.
                 if !target.isNew {
-                    LKSecondaryButton("Delete Comment…", systemImage: "trash", role: .destructive) { confirmingDelete = true }
-                        .confirmationDialog("Delete this comment?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-                            Button("Delete", role: .destructive) {
-                                delete()
-                                dismiss()
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Delete Comment…", systemImage: "trash", role: .destructive) { confirmingDelete = true }
+                            .tint(LK.Palette.danger)
+                            .confirmationDialog("Delete this comment?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+                                Button("Delete", role: .destructive) {
+                                    delete()
+                                    dismiss()
+                                }
+                            } message: {
+                                Text("\(agentName) hasn't seen it yet.")
                             }
-                        } message: {
-                            Text("\(agentName) hasn't seen it yet.")
-                        }
+                    }
                 }
             }
             .lkBottomBar {
@@ -1314,6 +1320,30 @@ private struct ArtifactQuote: View {
     }
 }
 
+/// While it's written in, a page's field stays in sight above the page's bottom bar, also as it grows.
+private struct StaysAboveBar: ViewModifier {
+    /// The field's `.id`.
+    let id: String
+    let writing: Bool
+    let text: String
+
+    func body(content: Content) -> some View {
+        ScrollViewReader { scroll in
+            content
+                .onChange(of: writing) { _, now in
+                    guard now else { return }
+                    Task {
+                        try? await Task.sleep(nanoseconds: 400_000_000)  // the keyboard is up by then
+                        withAnimation(.snappy) { scroll.scrollTo(id, anchor: .bottom) }
+                    }
+                }
+                .onChange(of: text) { _, _ in
+                    if writing { scroll.scrollTo(id, anchor: .bottom) }
+                }
+        }
+    }
+}
+
 /// Every comment, an optional note, and Send: one structured message to the agent.
 struct ReviewSheet: View {
     let title: String
@@ -1329,6 +1359,7 @@ struct ReviewSheet: View {
     @State private var changing: CommentTarget?
     @State private var sending = false
     @State private var pendingDelete: CommentDraft?
+    @FocusState private var writingNote: Bool
 
     var body: some View {
         NavigationStack {
@@ -1341,7 +1372,9 @@ struct ReviewSheet: View {
                     TextField(typeSize.isAccessibilitySize ? "A note (optional)" : "Anything about it as a whole? (optional)",
                               text: $note, axis: .vertical)
                         .lineLimit(2...6)
+                        .focused($writingNote)
                         .lkSoftCard(padding: 16)
+                        .id("note")
                 }
             }
             .lkBottomBar {
@@ -1357,6 +1390,7 @@ struct ReviewSheet: View {
                     .disabled(sending)
                 }
             }
+            .modifier(StaysAboveBar(id: "note", writing: writingNote, text: note))
             .sheet(item: $changing) { target in
                 CommentSheet(target: target, agentName: agentName, newest: newest) { text in
                     comments.keep(target, text: text)

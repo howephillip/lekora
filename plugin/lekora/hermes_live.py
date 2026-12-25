@@ -39,8 +39,8 @@ class HermesLive:
         with _profile_runtime_scope(Path(self._home_of(profile_id)), hydrate_secrets=True):
             status = voice_live.resolve_gpt_live_status()
             if not status.get("available"):
-                raise LiveError("NO_KEY", "GPT-Live needs an OpenAI API key on the Hermes instance "
-                                          "(OPENAI_API_KEY in the agent's .env, or voice.gpt_live.api_key)")
+                # Shown beside GPT-Live in the call's menu, and when a call can't start (the setting: docs/live-calls.md).
+                raise LiveError("NO_KEY", "Needs an OpenAI key for this agent on your Hermes instance")
             key, base = voice_live._resolve_credentials(voice_live._live_section())
             session = voice_live.build_session_config(history or None)
         name = self._agent_name(profile_id)
