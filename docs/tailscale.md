@@ -7,12 +7,14 @@
 - **Can't-connect help** (Reconnecting screen, and Hermes Instances when offline):
   - If the instance has a Tailscale address and this phone isn't on Tailscale, the screen says so,
     with **Turn On Tailscale**. That opens the Tailscale app, or the App Store if it isn't installed.
+  - It isn't shown on Reconnecting when the network isn't the problem (another certificate, or the
+    instance refused this phone; 2026-12-24).
   - If the instance has no Tailscale address, it explains how to use Lekora away from home, with
     **Get Tailscale**.
 - **Route in use.** Hermes Instances shows how the phone is connected (Home network / Tailscale /
   Internet), and every address it knows, with the one in use ticked.
-- **Setup.** If pairing can't reach the instance, a short guide appears: the same Wi-Fi at home, or
-  Tailscale on both devices, with a button.
+- **Setup.** If pairing can't reach the instance, the card that says so has a short guide: At Home (the
+  same Wi-Fi) and Anywhere (Tailscale on both devices), with a button. Try Again uses the same code.
 - **On the Hermes machine.** When it isn't on Tailscale, `hermes lekora pair` ends with how to add it
   (https://tailscale.com/download), and says no re-pairing is needed afterwards.
 

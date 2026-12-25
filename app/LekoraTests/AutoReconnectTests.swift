@@ -271,3 +271,75 @@ final class OfflineTests: XCTestCase {
         XCTAssertEqual(gateway.queuedCount, 0)
     }
 }
+
+/// What setup and Reconnecting say (docs/auto-reconnect.md).
+@MainActor
+final class SetupWordsTests: XCTestCase {
+    private func problem(_ error: any LocalizedError) -> SetupProblem { SetupWords.problem(error.errorDescription ?? "") }
+
+    func testACodeThatIsWrongSaysHowToGetAGoodOne() {
+        XCTAssertEqual(problem(PairingLink.ParseError.notALekoraLink).title, "That's Not a Lekora Code")
+        XCTAssertEqual(problem(PairingLink.ParseError.incomplete).title, "Part of the Link Is Missing")
+        XCTAssertEqual(SetupWords.problem("Pairing code expired; create a new one").title, "This Code Has Expired")
+        XCTAssertEqual(SetupWords.problem("Pairing code is invalid or already used").title, "This Code Can't Be Used")
+        XCTAssertEqual(SetupWords.problem("Pairing rejected by host.").kind, .wrongCode)
+    }
+
+    func testUnreachableOffersTheGuideAndTryAgain() {
+        XCTAssertEqual(problem(RouteProberError.allEndpointsFailed).kind, .unreachable)
+        XCTAssertEqual(problem(RouteProberError.timeout).kind, .unreachable)
+    }
+
+    func testSecurityProblemsKeepSayingWhatIsWrong() {
+        let old = problem(PairingLink.ParseError.notEncrypted)
+        XCTAssertEqual(old.kind, .oldPlugin)
+        XCTAssertTrue(old.words.contains("doesn't encrypt"))
+        XCTAssertEqual(old.command, SetupWords.updateCommand)
+        let other = problem(RouteProberError.certificateMismatch)
+        XCTAssertEqual(other.kind, .notSafe)
+        XCTAssertTrue(other.words.contains("security certificate doesn't match"))
+    }
+
+    func testWhySetupIsShowingAgainNamesTheInstance() {
+        let gone = SetupWords.problem("This phone is no longer paired with Pi. Shed. Run the pair command on your Hermes machine and scan the new code.")
+        XCTAssertEqual(gone.words, "This iPhone is no longer paired with Pi. Shed. To connect again, scan a new code.")
+        XCTAssertEqual(SetupWords.problem("Lekora now encrypts the connection to omacron, so this iPhone needs to pair again. On your Hermes computer, run hermes lekora pair and scan the new code.").kind, .pairAgain)
+        // Both places that can say it.
+        for reason in ["This phone forgot omacron, but couldn't reach it to remove this phone from its list. On the Hermes machine, `hermes lekora devices` can revoke it.",
+                       "This phone forgot omacron, but couldn't reach it to remove this phone from its list. Running `hermes lekora devices` where it runs can revoke it."] {
+            let forgot = SetupWords.problem(reason)
+            XCTAssertTrue(forgot.words.hasPrefix("omacron couldn't be reached"))
+            XCTAssertEqual(forgot.command, "hermes lekora devices")
+        }
+    }
+
+    func testAnythingElseIsShownAsItIs() {
+        XCTAssertEqual(SetupWords.problem("The disk is full").words, "The disk is full")
+    }
+
+    func testProgressOnlyWhilePairing() {
+        XCTAssertNil(SetupWords.progress(.disconnected))
+        XCTAssertNil(SetupWords.progress(.error("x")))
+        for state in [GatewayConnectionState.probing, .pairing, .connecting] { XCTAssertNotNil(SetupWords.progress(state)) }
+    }
+
+    /// The reason the connection really gives is one the Reconnecting page knows.
+    func testReconnectingKnowsAnUnreachableInstance() async throws {
+        let store = InMemoryCredentialStore()
+        try SavedHost(instanceId: "i", instanceName: "omacron", deviceId: "d", deviceToken: "t", endpoints: ["ws://127.0.0.1:1"]).save(to: store)
+        let gateway = GatewayClient(keychain: store, requireTLS: false)
+        await gateway.resumeSavedSession()
+        let trouble = try XCTUnwrap(ReconnectWords.trouble(gateway.state, name: "omacron"))
+        XCTAssertEqual(trouble.title, "Can't Reach It Right Now")
+        XCTAssertTrue(trouble.networkMightHelp)
+    }
+
+    func testReconnectingTailscaleHelpOnlyWhenTheNetworkCouldBeIt() {
+        XCTAssertNil(ReconnectWords.trouble(.probing, name: "omacron"))
+        let changed = ReconnectWords.trouble(.error(RouteProberError.certificateMismatch.localizedDescription), name: "omacron")
+        XCTAssertEqual(changed?.networkMightHelp, false)
+        XCTAssertTrue(changed?.words.contains("security certificate doesn't match") ?? false)
+        XCTAssertEqual(ReconnectWords.trouble(.error("Handshake rejected by host."), name: "omacron")?.networkMightHelp, false)
+        XCTAssertEqual(ReconnectWords.trouble(.disconnected, name: "omacron")?.networkMightHelp, true)
+    }
+}

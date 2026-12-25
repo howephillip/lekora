@@ -21,13 +21,13 @@ What each step does:
 
 ## Pairing the phone
 - The phone and the Hermes machine must be able to reach each other: same Wi-Fi, or both on Tailscale. Lekora advertises every route it finds (LAN and Tailscale) and the app uses whichever answers first.
-- In the Lekora app scan the QR code, or tap the link / use Paste Code.
+- In the Lekora app tap **Scan the Code**, or copy the link and tap **Paste Code**. On the phone itself you can also just tap the link.
 - Over SSH from a phone terminal (e.g. Termius), run `hermes lekora pair --no-qr` and tap the link.
 
 ## Paired phones
 - `hermes lekora devices` lists every phone ever paired: ID, name, active or revoked, and when it last connected.
-- `hermes lekora devices --revoke <ID>` removes a phone (repeat `--revoke` for several). A connected phone is cut off at its next message; the app then forgets the host and shows its setup screen.
-- "Forget Host" in the app also removes the phone here. If the host was unreachable at the time, the app says so; revoke it with the command above.
+- `hermes lekora devices --revoke <ID>` removes a phone (repeat `--revoke` for several). A connected phone is cut off at its next message; the app then forgets the instance and its setup screen says it's no longer paired.
+- "Forget This Instance" in the app also removes the phone here. If the instance couldn't be reached at the time, the app says so; revoke it with the command above.
 
 ## Security
 - Every connection is encrypted with a certificate the plugin creates itself; the pairing code carries its fingerprint and the phone accepts only that certificate. See `docs/encryption.md`.
