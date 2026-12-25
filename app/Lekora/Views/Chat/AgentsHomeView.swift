@@ -56,13 +56,13 @@ public struct AgentsHomeView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The computer an agent is being added to / whose agents are being managed.
-    @State private var addingAgentOn: GatewayClient?
-    @State private var newGroupOn: GatewayClient?
+    @State private var addingAgentOn: OnInstance?
+    @State private var newGroupOn: OnInstance?
     /// Waiting for the confirmation (rule 8: confirm before any delete).
     @State private var pendingDelete: HomeDelete?
     @State private var deletingName: String?
     @State private var deleteFailure: String?
-    @State private var managingAgentsOn: GatewayClient?
+    @State private var managingAgentsOn: OnInstance?
     @State private var showingComputers = false
     @State private var editingName = false
     /// The compose button: which agent the new chat is with.
@@ -77,17 +77,23 @@ public struct AgentsHomeView: View {
     @State private var deletedChats = 0
     /// The top-level page on screen (nil while something is open on top of it).
     @State private var shownPage: String? = SideMenuView.Place.home.id
-    /// The left menu (docs/kanban.md), and the board opened from it.
+    /// The left menu (docs/kanban.md), and the page opened from it.
     @State private var menuOpen = false
-    @State private var boardOn: GatewayClient?
-    @State private var schedulesOn: GatewayClient?
-    @State private var analyticsOn: GatewayClient?
-    @State private var skillsOn: GatewayClient?
-    @State private var mcpOn: GatewayClient?
+    @State private var currentPage = SideMenuView.Place.home
     @AppStorage("homeLayout") private var layoutChoice = Layout.recent.rawValue
 
     public init(hosts: HostsModel) {
         self.hosts = hosts
+    }
+
+    /// An instance a sheet is for, by its id: paired again, it has another client.
+    struct OnInstance: Identifiable {
+        let id: String
+
+        @MainActor init?(_ client: GatewayClient?) {
+            guard let id = client?.savedHost?.instanceId else { return nil }
+            self.id = id
+        }
     }
 
     private var layout: Layout {
@@ -103,12 +109,9 @@ public struct AgentsHomeView: View {
         client.savedHost?.instanceName ?? "Hermes"
     }
 
-    /// Not connected and not trying right now (dropped, or couldn't be reached).
+    /// Not connected (dropped, or couldn't be reached), also while it's tried again.
     private func isDown(_ client: GatewayClient) -> Bool {
-        switch client.state {
-        case .disconnected, .error: return true
-        default: return false
-        }
+        InstanceWords.health(hosts.shownState(of: client)) == .down
     }
 
     /// Only while something isn't connected: what's happening ("Connecting…").
@@ -163,16 +166,16 @@ public struct AgentsHomeView: View {
         .accessibilityHidden(menuOpen)
         .overlay {
             SideMenuView(hosts: hosts, isOpen: $menuOpen,
-                         openBoard: { show(board: $0) },
-                         openSchedules: { show(schedules: $0) },
-                         openAnalytics: { show(analytics: $0) },
-                         openHome: { show() },
-                         openSkills: { show(skills: $0) },
-                         openMcp: { show(mcp: $0) },
+                         openBoard: { show(.board($0.savedHost?.instanceId)) },
+                         openSchedules: { show(.schedules($0.savedHost?.instanceId)) },
+                         openAnalytics: { show(.analytics($0.savedHost?.instanceId)) },
+                         openHome: { show(.home) },
+                         openSkills: { show(.skills($0.savedHost?.instanceId)) },
+                         openMcp: { show(.mcp($0.savedHost?.instanceId)) },
                          current: currentPage,
                          openYourName: { editingName = true },
                          openInstances: { showingComputers = true },
-                         manageAgents: { managingAgentsOn = $0 })
+                         manageAgents: { managingAgentsOn = OnInstance($0) })
         }
         .sensoryFeedback(.success, trigger: newChats)
         .sensoryFeedback(.impact(weight: .medium), trigger: deletedChats)
@@ -182,41 +185,31 @@ public struct AgentsHomeView: View {
     // MARK: - Pages (owner, 2026-11-22): Home, Board, Cron Jobs and Analytics are siblings, switched
     // from the left menu; each keeps the menu button where a Back button would be.
 
+    /// The page on screen, with its instance's client of now. A new client (paired again) starts the page anew:
+    /// what was loaded, and what's open on it, came from the old one, which is shut down.
     @ViewBuilder
     private var page: some View {
-        if let client = boardOn {
-            BoardView(gateway: client).toolbar { menuToolbar }
-        } else if let client = schedulesOn {
-            SchedulesView(gateway: client).toolbar { menuToolbar }
-        } else if let client = analyticsOn {
-            AnalyticsView(gateway: client).toolbar { menuToolbar }
-        } else if let client = skillsOn {
-            SkillsView(gateway: client).toolbar { menuToolbar }
-        } else if let client = mcpOn {
-            McpView(gateway: client).toolbar { menuToolbar }
+        if let client = currentPage.instance.flatMap({ hosts.client(for: $0) }) {
+            Group {
+                switch currentPage {
+                case .board: BoardView(gateway: client)
+                case .schedules: SchedulesView(gateway: client)
+                case .analytics: AnalyticsView(gateway: client)
+                case .skills: SkillsView(gateway: client)
+                case .mcp: McpView(gateway: client)
+                case .home: EmptyView()  // (no instance)
+                }
+            }
+            .id(client.id)
+            .toolbar { menuToolbar }
         } else {
             homeFeed.toolbar { homeToolbar }
         }
     }
 
-    /// Which page the menu marks as current.
-    private var currentPage: SideMenuView.Place {
-        if let client = boardOn { return .board(client.savedHost?.instanceId) }
-        if let client = schedulesOn { return .schedules(client.savedHost?.instanceId) }
-        if let client = analyticsOn { return .analytics(client.savedHost?.instanceId) }
-        if let client = skillsOn { return .skills(client.savedHost?.instanceId) }
-        if let client = mcpOn { return .mcp(client.savedHost?.instanceId) }
-        return .home
-    }
-
-    private func show(board: GatewayClient? = nil, schedules: GatewayClient? = nil, analytics: GatewayClient? = nil,
-                      skills: GatewayClient? = nil, mcp: GatewayClient? = nil) {
+    private func show(_ place: SideMenuView.Place) {
         path = []
-        boardOn = board
-        schedulesOn = schedules
-        analyticsOn = analytics
-        skillsOn = skills
-        mcpOn = mcp
+        currentPage = place
     }
 
     @ToolbarContentBuilder
@@ -265,24 +258,33 @@ public struct AgentsHomeView: View {
                     startNewChat(key)
                 }
             }
-            .sheet(item: $addingAgentOn) { client in
-                AddAgentView(gateway: client, instanceName: name(of: client)) { created in
-                    // The new agent is switched on and becomes the current chat.
-                    if let id = client.savedHost?.instanceId {
-                        path = [.chat(AgentKey(instanceId: id, profileId: created.profile_id))]
+            // By the instance's id: paired again while one is open, it goes on with the new client.
+            .sheet(item: $addingAgentOn) { on in
+                if let client = hosts.client(for: on.id) {
+                    AddAgentView(gateway: client, instanceName: name(of: client)) { created in
+                        // The new agent is switched on and becomes the current chat.
+                        path = [.chat(AgentKey(instanceId: on.id, profileId: created.profile_id))]
                     }
                 }
             }
-            .sheet(item: $newGroupOn) { client in
-                GroupEditorView(gateway: client, group: nil) { made in
-                    if let id = client.savedHost?.instanceId {
+            .sheet(item: $newGroupOn) { on in
+                if let client = hosts.client(for: on.id) {
+                    GroupEditorView(gateway: client, group: nil) { made in
                         client.switchToProfile(made.key)
-                        path = [.chat(AgentKey(instanceId: id, profileId: made.key))]
+                        path = [.chat(AgentKey(instanceId: on.id, profileId: made.key))]
                     }
                 }
             }
-            .sheet(item: $managingAgentsOn) { client in
-                ChooseProfilesView(gateway: client, mode: .edit)
+            .sheet(item: $managingAgentsOn) { on in
+                if let client = hosts.client(for: on.id) {
+                    ChooseProfilesView(gateway: client, mode: .edit)
+                }
+            }
+            // Its instance was forgotten: nothing left to do there.
+            .onChange(of: hosts.clients.compactMap { $0.savedHost?.instanceId }) { _, ids in
+                if let on = addingAgentOn, !ids.contains(on.id) { addingAgentOn = nil }
+                if let on = newGroupOn, !ids.contains(on.id) { newGroupOn = nil }
+                if let on = managingAgentsOn, !ids.contains(on.id) { managingAgentsOn = nil }
             }
             .sheet(isPresented: $showingComputers) {
                 ComputersView(hosts: hosts)
@@ -502,7 +504,7 @@ public struct AgentsHomeView: View {
             emptyFeed
         } else if layout == .byComputer {
             ForEach(hosts.clients, id: \.savedHost?.instanceId) { client in
-                ComputerSectionHeader(gateway: client)
+                ComputerSectionHeader(name: name(of: client), state: hosts.shownState(of: client))
                     .foregroundStyle(.secondary)
                     .padding(.leading, 6)
                     .padding(.top, 6)
@@ -708,13 +710,13 @@ public struct AgentsHomeView: View {
             Menu {
                 Section("Add an Agent On") {
                     ForEach(hosts.clients, id: \.savedHost?.instanceId) { client in
-                        Button(name(of: client)) { addingAgentOn = client }
+                        Button(name(of: client)) { addingAgentOn = OnInstance(client) }
                             .disabled(!isConnected(client))
                     }
                 }
                 Section("New Group On") {
                     ForEach(hosts.clients, id: \.savedHost?.instanceId) { client in
-                        Button(name(of: client)) { newGroupOn = client }
+                        Button(name(of: client)) { newGroupOn = OnInstance(client) }
                             .disabled(!isConnected(client) || client.profiles.count < 2)
                     }
                 }
@@ -724,8 +726,8 @@ public struct AgentsHomeView: View {
             .disabled(connectedClients.isEmpty)
         } else {
             Menu {
-                Button("Add an Agent", systemImage: "person.badge.plus") { addingAgentOn = hosts.clients.first }
-                Button("New Group", systemImage: "person.3") { newGroupOn = hosts.clients.first }
+                Button("Add an Agent", systemImage: "person.badge.plus") { addingAgentOn = OnInstance(hosts.clients.first) }
+                Button("New Group", systemImage: "person.3") { newGroupOn = OnInstance(hosts.clients.first) }
                     .disabled((hosts.clients.first?.profiles.count ?? 0) < 2)
             } label: {
                 Label("Add", systemImage: "plus")
@@ -747,14 +749,19 @@ public struct AgentsHomeView: View {
         }
     }
 
+    /// The instance's client of now (another one once it's paired again).
+    private func current(_ client: GatewayClient) -> GatewayClient {
+        client.savedHost.flatMap { hosts.client(for: $0.instanceId) } ?? client
+    }
+
     private func delete(_ item: HomeDelete) {
         deletingName = item.name
         Task {
             defer { deletingName = nil }
             do {
                 switch item {
-                case .group(let client, let group): try await client.deleteGroup(group.group_id)
-                case .agent(let client, let profile): _ = try await client.deleteProfile(profile.profile_id)
+                case .group(let client, let group): try await current(client).deleteGroup(group.group_id)
+                case .agent(let client, let profile): _ = try await current(client).deleteProfile(profile.profile_id)
                 }
             } catch {
                 deleteFailure = error.localizedDescription
@@ -992,12 +999,16 @@ enum HomeDelete: Identifiable {
         }
     }
 
-    var message: String {
+    /// Says which instance: two can have an agent or a group with the same name.
+    @MainActor var message: String {
         switch self {
-        case .group: return "Its messages are deleted on every phone. The agents in it stay."
-        case .agent(_, let profile):
-            return "This deletes the \(profile.name) agent on your Hermes instance, including its settings, memory and chats. A backup is saved on the Hermes instance first."
+        case .group(let client, let group): return Self.groupWarning(group.name, on: InstanceWords.name(client))
+        case .agent(let client, let profile): return AgentChoice.deleteWarning(profile.name, on: InstanceWords.name(client))
         }
+    }
+
+    static func groupWarning(_ name: String, on instance: String) -> String {
+        "This deletes the \(name) group on \(instance). Its messages are deleted on every phone. The agents in it stay."
     }
 }
 
@@ -1007,20 +1018,17 @@ extension GatewayClient: Identifiable {
 
 /// A Hermes instance's heading in "Group by Instance": its name, and whether it's connected.
 private struct ComputerSectionHeader: View {
-    @ObservedObject var gateway: GatewayClient
+    let name: String
+    let state: GatewayConnectionState
 
     private var status: String? {
-        switch gateway.state {
-        case .connected: return nil
-        case .disconnected, .error: return "Not connected"
-        default: return "Connecting…"
-        }
+        InstanceWords.health(state) == .connected ? nil : InstanceWords.short(state)
     }
 
     var body: some View {
         HStack(spacing: LK.Spacing.sm) {
             Image(systemName: "server.rack")
-            Text(gateway.savedHost?.instanceName ?? "Hermes")
+            Text(name)
             if let status {
                 Text("· \(status)").foregroundStyle(.secondary)
             }

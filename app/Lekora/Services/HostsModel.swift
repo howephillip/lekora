@@ -21,6 +21,9 @@ public final class HostsModel: ObservableObject {
 
     private let makeClient: (GatewayClient.Start) -> GatewayClient
     private var forwarding: [ObjectIdentifier: AnyCancellable] = [:]
+    /// Why an instance isn't connected, kept while Lekora tries it again by itself; gone once it's connected.
+    @Published private var trouble: [ObjectIdentifier: GatewayConnectionState] = [:]
+    private var watching: [ObjectIdentifier: AnyCancellable] = [:]
 
     public init(keychain: CredentialStore = KeychainManager.shared,
                 makeClient: ((GatewayClient.Start) -> GatewayClient)? = nil) {
@@ -40,6 +43,15 @@ public final class HostsModel: ObservableObject {
 
     public func client(for instanceId: String) -> GatewayClient? {
         clients.first { $0.savedHost?.instanceId == instanceId }
+    }
+
+    /// The state to show for an instance. Its own, except while it's tried again after a problem: then still
+    /// that problem, so "Not connected" and the reason don't come and go with every try.
+    public func shownState(of client: GatewayClient) -> GatewayConnectionState {
+        switch client.state {
+        case .probing, .pairing, .connecting: return trouble[ObjectIdentifier(client)] ?? client.state
+        default: return client.state
+        }
     }
 
     /// More than one computer: agents show which computer they're on.
@@ -161,6 +173,14 @@ public final class HostsModel: ObservableObject {
             guard let self, let client else { return [] }
             return self.palettesBefore(client)
         }
+        // (Not the state it starts with: "disconnected" then only means it wasn't tried yet.)
+        watching[ObjectIdentifier(client)] = client.$state.dropFirst().sink { [weak self, id = ObjectIdentifier(client)] state in
+            switch state {
+            case .disconnected, .error: self?.trouble[id] = state
+            case .connected: self?.trouble[id] = nil
+            case .probing, .pairing, .connecting: break
+            }
+        }
         // Views watch this model; pass each computer's changes on, and drop a computer
         // that forgot itself (it no longer knows this phone).
         forwarding[ObjectIdentifier(client)] = client.objectWillChange.sink { [weak self, weak client] _ in
@@ -176,6 +196,8 @@ public final class HostsModel: ObservableObject {
 
     private func remove(_ client: GatewayClient) {
         forwarding[ObjectIdentifier(client)] = nil
+        watching[ObjectIdentifier(client)] = nil
+        trouble[ObjectIdentifier(client)] = nil
         clients.removeAll { $0 === client }
     }
 
