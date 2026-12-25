@@ -14,9 +14,13 @@ A message you send either reaches your agent once, or stays on the phone and say
 - A message counts as sent when the instance answers with it, not when the iPhone has handed it over.
 - Waiting messages survive quitting the app and pairing the same instance again. They go out in the order you wrote them, per chat.
 - **Photos, files and voice notes** show in the chat at once and go to the agent you sent them to, also when you open another chat meanwhile. The phone keeps its copy until the instance has the message. They can be sent offline too.
-- **"May not have arrived"** appears only with a Lekora plugin from before this feature (it can't recognise a message it already has, and doing something twice is worse than asking), and for approvals and answers.
+- **"May not have arrived"** appears with a Lekora plugin from before this feature (it can't recognise a message it already has, and doing something twice is worse than asking), for approvals and answers, and for a message that was handed over three times without an answer (something about it may be what breaks the connection).
+- **Nothing goes out before the phone has caught up** with what it missed. If the agent has asked a question meanwhile, a message written before it isn't sent, because it would be taken as the answer: it says so, with Try Again.
+- **An agent or group that's missing from the list** (Hermes sometimes lists fewer for a moment) keeps its waiting messages; they show again, and go, when it's back. Deleting an agent or group on this phone deletes them.
+- **Delete** is also there while a message waits offline or its files are uploading.
+- **A weak connection:** an upload that's cut off starts again by itself; after three times the message says "the connection is too weak", with Try Again.
 - **Approvals and answers** (`/approve`, `/deny`, `/always`, `/cancel`, or a message typed while a question is waiting) are never sent by themselves later: by then they could answer something else. Buttons on cards are requests, not messages, and are never repeated either.
-- **A dead connection is noticed.** A check that fails, or gets no answer and hears nothing else for 20 seconds, counts as disconnected; so does a message that isn't confirmed when the check it triggers goes unanswered. The app then reconnects.
+- **A dead connection is noticed.** A check that fails, or gets no answer and hears nothing else for 20 seconds (60 while a file is uploading), counts as disconnected; so does a message that isn't confirmed when the check it triggers goes unanswered. The app then reconnects.
 - **Unsent text** stays in the message box per agent, also after quitting. Chosen attachments stay while the app runs.
 - **Hands-free calls:** what you say while the connection is down is kept; the call says it's reconnecting and sends the words when it's back. Words still waiting when the call ends are sent as an ordinary message.
 - **Forgetting an instance** deletes its waiting messages and unsent text; the question says how many are waiting.
@@ -30,7 +34,7 @@ A message you send either reaches your agent once, or stays on the phone and say
 
 ## Stored data
 - **Plugin**, `lekora.db`, `received_messages`: `instance_id`, `profile_id`, `client_id`, `seq`, `received_at`; one row per `client_id`, written together with the message. Filled once from the messages already saved. Kept when a chat or agent is deleted, so a late repeat can't bring a message back.
-- **Phone**, next to the chat cache and with the same protection: `outbox-<instance>.json` (each message with its `instance_id`, `profile_id`, id, text, files, voice details and state), `drafts-<instance>.json`, and `Outgoing/<instance>/<message id>/` with the copies of files still to be sent (not in backups). A message leaves the outbox when its `client_id` comes back.
+- **Phone**, next to the chat cache and with the same protection: `outbox-<instance>.json` (each message with its `instance_id`, `profile_id`, id, text, files, voice details and state), `drafts-<instance>.json`, and `Outgoing/<instance>/<message id>/` with the copies of files still to be sent (not in backups). A message leaves the outbox when its `client_id` comes back. Each message is read on its own, whichever version of the app wrote it; what can't be understood is set aside as `outbox-<instance>.unreadable-….json`, and nothing is written over an outbox that can't be read yet.
 
 ## Tests
 - Plugin: `test_delivery.py`.
