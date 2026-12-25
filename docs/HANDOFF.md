@@ -3,8 +3,7 @@
 For the next session picking up Lekora. Read `AGENTS.md` and `STATUS.md` first. This file holds what they don't.
 
 ## Where things stand (2026-12-24, 22:35)
-- **`main` is pushed at `eda3d3d`** and holds all of today's rebuild: the new look on every screen, sending that never loses or repeats a message (`docs/message-delivery.md`), and the safety fixes. It's on the owner's iPhone, and their Hermes instance runs the plugin from the same commit.
-- **On the branch `next-look`, for the next app update:** small fixes to reconnecting and to the order of waiting messages on screen (`fix-delivery`). App only.
+- **`main` is pushed** and holds all of today's rebuild: the new look on every screen, sending that never loses or repeats a message (`docs/message-delivery.md`), and the safety fixes. It's on the owner's iPhone. Their Hermes instance runs the plugin from `eda3d3d`; the plugin hasn't changed since.
 - **Test counts, and what's installed where:** `STATUS.md`, in each section's **Checked** and **Installed** lines.
 
 ### Waiting for the owner's phone check
