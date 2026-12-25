@@ -64,15 +64,37 @@ public struct ContentView: View {
         }
     }
 
+    /// Choosing agents at the end of setup. A connection that blinks leaves the page as it is; once
+    /// reconnecting fails, that's shown instead (what was filled in is kept, `setupDraft`).
+    private func showsSetup(_ gateway: GatewayClient) -> Bool {
+        switch gateway.state {
+        case .connected: return true
+        case .error: return false
+        default: return gateway.setupDraft != nil && !gateway.lastTryFailed
+        }
+    }
+
+    @State private var toast: LKToast?
+    private var news: String? { hosts.clients.lazy.compactMap(\.news).first }
+
     public var body: some View {
-        if showsAgents {
-            AgentsHomeView(hosts: hosts)
-        } else if let gateway = hosts.clients.first, case .connected = gateway.state {
-            ChooseProfilesView(gateway: gateway, mode: .setup)
-        } else if let gateway = hosts.clients.first, let host = gateway.savedHost {
-            ReconnectingView(gateway: gateway, host: host)
-        } else {
-            SetupWizardView(gateway: hosts.pairing, notice: hosts.notice)
+        Group {
+            if showsAgents {
+                AgentsHomeView(hosts: hosts)
+            } else if let gateway = hosts.clients.first, showsSetup(gateway) {
+                ChooseProfilesView(gateway: gateway, mode: .setup)
+            } else if let gateway = hosts.clients.first, let host = gateway.savedHost {
+                ReconnectingView(gateway: gateway, host: host)
+            } else {
+                SetupWizardView(gateway: hosts.pairing, notice: hosts.notice)
+            }
+        }
+        // What happened by itself (an open group deleted elsewhere), whatever page is open now.
+        .lkToast($toast, above: 84)
+        .onChange(of: news, initial: true) { _, news in
+            guard let news else { return }
+            toast = LKToast(text: news)
+            for client in hosts.clients where client.news == news { client.news = nil }
         }
     }
 }

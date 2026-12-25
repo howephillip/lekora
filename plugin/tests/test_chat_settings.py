@@ -144,6 +144,23 @@ def test_reads_every_setting(fake_hermes, tmp_path):
     assert got["usage"]["input_tokens"] == 5000, "the session record's totals"
 
 
+@pytest.mark.parametrize("row,cost", [
+    ({"estimated_cost_usd": 0.0, "cost_status": "unknown"}, None),     # Hermes has no price for the model
+    ({"estimated_cost_usd": 0.12, "cost_status": "unknown"}, None),    # nor for its last turns
+    ({"estimated_cost_usd": 0.0, "cost_status": None}, None),          # nothing said yet
+    ({"estimated_cost_usd": None, "cost_status": None}, None),
+    ({"estimated_cost_usd": 0.0, "cost_status": "included"}, 0.0),     # really free
+    ({"estimated_cost_usd": 0.0, "cost_status": "estimated"}, 0.0),
+    ({"estimated_cost_usd": 0.12, "cost_status": "estimated"}, 0.12),
+    ({"estimated_cost_usd": 0.12, "actual_cost_usd": 0.1, "cost_status": "actual"}, 0.1),
+    ({"estimated_cost_usd": 0.12}, 0.12),                              # a Hermes without cost_status
+])
+def test_an_unknown_cost_isnt_sent_as_nothing(fake_hermes, tmp_path, row, cost):
+    runner = FakeRunner(row={"title": "x", "input_tokens": 5000, "output_tokens": 800, **row})
+    usage = hermes_settings.read_settings(runner, SimpleNamespace(chat_id="default"), tmp_path)["usage"]
+    assert usage.get("cost_usd") == cost and usage["input_tokens"] == 5000
+
+
 def test_defaults_and_a_broken_part(fake_hermes, tmp_path, monkeypatch):
     runner = FakeRunner(reasoning=None, tier=None, agent=False, row=None)
     monkeypatch.setattr(runner, "_resolve_session_service_tier", lambda session_key=None: 1 / 0)  # a Hermes change

@@ -16,6 +16,8 @@ struct GroupEditorView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var name: String
     @State private var picked: Set<String>
+    /// The group this page's changes are changes to: the newest one the instance sent.
+    @State private var base: GroupData?
     /// The faces to pick from are open (always for a new group).
     @State private var picking = false
     /// What's on its way ("Creating…"): everything else waits.
@@ -31,6 +33,7 @@ struct GroupEditorView: View {
         self.gateway = gateway
         self.group = group
         self.created = created
+        _base = State(initialValue: group)
         _name = State(initialValue: group?.name ?? "")
         _picked = State(initialValue: Set(group?.members ?? []))
     }
@@ -47,7 +50,7 @@ struct GroupEditorView: View {
 
     private let deleting = "Deleting…"
 
-    private var changed: Bool { GroupWords.changed(group, name: name, members: picked) }
+    private var changed: Bool { GroupWords.changed(base, name: name, members: picked) }
 
     private var button: GroupWords.MainButton {
         .init(isNew: group == nil, name: name, picked: members.count, connected: isConnected)
@@ -61,6 +64,7 @@ struct GroupEditorView: View {
                             symbol: "person.2", button: "Add an Agent") { addingAgent = true }
                 } else {
                     nameCard
+                    if GroupWords.isFull(name) { LKSectionNote("That's as long as a group's name can be.") }
                     if !isConnected {
                         LKNotice(.info, "Not connected to \(instanceName). You can change the group once Lekora can reach it.")
                     }
@@ -101,14 +105,16 @@ struct GroupEditorView: View {
                 Text(problem?.words ?? "")
             }
             .task(id: isConnected) { await loadDetails() }
-            // Changed on another phone while this is open: follow it, unless something is being changed here.
-            .onChange(of: group) { old, new in
-                guard let new else { return }
-                if !GroupWords.changed(old, name: name, members: picked) {
-                    name = new.name
-                    picked = Set(new.members)
-                }
+            // Changed on another phone while this is open: follow it, with what's being changed here on top.
+            .onChange(of: group) { _, new in
+                guard let new, let old = base else { return }
+                (name, picked) = GroupWords.follow(old, new, name: name, members: picked)
+                base = new
                 Task { await loadDetails() }
+            }
+            .onChange(of: name) { _, text in
+                let short = GroupWords.limited(text)
+                if short != text { name = short }
             }
         }
         .tint(LK.Palette.accent)
@@ -244,13 +250,17 @@ struct GroupEditorView: View {
     private var costCard: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text("Cost So Far").font(LK.Typography.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-            Text(LKUsageText.cost(details?.totals.cost_usd) ?? "—")
+            Text(GroupWords.total(details))
                 .font(.system(.title, design: .rounded).weight(.bold))
                 .monospacedDigit()
                 .contentTransition(.numericText())
             Text(LKUsageText.tokens(in: details?.totals.input_tokens, out: details?.totals.output_tokens).map { "Tokens: \($0)" }
                  ?? "Everyone's cost, added up")
                 .font(LK.Typography.subheadline).foregroundStyle(.secondary)
+            if details?.members.contains(where: { GroupWords.costUnknown($0.usage) }) == true {
+                Text("“—” means Hermes doesn't know what that model costs.")
+                    .font(LK.Typography.footnote).foregroundStyle(.secondary).padding(.top, 2)
+            }
         }
         .lkSoftCard(padding: 16)
         .accessibilityElement(children: .combine)
@@ -269,6 +279,8 @@ struct GroupEditorView: View {
                 } button: {
                     if let cost = LKUsageText.cost(side?.usage?.cost_usd) {
                         Text(cost).font(LK.Typography.headline.monospacedDigit())
+                    } else if GroupWords.costUnknown(side?.usage) {
+                        Text("—").font(LK.Typography.headline).foregroundStyle(.secondary).accessibilityLabel("Cost not known")
                     }
                 }
                 if let title = side?.title, !title.isEmpty {
@@ -313,7 +325,12 @@ struct GroupEditorView: View {
             defer { busy = nil }
             do {
                 if let group {
-                    try await gateway.updateGroup(group.group_id, name: trimmed, members: ordered)
+                    // Only what was changed here, so a change made on another phone stays.
+                    let edits = GroupWords.edits(from: base ?? group, now: gateway.group(for: group.key) ?? group, name: name,
+                                                 members: picked, agents: gateway.profiles.map(\.profile_id))
+                    if edits.name != nil || edits.members != nil {
+                        try await gateway.updateGroup(group.group_id, name: edits.name, members: edits.members)
+                    }
                     dismiss()
                 } else {
                     let made = try await gateway.createGroup(name: trimmed, members: ordered)
@@ -425,6 +442,50 @@ enum GroupWords {
     static func changed(_ group: GroupData?, name: String, members: Set<String>) -> Bool {
         guard let group else { return !clean(name).isEmpty || !members.isEmpty }
         return clean(name) != group.name || members != Set(group.members)
+    }
+
+    /// The longest name the instance keeps, counted as it counts (`MAX_NAME` in groups.py).
+    static let maxName = 60
+
+    static func limited(_ name: String) -> String {
+        var name = name
+        while name.unicodeScalars.count > maxName { name.removeLast() }
+        return name
+    }
+
+    static func isFull(_ name: String) -> Bool { name.unicodeScalars.count >= maxName }
+
+    /// The group changed elsewhere (`old` to `new`): this page's own changes, on top of the new one.
+    static func follow(_ old: GroupData, _ new: GroupData, name: String, members: Set<String>) -> (String, Set<String>) {
+        let was = Set(old.members)
+        return (clean(name) == old.name ? new.name : name,
+                Set(new.members).subtracting(was.subtracting(members)).union(members.subtracting(was)))
+    }
+
+    /// What to send: the name only if it was changed here, and for members what was added and taken out here,
+    /// applied to who's in the group now. nil: leave it alone.
+    static func edits(from base: GroupData, now: GroupData, name: String, members: Set<String>,
+                      agents: [String]) -> (name: String?, members: [String]?) {
+        let was = Set(base.members)
+        let out = was.subtracting(members), added = members.subtracting(was)
+        let result = (now.members.filter { !out.contains($0) } + agents.filter { added.contains($0) && !now.members.contains($0) })
+            .filter(agents.contains)  // one that no longer exists can't be sent
+        return (clean(name) == base.name ? nil : clean(name),
+                (out.isEmpty && added.isEmpty) || Set(result) == Set(now.members) ? nil : result)
+    }
+
+    /// It used the model, but Hermes doesn't know the price ("$0" is a model that's really free).
+    static func costUnknown(_ usage: ChatSettingsData.Usage?) -> Bool {
+        guard let usage, usage.cost_usd == nil else { return false }
+        return (usage.input_tokens ?? 0) + (usage.output_tokens ?? 0) > 0
+    }
+
+    /// Everyone's cost added up: "$0.12", "At least $0.12" when someone's isn't known, "—" when no one's is.
+    static func total(_ details: GroupDetails?) -> String {
+        guard let details, let cost = details.totals.cost_usd, let words = LKUsageText.cost(cost) else { return "—" }
+        guard details.members.contains(where: { costUnknown($0.usage) }) else { return words }
+        // Rounded down: "at least" has to be true.
+        return cost == 0 ? "—" : cost < 0.01 ? "More than $0" : String(format: "At least $%.2f", (cost * 100 + 1e-6).rounded(.down) / 100)
     }
 
     /// Faces in a row: fewer as the text grows, so names stay whole.

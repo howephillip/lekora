@@ -116,6 +116,18 @@ def _usage(runner: Any, key: str) -> Optional[dict]:
     return {k: stats.get(k) for k in ("input_tokens", "output_tokens", "total_tokens", "context_tokens", "context_length")}
 
 
+def _cost(row: dict) -> Optional[float]:
+    """What the conversation cost, or None when Hermes doesn't know. Hermes keeps 0 for both a free model
+    and one without a known price; its ``cost_status`` tells them apart ("included"/"estimated"/"actual"
+    against "unknown", or nothing yet)."""
+    if row.get("actual_cost_usd"):
+        return float(row["actual_cost_usd"])
+    status, cost = row.get("cost_status"), row.get("estimated_cost_usd")
+    if cost is None or status == "unknown" or (not status and not cost):
+        return None
+    return float(cost)
+
+
 def _session_row(runner: Any, key: str, profile_home: Path) -> Optional[dict]:
     """Title and cost from Hermes' session database (read inside the agent's profile)."""
     entry = runner.session_store.lookup_by_session_key(key)
@@ -128,6 +140,5 @@ def _session_row(runner: Any, key: str, profile_home: Path) -> Optional[dict]:
         row = db.get_session(session_id) if db is not None else None
     if not row:
         return None
-    cost = row.get("actual_cost_usd") or row.get("estimated_cost_usd")
-    return {"title": row.get("title"), "cost_usd": float(cost) if cost is not None else None,
+    return {"title": row.get("title"), "cost_usd": _cost(row),
             "input_tokens": row.get("input_tokens"), "output_tokens": row.get("output_tokens")}

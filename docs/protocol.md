@@ -121,6 +121,8 @@ The plugin verifies the credentials against its store:
 ```
 `profiles` are the real Hermes profiles on the host, discovered live on every `hello` (`default` first, then named profiles alphabetically; deleted and parked profiles are left out). `profile_id` is the Hermes profile name; `name` is its `display_name` from `profile.yaml`, else a readable form of the id; `description` (optional) comes from `profile.yaml`. A `profile_id` on `chat.send` is checked against this list at send time, so a profile deleted since `hello` gets `UNKNOWN_PROFILE`.
 
+`profile_op_running` (bool, 2026-12-24), in `hello.ack` and in `profiles.changed` next to `profiles`: the instance is creating or deleting an agent right now, so the list is about to change. A phone told `true` in `hello.ack` gets a `profiles.changed` when that's over, also when it failed; that's how a phone whose connection dropped meanwhile learns how it ended (docs/agent-lifecycle.md). Optional both ways: an older app ignores it, and an older plugin leaves it out, which the app reads as "can't say" (it goes by the list alone, and says so when that doesn't settle it).
+
 Immediately following `hello.ack`, the plugin replays all events with `seq > last_seq` (events 143 through 150) so the phone's cache catches up completely.
 
 ---

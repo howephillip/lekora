@@ -51,8 +51,12 @@ Both requests need an authenticated, non-revoked device. The host replies to the
 { "type": "profile.delete.ack", "id": "d1", …,
   "data": { "status": "ok", "profile_id": "bruce", "backup": "lekora-backups/profiles/bruce-20261108-101500.tar.gz" } }
 
-{ "type": "profiles.changed", …, "data": { "profiles": [ … same shape as hello.ack … ] } }
+{ "type": "profiles.changed", …, "data": { "profiles": [ … same shape as hello.ack … ], "profile_op_running": false } }
 ```
+
+`profile_op_running` (in `hello.ack` and `profiles.changed`, 2026-12-24): the instance is creating or deleting an agent right now, so the list is about to change. A phone that connects and hears `true` gets a `profiles.changed` when it's over, also when it failed. Older plugins leave it out.
+
+**Time:** each Hermes command may take 180 s. Creating runs one and deleting two (the backup, then the delete), so the phone waits 200 s for a create and 400 s for a delete.
 
 Errors arrive as `error` with the request's `id` and are recoverable:
 - `INVALID_NAME`
@@ -69,10 +73,13 @@ Errors arrive as `error` with the request's `id` and are recoverable:
 
 - **A card per agent:** its face, name, what it's for and a switch: does it show on this iPhone? Tapping the card flips the switch. In Manage Agents a switch counts straight away (there's no Cancel; flip it back), and at least one agent stays on. In setup everything starts on and nothing counts until **Continue**. **Show All** turns the rest on.
 - **Setup** also asks what the agents should call you, once.
-- **Add an Agent:** the main button in Manage Agents, under the cards in setup, and + on Home. A name (required) and "What's It For?" (optional). You see the face it will have, and the button says what's missing ("Give It a Name", "That Name Is Taken"). Creating takes a few seconds. The new agent is switched on and becomes the current chat.
+- **Add an Agent:** the main button in Manage Agents, under the cards in setup, and + on Home. A name (required) and "What's It For?" (optional). You see the face it will have, and the button says what's missing ("Give It a Name", "Use A–Z or Numbers", "That Name Is Taken"). If it can't be created, an alert says why and what you typed stays. Creating takes a few seconds. The new agent is switched on and becomes the current chat.
 - **Delete:** "…" on the agent's card, or press and hold it, then **Delete Agent…**. It always asks first ("Delete Bruce? This deletes the Bruce agent on Studio, including its settings, memory and chats. A backup is saved on the Hermes instance first."). Swiping is gone from this screen. The default agent has the same menu; Delete explains why Hermes keeps it.
+- **The connection drops while an agent is created or deleted (2026-12-24):** the page says "Lost the connection; checking…", and once connected the instance's list of agents settles it: done, or not done and you can try again. If the list can't say yet (an older plugin that doesn't tell whether it's still working, or no connection for a minute), it says it can't tell yet, not that it failed. An agent created that way is switched on, also when it turns up later. The phone never asks twice by itself.
+- **The only agent that's on is deleted:** Default is switched on (without one, the first agent left) and the message says so, together with where the backup is. The same when it was deleted from another phone.
+- **Setup and a dropped connection:** the page stays; the name and switches are kept until **Continue** goes through. If your name can't be saved, it says why, with **Try Again** and **Continue Without It**.
 - Not connected: choosing who shows still works; adding and deleting wait.
-- Other phones update immediately through `profiles.changed`. A deleted agent disappears from their choice; if it was their current chat they move to another chosen agent, or see Choose Agents if none remain.
+- Other phones update immediately through `profiles.changed`. A deleted agent disappears from their choice; if it was their current chat they move to another chosen agent.
 
 ## Not included
 - Renaming agents, editing descriptions, and restoring from a backup. A backup can be restored on the host with `hermes profile import <file>`.

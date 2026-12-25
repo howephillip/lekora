@@ -93,9 +93,10 @@ final class AgentLifecycleTests: XCTestCase {
         host.ignoreCreates = true
         async let outcome = hostError { try await gateway.createProfile(name: "Slow") }
         _ = await waitUntil { !self.host.received(type: "profile.create").isEmpty }
+        gateway.agentCheckWait = 0.5
         gateway.disconnect()
         let error = await outcome
-        XCTAssertEqual(error?.code, "DISCONNECTED")
+        XCTAssertEqual(error?.code, GatewayClient.agentUnsure, "it may still be made: the phone doesn't call it a failure")
     }
 
     func testCreateWhenNotConnectedFails() async {
@@ -111,12 +112,14 @@ final class AgentLifecycleTests: XCTestCase {
         gateway.switchToProfile("bruce")
         _ = await waitUntil { gateway.timeline.entries(for: "bruce").count == 2 }
 
-        let backup = try await gateway.deleteProfile("bruce")
+        let deleted = try await gateway.deleteProfile("bruce")
 
         let request = try XCTUnwrap(host.received(type: "profile.delete").first?["data"] as? [String: Any])
         XCTAssertEqual(request["profile_id"] as? String, "bruce")
         XCTAssertEqual(request["confirm"] as? String, "bruce")
-        XCTAssertTrue(backup.contains("bruce"))
+        XCTAssertEqual(deleted.backup?.contains("bruce"), true)
+        XCTAssertNil(deleted.turnedOn, "another one was on already")
+        XCTAssertNil(gateway.news)
         XCTAssertFalse(gateway.profiles.contains { $0.profile_id == "bruce" })
         XCTAssertEqual(gateway.enabledProfiles.map(\.profile_id), ["default"])
         XCTAssertEqual(gateway.activeProfileId, "default", "moved off the deleted agent")
@@ -138,10 +141,133 @@ final class AgentLifecycleTests: XCTestCase {
         XCTAssertEqual(gateway.enabledProfiles.map(\.profile_id), ["default", "bruce"])
     }
 
-    func testDeletingTheOnlyChosenAgentAsksToChooseAgain() async throws {
+    // MARK: - The last agent that was on goes (2026-12-24)
+
+    func testDeletingTheOnlyAgentThatIsOnSwitchesOnDefault() async throws {
         let gateway = await connectedGateway(choose: ["bruce"])
-        try await gateway.deleteProfile("bruce")
+        let deleted = try await gateway.deleteProfile("bruce", quietly: true)
+        XCTAssertFalse(gateway.needsProfileChoice, "not back to setup")
+        XCTAssertEqual(gateway.enabledProfiles.map(\.profile_id), ["default"])
+        XCTAssertEqual(gateway.activeProfileId, "default")
+        XCTAssertEqual(deleted.turnedOn?.profile_id, "default")
+        XCTAssertNil(gateway.news, "the page says it itself")
+        XCTAssertEqual(AgentChoice.deleted("Bruce", on: "Studio", turnedOn: "Default"),
+                       "Bruce is deleted. A backup is on Studio. Default is on now, so this iPhone still has an agent.")
+    }
+
+    func testTheOnlyAgentThatIsOnIsDeletedElsewhere() async throws {
+        let gateway = await connectedGateway(choose: ["bruce"])
+        host.profiles.removeAll { $0["profile_id"] == "bruce" }
+        host.broadcastProfiles()
+        let stoodIn = await waitUntil { gateway.enabledProfiles.map(\.profile_id) == ["default"] }
+        XCTAssertTrue(stoodIn)
+        XCTAssertEqual(gateway.news, "Default is on now, so this iPhone still has an agent.")
+    }
+
+    func testTheFirstOneLeftStandsInWithoutADefault() {
+        XCTAssertEqual(GatewayClient.standIn(among: ["ann", "default"]), "default")
+        XCTAssertEqual(GatewayClient.standIn(among: ["ann", "bob"]), "ann")
+        XCTAssertNil(GatewayClient.standIn(among: []))
+    }
+
+    // MARK: - The connection drops while an agent is created or deleted (2026-12-24)
+
+    /// Starts `work`, drops the connection once the host has the request, then `meanwhile` happens on the
+    /// instance and the phone comes back.
+    private func dropped(_ gateway: GatewayClient, during type: String, meanwhile: () -> Void,
+                         _ work: @escaping @MainActor () async throws -> Void) async -> Task<HostError?, Never> {
+        let before = host.received(type: type).count
+        let task = Task { @MainActor in await self.hostError(work) }
+        _ = await waitUntil { self.host.received(type: type).count > before }
+        host.dropConnections()
+        let checking = await waitUntil { gateway.checkingAgents && gateway.state == .disconnected }
+        XCTAssertTrue(checking, "says it's checking")
+        meanwhile()
+        await gateway.resumeSavedSession()
+        return task
+    }
+
+    func testADeleteThatWentThroughAnywayIsReportedAsDone() async {
+        for changing in [false, nil] as [Bool?] {  // nil: today's plugin doesn't say
+            host.profiles = [["profile_id": "default", "name": "Default", "avatar": "x"], ["profile_id": "bruce", "name": "Bruce", "avatar": "x"]]
+            let gateway = await connectedGateway(choose: ["bruce"])
+            host.ignoreDeletes = true
+            host.agentsChanging = changing
+            var deleted: GatewayClient.DeletedAgent?
+            let error = await dropped(gateway, during: "profile.delete",
+                                      meanwhile: { self.host.profiles.removeAll { $0["profile_id"] == "bruce" } }) {
+                deleted = try await gateway.deleteProfile("bruce", quietly: true)
+            }.value
+            XCTAssertNil(error)
+            XCTAssertEqual(deleted?.turnedOn?.profile_id, "default")
+            XCTAssertNil(deleted?.backup, "where it is wasn't heard")
+            XCTAssertEqual(gateway.enabledProfiles.map(\.profile_id), ["default"])
+            XCTAssertFalse(gateway.checkingAgents)
+            XCTAssertEqual(host.received(type: "profile.delete").count, changing == false ? 1 : 2, "never asked twice")
+        }
+    }
+
+    func testADeleteThatDidntHappenSaysSo() async {
+        let gateway = await connectedGateway()
+        host.ignoreDeletes = true
+        let error = await dropped(gateway, during: "profile.delete", meanwhile: {}) { try await gateway.deleteProfile("bruce") }.value
+        XCTAssertEqual(error?.code, GatewayClient.agentNotDone)
+        XCTAssertEqual(gateway.enabledProfiles.map(\.profile_id), ["default", "bruce"])
+    }
+
+    func testStillRunningWaitsForTheInstanceToFinish() async throws {
+        let gateway = await connectedGateway()
+        gateway.agentCheckWait = 0.3
+        host.ignoreCreates = true
+        var created: ProfileData?
+        // It's in the list already, but still being copied.
+        let task = await dropped(gateway, during: "profile.create", meanwhile: {
+            self.host.agentsChanging = true
+            self.host.profiles.append(["profile_id": "research", "name": "Research", "avatar": "x"])
+        }) { created = try await gateway.createProfile(name: "Research") }
+        try await Task.sleep(nanoseconds: 900_000_000)
+        XCTAssertTrue(gateway.checkingAgents, "keeps waiting while the instance works on it")
+        host.agentsChanging = false
+        host.broadcastProfiles()
+        let error = await task.value
+        XCTAssertNil(error)
+        XCTAssertEqual(created?.profile_id, "research")
+        XCTAssertTrue(gateway.enabledProfiles.contains { $0.profile_id == "research" }, "switched on")
+        XCTAssertEqual(gateway.activeProfileId, "research")
+    }
+
+    func testAnAgentThatTurnsUpLaterIsSwitchedOn() async throws {
+        let gateway = await connectedGateway()
+        gateway.agentCheckWait = 0.3
+        host.ignoreCreates = true
+        host.agentsChanging = nil
+        let error = await dropped(gateway, during: "profile.create", meanwhile: {}) { try await gateway.createProfile(name: "Research") }.value
+        XCTAssertEqual(error?.code, GatewayClient.agentUnsure, "today's plugin can't say yet")
+        XCTAssertEqual(AgentChoice.Failure("Couldn't Create the Agent", error!).title, "Can't Tell Yet")
+        host.profiles.append(["profile_id": "research", "name": "Research", "avatar": "x"])
+        host.broadcastProfiles()
+        let on = await waitUntil { gateway.enabledProfiles.contains { $0.profile_id == "research" } }
+        XCTAssertTrue(on)
+        XCTAssertEqual(gateway.news, "Research is ready.")
+    }
+
+    func testThePhoneWaitsLongerThanTheInstanceMayTake() {
+        XCTAssertGreaterThan(GatewayClient.createWait, 180)
+        XCTAssertGreaterThan(GatewayClient.deleteWait, 180 + 180, "the backup, then the delete")
+    }
+
+    // MARK: - Setup keeps what was filled in (2026-12-24)
+
+    func testSetupKeepsItsDraftThroughADroppedConnection() async throws {
+        let gateway = await connectedGateway(choose: nil)
+        gateway.setupDraft = .init(name: "Sam", selected: ["bruce"])
+        host.dropConnections()
+        _ = await waitUntil { gateway.state == .disconnected }
+        await gateway.resumeSavedSession()
         XCTAssertTrue(gateway.needsProfileChoice)
+        XCTAssertEqual(gateway.setupDraft, .init(name: "Sam", selected: ["bruce"]))
+        gateway.chooseProfiles(["bruce"])
+        XCTAssertNil(gateway.setupDraft, "done with Continue")
     }
 
     // MARK: - Other phones
@@ -181,7 +307,8 @@ final class AgentLifecycleTests: XCTestCase {
 
     func testAddAnAgentSaysWhatIsMissing() {
         XCTAssertEqual(AgentChoice.addButton(name: " ", taken: []).title, "Give It a Name")
-        XCTAssertEqual(AgentChoice.addButton(name: "!!!", taken: []).title, "Use Letters or Numbers")
+        XCTAssertEqual(AgentChoice.addButton(name: "!!!", taken: []).title, "Use A–Z or Numbers")
+        XCTAssertEqual(AgentChoice.addButton(name: "Мария", taken: []).title, "Use A–Z or Numbers")
         let taken = AgentChoice.addButton(name: "BRUCE", taken: ["default", "bruce"])
         XCTAssertEqual(taken.title, "That Name Is Taken")
         XCTAssertFalse(taken.ready)
