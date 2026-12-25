@@ -82,6 +82,19 @@ def text_of(content: Any) -> str:
     return str(content)
 
 
+def last_time(row: dict, newest: Optional[float]) -> Optional[float]:
+    """When a conversation was last used, as Hermes orders its lists (``last_active``: its last message or
+    sign of life). Not when it was closed: that can be days later, and a time that doesn't follow the order
+    drops chats between two pages. ``ended_at`` counts only for one without any message."""
+    def first(*stamps: Any) -> Optional[float]:
+        return next((float(s) for s in stamps if isinstance(s, (int, float)) and s > 0), None)
+    beat = first(row.get("last_activity_at"))
+    newest = first(newest)
+    if beat is None and newest is None:
+        return first(row.get("ended_at"), row.get("last_active"), row.get("started_at"))
+    return first(row.get("last_active")) or max(s for s in (beat, newest) if s is not None)
+
+
 class HermesRecords:
     """``continuity.Records`` over Hermes' SessionDB (read-only)."""
 
@@ -191,8 +204,7 @@ class HermesRecords:
     def _summary(self, db: Any, row: dict, now: float) -> dict:
         sid = row["id"]
         count, last_words, newest = self._stats(db, sid)
-        stamps = [row.get("last_active"), row.get("last_activity_at"), row.get("ended_at"), newest, row.get("started_at")]
-        last_at = max((float(s) for s in stamps if isinstance(s, (int, float))), default=None)
+        last_at = last_time(row, newest)
         label = str(row.get("last_activity_description") or "").strip()
         beat = row.get("last_activity_at")
         active = bool(label) and isinstance(beat, (int, float)) and now - float(beat) < ACTIVE_SECONDS

@@ -274,8 +274,15 @@ class ChatSessions:
 
     def _page(self, profile_id: str, include_automated: bool, before: Optional[float], want: int,
               current: Optional[str]) -> tuple[list[dict], bool]:
-        """Up to ``want`` conversations older than ``before`` (empty ones left out), and whether there are more."""
+        """The next ``want`` conversations older than ``before`` (empty ones left out), and whether there are more.
+
+        The phone asks for the next page with the last chat's ``last_at``, so nothing may be missed or sent
+        twice across pages: times only go down in the order Hermes lists them (one that doesn't fit takes
+        the time above it), and chats with the same time as the page's last one stay on that page (so a
+        page can be a little longer than ``want``)."""
         got: list[dict] = []
+        seen: set[str] = set()
+        above: Optional[float] = None
         size = min(PAGE_MAX, max(want * 2, 10))
         offset = 0
         while True:
@@ -283,14 +290,18 @@ class ChatSessions:
             for row in rows:
                 if row.get("skip"):
                     continue  # not this agent's (e.g. another agent's Lekora chat in the same records)
-                last = _ts(row.get("last_at")) or _ts(row.get("started_at")) or 0
-                if before is not None and last >= before:
-                    continue
                 if int(row.get("messages") or 0) == 0 and row.get("session_id") != current:
                     continue  # nothing to look back at (e.g. New Chat pressed twice, a run that never started)
-                got.append(row)
-                if len(got) > want:
-                    return got[:want], True
+                if row["session_id"] in seen:
+                    continue  # moved down between two reads
+                seen.add(row["session_id"])
+                last = _ts(row.get("last_at")) or _ts(row.get("started_at")) or 0
+                above = last if above is None else min(last, above)
+                if before is not None and above >= before:
+                    continue
+                if len(got) >= want and above < got[-1]["last_at"]:
+                    return got, True
+                got.append({**row, "last_at": above})
             if len(rows) < size or offset > 50_000:
                 return got, False
             offset += size
@@ -334,8 +345,11 @@ class ChatSessions:
         if query:
             found = [(row, match) for row, match in self._matching(profile_id, query, include_automated)
                      if before is None or (_ts(row.get("last_at")) or 0) < before]
-            chats = [{**self._chat(profile_id, row, current), **({"match": match} if match else {})} for row, match in found[:limit]]
-            return {"current": current, "chats": chats, "more": len(found) > limit}
+            end = limit
+            while 0 < end < len(found) and found[end][0].get("last_at") == found[end - 1][0].get("last_at"):
+                end += 1  # chats with the same time stay on one page (see _page)
+            chats = [{**self._chat(profile_id, row, current), **({"match": match} if match else {})} for row, match in found[:end]]
+            return {"current": current, "chats": chats, "more": len(found) > end}
         rows, more = self._page(profile_id, include_automated, before, limit, current)
         return {"current": current, "chats": [self._chat(profile_id, row, current) for row in rows], "more": more}
 
@@ -373,6 +387,7 @@ class ChatSessions:
                 rows = cached[1]
             else:
                 rows, _ = self._page(pid, include_automated, None, 1 + OVERVIEW_RECENT, current)
+                rows = rows[:1 + OVERVIEW_RECENT]
                 self._overview_cache[key] = (time.monotonic(), rows)
             chats = [self._chat(pid, row, current) for row in rows]
             entry: dict[str, Any] = {"profile_id": pid, "recent": chats[1:]}

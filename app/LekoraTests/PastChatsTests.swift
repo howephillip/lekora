@@ -458,6 +458,27 @@ final class ChatDeleteTests: XCTestCase {
         XCTAssertEqual(asked?["include_automated"] as? Bool, false, "automated runs stay hidden")
     }
 
+    /// The second page of Newest asks for the newest 200 in one go: plugins from before 2026-12-24 could
+    /// leave out a chat between two pages.
+    func testSecondPageOfNewestBringsBackAChatLeftOut() throws {
+        func chats(_ range: Range<Int>, without left: Int? = nil) -> [ChatSessionInfo] {
+            range.filter { $0 != left }.map { ChatSessionInfo(session_id: "s\($0)", last_at: now - Double($0)) }
+        }
+        var pager = ChatPager()
+        pager.take(ChatSessionsData(current: nil, chats: chats(0..<51, without: 20), more: true), for: ChatPager.first)
+        XCTAssertEqual(pager.next(.recent, searching: true), .init(before: now - 50), "a search has no such gap")
+        XCTAssertEqual(pager.next(.messages, searching: false), .init(offset: 50))
+        let second = try XCTUnwrap(pager.next(.recent, searching: false))
+        XCTAssertEqual(second, .init(limit: 200, afresh: true))
+        pager.take(ChatSessionsData(current: nil, chats: chats(0..<200), more: true), for: second)
+        XCTAssertEqual(pager.chats.map(\.session_id), (0..<200).map { "s\($0)" }, "in its place")
+        let third = try XCTUnwrap(pager.next(.recent, searching: false))
+        XCTAssertEqual(third, .init(before: now - 199, limit: 200), "then on from there")
+        pager.take(ChatSessionsData(current: nil, chats: chats(200..<230), more: false), for: third)
+        XCTAssertEqual(pager.chats.count, 230)
+        XCTAssertNil(pager.next(.recent, searching: false))
+    }
+
     func testPagerOffsetFollowsDeletions() {
         var pager = ChatPager()
         pager.reset(with: ChatSessionsData(current: nil, chats: [ChatSessionInfo(session_id: "a"), ChatSessionInfo(session_id: "b")],
@@ -552,6 +573,29 @@ final class ChatRenameTests: XCTestCase {
         XCTAssertEqual(gateway.displayTitle(sessionId: "s_desk", profileId: "default", fallback: "Tickets refactor"),
                        "Tickets refactor")
         XCTAssertEqual(ChatRenaming.startingName(listed, in: gateway), "Golf trip", "the field starts with the new name")
+    }
+
+    func testALaterRenameOnTheDesktopShows() async throws {
+        let host = try FakeHost()
+        defer { host.stop() }
+        host.chats = [chat("s_golf", title: "Golf", at: now), chat("s_desk", title: "Tickets", at: now - 60)]
+        let gateway = try await connect(host)
+        let old = try await gateway.listChats(in: "default").chats[0]
+        try await gateway.renameChat("s_golf", to: "Golf trip", in: "default")
+        XCTAssertEqual(gateway.displayTitle(for: old), "Golf trip")
+
+        host.chats = [chat("s_golf", title: "Lakeside", at: now), chat("s_desk", title: "Tickets", at: now - 60)]
+        let fresh = try await gateway.listChats(in: "default").chats[0]
+        XCTAssertEqual(gateway.displayTitle(for: fresh), "Lakeside", "renamed on the desktop since")
+        XCTAssertEqual(gateway.displayTitle(for: old), "Lakeside", "a list from before the first rename shows the newest name too")
+
+        // Asked for before the rename, answered with the old name: the new one stays.
+        async let slow = gateway.listChats(in: "default")
+        host.sendChatRenamed("s_golf", title: "Lakeside, 7:40", profile: "default")
+        let told = await waitUntil { gateway.displayTitle(for: old) == "Lakeside, 7:40" }
+        XCTAssertTrue(told)
+        _ = try await slow
+        XCTAssertEqual(gateway.displayTitle(for: old), "Lakeside, 7:40")
     }
 
     func testRenamedOnAnotherPhoneShowsHereToo() async throws {

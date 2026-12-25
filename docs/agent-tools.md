@@ -11,9 +11,10 @@ Lekora chats are their own Hermes platform, `lekora`. Hermes resolves each platf
 - Nothing else is written; no other platform's tools are touched.
 
 ## The page (2026-12-24)
-- **At the top:** how many are on ("15 of 27 on"), and a button for each other app with its own set: Same as Telegram. A tick means it's the same already. Copying doesn't ask; **Undo** puts back what was on.
+- **At the top:** how many are on ("15 of 27 on"), and a button for another app with its own set: Same as Telegram. With more than two such apps it's one **Copy From…** menu. A tick means it's the same already. Copying doesn't ask; **Undo** puts back what was on. If Hermes did only part of it, the message names the tools it left alone, and Undo is for the rest.
 - **Artifacts and Files:** Lekora's own tools (artifact cards, sending you files), through its lekora-tools skill, so they work for every agent; off turns that skill off. If the agent doesn't have it yet, it says when it comes.
 - **The switches,** in plain words with a line each, by what they're for: Find Things Out, Stay on Top of Things, Make and Speak, Use Your Hermes Instance, More. Tools Lekora doesn't know (from a plugin) are under More with Hermes' own name.
+- **Left out:** Discord and Discord Admin (Hermes only allows them in Discord itself) and Listen (one setting for all of Hermes, not per app). The plugin goes by Hermes' own lists; the app also hides them itself, for older plugins. They don't count in "15 of 27 on" or for the ticks.
 - A switch moves straight away. If Hermes couldn't do it, it goes back and says why.
 
 ## About the "api_server toolset provisioning" brief (2026-11-12)
@@ -27,7 +28,7 @@ That brief attributes `platform_toolsets.api_server` / `known_builtin_toolsets.a
 `protocol.md` §14.
 
 ## Tests
-`plugin/tests/test_agent_tools.py`: changes go through Hermes after a backup and only for the `lekora` platform; nothing to change writes nothing; a change that didn't stick is reported; unknown toolsets and failed backups change nothing; the requests over the connection. App: `HearingRepliesTests` (tools get and set; plain words and parts; copying another app's set and undoing it).
+`plugin/tests/test_agent_tools.py`: changes go through Hermes after a backup and only for the `lekora` platform; nothing to change writes nothing; a change that didn't stick is reported; unknown toolsets and failed backups change nothing; the requests over the connection; with the real Hermes, only tools that can be switched here. App: `HearingRepliesTests` (tools get and set; plain words and parts; copying another app's set and undoing it; tools that aren't switches here; a copy Hermes only partly did).
 
 ## Fix (owner, 2026-11-13): tools for every agent
 Tools couldn't be turned on for any agent but the default one. Hermes' `hermes -p <agent> tools …` command only knows the "lekora" platform in profiles where the Lekora plugin is switched on, which is only the default profile (it answered "Unknown platform 'lekora'"). The plugin now saves with Hermes' own tools code instead (the same save that command makes: `platform_toolsets.lekora` in that agent's `config.yaml`, after the same backup), which works for every agent (rule 5). Checked on the owner's Pi against a copy of Carl's settings.

@@ -110,6 +110,42 @@ async def test_paging_back_with_before(fgw, store, tmp_path):  # noqa: F811
     assert [c["session_id"] for c in page2["chats"]] == ["s_tui", "s_tg"] and page2["more"] is False
 
 
+def pages(chats, limit, query=""):
+    """Every page, as the app asks for them: the next one from the last chat's time."""
+    before, got = None, []
+    while True:
+        page = chats.list("coder", query, before=before, limit=limit)
+        got.append([c["session_id"] for c in page["chats"]])
+        if not page["more"]:
+            return got
+        before = page["chats"][-1]["last_at"]
+
+
+async def test_chats_with_the_same_time_stay_on_one_page(fgw, store, tmp_path):  # noqa: F811
+    records = MemoryRecords()
+    for i in range(6):
+        records.add("coder", f"s{i}", "desktop", f"Chat {i}", [("user", "hello", T - (10 if i in (1, 2, 3) else i * 10))])
+    setup(fgw, store, tmp_path, records)
+    assert pages(fgw.chats, 2) == [["s0", "s1", "s2", "s3"], ["s4", "s5"]], "none missed, none twice"
+    assert pages(fgw.chats, 2, "hello") == [["s0", "s1", "s2", "s3"], ["s4", "s5"]], "searching too"
+
+
+async def test_a_time_out_of_order_never_drops_a_chat(fgw, store, tmp_path):  # noqa: F811
+    """Whatever time a chat comes with, paging follows the order Hermes lists them in."""
+    records = MemoryRecords()
+    for i in range(7):
+        records.add("coder", f"s{i}", "desktop", f"Chat {i}", [("user", "hello", T - i * 10)])
+    listed = records.list
+    wrong = {"s2": T + 500, "s3": T + 900, "s5": T}
+
+    def out_of_order(*args, **kwargs):
+        return [{**row, "last_at": wrong.get(row["session_id"], row["last_at"])} for row in listed(*args, **kwargs)]
+    records.list = out_of_order
+    setup(fgw, store, tmp_path, records)
+    for size in range(1, 8):
+        assert sum(pages(fgw.chats, size), []) == [f"s{i}" for i in range(7)], f"pages of {size}"
+
+
 def test_labels():
     assert [source_label(s) for s in ("lekora", "desktop", "hermes_app", "tui", "cli", "local", "telegram", "matrix")] == \
         ["Lekora", "Desktop", "Desktop", "Terminal", "Terminal", "Terminal", "Telegram", "Matrix"]
