@@ -236,7 +236,8 @@ final class GroupChatTests: XCTestCase {
         let gateway = try await connected()
         gateway.switchToProfile("group:g1")
         gateway.drafts["group:g1"] = "For the group only"
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
         window.rootViewController = UIHostingController(rootView: NavigationStack {
             WalkingSkeletonPingView(gateway: gateway, instanceName: "Studio", profileName: "Launch")
         })
