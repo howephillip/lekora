@@ -9,6 +9,7 @@ as Hermes lays them out. Nothing here imports Hermes: what needs it is passed in
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -28,6 +29,11 @@ DESCRIPTION_LIMIT = 60                # Hermes' limit for a new skill's descript
 CONTENT_LIMIT = 200_000
 
 RunCli = Callable[[Sequence[str]], Awaitable[tuple[int, str]]]
+
+
+def fingerprint(content: str) -> str:
+    """A version of a skill's file, as the phone names it: SHA-256 of the text it was given."""
+    return hashlib.sha256(content.encode("utf-8", "replace")).hexdigest()
 
 
 class SkillError(Exception):
@@ -323,7 +329,10 @@ class Skills:
             raise SkillError("INVALID_SKILL", f"Keep the description to {DESCRIPTION_LIMIT} characters")
         return head
 
-    def save(self, profile_id: Any, content: Any, create: Any, category: Any = None, name: Any = None) -> dict:
+    def save(self, profile_id: Any, content: Any, create: Any, category: Any = None, name: Any = None,
+             base: Any = None) -> dict:
+        """``base``: the fingerprint (``fingerprint``) of the version the phone's edit started from. When the
+        file has changed since, nothing is written. None (an older app): saved as before."""
         profile_id = self._agent(profile_id)
         if create:
             head = self.check(content)
@@ -341,6 +350,12 @@ class Skills:
             raise SkillError("INVALID_REQUEST", LEKORA_KEEPS)
         self.check(content, name)
         old = folder / "SKILL.md"
+        if base is not None:
+            now = old.read_text(errors="replace")
+            if now == content:  # already saved: a second try after a lost reply
+                return self.get(profile_id, name)["skill"]
+            if base != fingerprint(now):
+                raise SkillError("SKILL_CHANGED", f"{name} has changed since you opened it")
         keep = self._backups / "skills" / profile_id / f"{name}-{_stamp()}.SKILL.md"
         keep.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(old, keep)  # the version before this edit

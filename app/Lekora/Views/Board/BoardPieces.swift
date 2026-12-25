@@ -1,7 +1,183 @@
 import SwiftUI
 
 // The Board's pieces (docs/kanban.md), in Home's look: task cards, the tiles at the top, small facts,
-// and the sheets for answering, picking an agent and picking tasks.
+// and the sheets for answering, picking an agent and picking tasks. First, what the Board's, Cron Jobs' and
+// Skills' forms share: adding once when a reply is lost, and leaving or saving without losing words.
+
+// MARK: - Trying again (docs/protocol.md, "Trying again")
+
+extension GatewayClient {
+    var isOnline: Bool { if case .connected = state { return true } else { return false } }
+}
+
+/// Adds one thing, once: when the reply was lost it may be there already, so trying again looks first, and
+/// sends the same id again (a plugin that knows it answers with what it added the first time).
+@MainActor
+final class OneAdd: ObservableObject {
+    let id = UUID().uuidString
+    /// The last try may have worked, though its reply never came.
+    @Published private(set) var unsure = false
+
+    /// `look`: what was added after all, if it's there now.
+    func add<Thing>(on gateway: GatewayClient, look: () async throws -> Thing?, send: (String) async throws -> Thing) async throws -> Thing {
+        if unsure, let there = try await look() {
+            unsure = false
+            return there
+        }
+        // Not sent at all: nothing to wonder about.
+        guard gateway.isOnline else { throw HostError(code: "DISCONNECTED", reason: "Not connected to the Hermes instance.") }
+        do {
+            let made = try await send(id)
+            unsure = false
+            return made
+        } catch {
+            unsure = Self.replyLost(error)
+            throw error
+        }
+    }
+
+    /// The connection dropped, or no answer came: it may have been done all the same.
+    static func replyLost(_ error: Error) -> Bool {
+        guard let refusal = error as? HostError else { return true }
+        return ["DISCONNECTED", "TIMEOUT"].contains(refusal.code)
+    }
+}
+
+/// What you send a task: a comment, or the answer it waits for.
+@MainActor
+final class TaskWords {
+    let text: String
+    let continues: Bool
+    private let adding = OneAdd()
+    private var before: Set<Int>?
+
+    init(_ text: String, continues: Bool) {
+        self.text = text
+        self.continues = continues
+    }
+
+    var unsure: Bool { adding.unsure }
+    static let unsureWords = "The connection dropped before Hermes answered. Send it again: Lekora looks at the task first, so it isn't there twice."
+
+    /// `known`: the comments there now, when the page shows them.
+    @discardableResult
+    func send(to taskId: String, on board: String, known: [KanbanComment]? = nil, through gateway: GatewayClient) async throws -> KanbanCard {
+        if before == nil {
+            if let known { before = Set(known.map(\.id)) } else {
+                before = Set(try await gateway.kanbanTask(taskId, board: board).comments.map(\.id))
+            }
+        }
+        let old = before ?? []
+        return try await adding.add(on: gateway) { () -> KanbanCard? in
+            let now = try await gateway.kanbanTask(taskId, board: board)
+            guard now.comments.contains(where: { !old.contains($0.id) && $0.body == text && gateway.isMe($0.author) }) else { return nil }
+            // Said, but the connection dropped before it went on.
+            if continues, ["blocked", "review"].contains(now.task.status) {
+                return try await gateway.moveTask(taskId, on: board, to: "ready")
+            }
+            return now.task
+        } send: { id in
+            try await continues ? gateway.answerTask(taskId, on: board, text, requestId: id)
+                : gateway.commentOnTask(taskId, on: board, text, requestId: id)
+        }
+    }
+}
+
+extension GatewayClient {
+    /// You on the board: your name, or "user" before you chose one.
+    func isMe(_ author: String) -> Bool { author == "user" || (userName?.isEmpty == false && author == userName) }
+}
+
+// MARK: - Leaving and saving a form
+
+/// Cancel in a form: asks first when something was typed or changed.
+struct FormCancelButton: View {
+    let changed: Bool
+    let close: () -> Void
+    @State private var asking = false
+
+    var body: some View {
+        Button("Cancel") { if changed { asking = true } else { close() } }
+            // On the button, so the question points at it.
+            .confirmationDialog("Discard your changes?", isPresented: $asking, titleVisibility: .visible) {
+                Button("Discard Changes", role: .destructive, action: close)
+                Button("Keep Editing", role: .cancel) {}
+            }
+    }
+}
+
+/// Something you changed that was changed elsewhere too since you opened it.
+struct EditClash: Identifiable, Equatable {
+    let id: String
+    /// "Description".
+    let title: String
+    let mine: String
+    let newer: String
+}
+
+/// Changed on both sides: shows both and asks which to keep, one thing at a time.
+struct EditClashSheet: View {
+    /// "This task".
+    let what: String
+    let clashes: [EditClash]
+    /// The ids where the newer one stays.
+    let done: (Set<String>) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var keepsMine: [String: Bool] = [:]
+
+    var body: some View {
+        NavigationStack {
+            LKPage {
+                Text("\(what) was changed somewhere else while you were editing. Which one should stay?")
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 4)
+                ForEach(clashes) { clash in
+                    if !clash.title.isEmpty { LKSectionTitle(clash.title) }
+                    choice(clash, mine: true)
+                    choice(clash, mine: false)
+                }
+            }
+            .lkBottomBar {
+                LKPrimaryButton("Save") {
+                    dismiss()
+                    done(Set(clashes.map(\.id).filter { keepsMine[$0] == false }))
+                }
+                .disabled(keepsMine.count < clashes.count)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)  // always in reach, without covering the page
+            }
+            .navigationTitle("Changed Elsewhere")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Back") { dismiss() } } }
+        }
+    }
+
+    private func choice(_ clash: EditClash, mine: Bool) -> some View {
+        let on = keepsMine[clash.id] == mine
+        let text = mine ? clash.mine : clash.newer
+        return VStack(alignment: .leading, spacing: LK.Spacing.sm) {
+            Button { keepsMine[clash.id] = mine } label: {
+                HStack(spacing: LK.Spacing.md) {
+                    Image(systemName: on ? "checkmark.circle.fill" : "circle").font(.title3)
+                        .foregroundStyle(on ? AnyShapeStyle(LK.Palette.accent) : AnyShapeStyle(.tertiary))
+                        .contentTransition(.symbolEffect(.replace))
+                    Text(mine ? "Keep Mine" : "Keep the Newer One").font(LK.Typography.headline).foregroundStyle(.primary)
+                        .multilineTextAlignment(.leading)
+                    Spacer(minLength: 0)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(mine ? "Keep Mine" : "Keep the Newer One")\(clash.title.isEmpty ? "" : ", \(clash.title)")")
+            .accessibilityAddTraits(on ? .isSelected : [])
+            if text.isEmpty { Text("Empty").foregroundStyle(.secondary) } else { ScheduleLongText(text: text, lines: 8) }
+        }
+        .lkSoftCard(padding: 16, tint: on ? LK.Palette.accent : nil)
+    }
+}
 
 extension KanbanBoard {
     // The icon's family (docs/home-feed.md): no pink, no plain system blue.
@@ -74,7 +250,7 @@ struct TaskAgentAvatar: View {
     }
 }
 
-/// The status in its colour ("Blocked").
+/// The status in its colour ("To Sort Out").
 struct TaskStatusPill: View {
     let status: String
     let label: String
@@ -82,13 +258,13 @@ struct TaskStatusPill: View {
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: KanbanBoard.symbol(status)).imageScale(.small).foregroundStyle(KanbanBoard.tint(status))
-            Text(label).foregroundStyle(.primary.opacity(0.8))
+            Text(label).foregroundStyle(.primary.opacity(0.8)).multilineTextAlignment(.leading)
         }
         .font(LK.Typography.caption2Strong)
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
-        .background(KanbanBoard.tint(status).opacity(0.14), in: Capsule())
-        .fixedSize()
+        .background(KanbanBoard.tint(status).opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .fixedSize(horizontal: false, vertical: true)  // on two lines with very large text
     }
 }
 
@@ -262,6 +438,8 @@ struct TaskAnswerSheet: View {
     @State private var text = ""
     @State private var sending = false
     @State private var problem: String?
+    /// The answer on its way, kept while it's unsure whether it arrived.
+    @State private var words: TaskWords?
     @FocusState private var focused: Bool
 
     private var clean: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -307,7 +485,7 @@ struct TaskAnswerSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { FormCancelButton(changed: !clean.isEmpty) { dismiss() } }
             }
         }
         .onAppear { focused = true }
@@ -315,16 +493,17 @@ struct TaskAnswerSheet: View {
     }
 
     private func send() {
+        let say = words.flatMap { $0.unsure && $0.text == clean ? $0 : nil } ?? TaskWords(clean, continues: true)
+        words = say
         sending = true
         problem = nil
         Task {
             defer { sending = false }
             do {
-                let card = try await gateway.answerTask(task.id, on: board, clean)
-                answered(card)
+                answered(try await say.send(to: task.id, on: board, through: gateway))
                 dismiss()
             } catch {
-                problem = error.localizedDescription
+                problem = say.unsure ? "It may have been added. \(TaskWords.unsureWords)" : error.localizedDescription
             }
         }
     }
@@ -335,18 +514,50 @@ struct TaskAgentSheet: View {
     @ObservedObject var gateway: GatewayClient
     var title = "Who's It For?"
     let current: String?
+    /// The tasks it's for, as they are now: taking one from an agent that's working on it asks first.
+    var tasks: [KanbanCard] = []
     let pick: (String?) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var asking: Handover?
+
+    /// Work that stops when the tasks go to someone else.
+    struct Handover: Equatable {
+        let to: String?
+        let title: String
+        let words: String
+    }
+
+    /// nil when nobody is stopped: none is being worked on, or it already has that agent.
+    static func handover(_ tasks: [KanbanCard], to agent: String?, name: (String?) -> String?) -> Handover? {
+        let stopped = tasks.filter { $0.status == "running" && $0.assignee != agent }
+        guard let first = stopped.first else { return nil }
+        let workers = stopped.map { name($0.assignee) ?? "An agent" }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        let who = workers.formatted(.list(type: .and))
+        let next = agent.flatMap { name($0) }
+        let after = next.map { "\($0) starts over from what's on the task." } ?? "Nobody picks it up until you choose an agent."
+        if tasks.count == 1 {
+            return Handover(to: agent, title: "Stop \(who)?", words: "\(who) is working on “\(first.title)” now. Giving it to \(next ?? "nobody") stops that work. \(after)")
+        }
+        return Handover(to: agent, title: "Stop \(who)?",
+                        words: stopped.count == 1 ? "\(who) is working on “\(first.title)” now. Giving it to \(next ?? "nobody") stops that work."
+                            : "\(stopped.count) of these tasks are being worked on now, by \(who). Giving them to \(next ?? "nobody") stops that work.")
+    }
+
+    private func choose(_ agent: String?) {
+        if let handover = Self.handover(tasks, to: agent, name: { KanbanBoard.agentName($0, among: gateway.profiles) }) {
+            asking = handover
+        } else {
+            dismiss()
+            pick(agent)
+        }
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 LazyVStack(spacing: LK.Spacing.sm) {
                     ForEach(gateway.profiles) { agent in
-                        Button {
-                            dismiss()
-                            pick(agent.profile_id)
-                        } label: {
+                        Button { choose(agent.profile_id) } label: {
                             HStack {
                                 LKAgentPickRow(.init(id: agent.profile_id, palette: gateway.avatarPalettes[agent.profile_id],
                                                      name: agent.name, detail: agent.description))
@@ -356,10 +567,7 @@ struct TaskAgentSheet: View {
                         }
                         .buttonStyle(.lkPressable)
                     }
-                    Button {
-                        dismiss()
-                        pick(nil)
-                    } label: {
+                    Button { choose(nil) } label: {
                         HStack(spacing: LK.Spacing.md) {
                             TaskAgentAvatar(agent: TaskAgent(nil, on: gateway), size: 44)
                             Text("Nobody yet").font(LK.Typography.headline).foregroundStyle(.primary)
@@ -380,6 +588,13 @@ struct TaskAgentSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             }
+            .alert(asking?.title ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), presenting: asking) { handover in
+                Button("Stop and Hand Over", role: .destructive) {
+                    dismiss()
+                    pick(handover.to)
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text($0.words) }
         }
         .presentationDetents([.medium, .large])
     }

@@ -743,7 +743,8 @@ struct SkillSearchResult: Codable { let results: [CatalogSkill] }
 struct SkillIdentifierRequest: Codable { let identifier: String }
 struct SkillRemoveResult: Codable { let name: String; let backup: String? }
 struct SkillDraftRequest: Codable { let description: String }
-struct SkillSaveRequest: Codable { let name: String?; let content: String; let category: String?; let create: Bool }
+/// `base`: the fingerprint of the version an edit started from; the plugin refuses it when the file has changed since.
+struct SkillSaveRequest: Codable { let name: String?; let content: String; let category: String?; let create: Bool; var base: String? }
 
 // MARK: - Live calls (docs/live-calls.md)
 /// The call engines an agent can use, and the one chosen (kept until changed).
@@ -1976,6 +1977,8 @@ struct KanbanCreateData: Codable {
     let priority: Int; let parents: [String]; let triage: Bool
     var due_at: Double?; var model: String?; var provider: String?; var effort: String?
     var goal: Bool?; var max_minutes: Int?; var skills: [String]?
+    /// The same on every try of one form: the plugin adds it once (docs/protocol.md, "Trying again").
+    var request_id: String?
 }
 
 /// What to change about a task: only what's set is sent; `.some(nil)` clears it.
@@ -2040,8 +2043,8 @@ struct KanbanSearchData: KanbanSendOnly {
         try c.encode(limit, forKey: .limit)
     }
 }
-struct KanbanAnswerData: Codable { let board: String?; let task_id: String; let text: String }
-struct KanbanAttachData: Codable { let board: String?; let task_id: String; let file_id: String }
+struct KanbanAnswerData: Codable { let board: String?; let task_id: String; let text: String; var request_id: String? }
+struct KanbanAttachData: Codable { let board: String?; let task_id: String; let file_id: String; var request_id: String? }
 struct KanbanFileData: Codable { let board: String?; let task_id: String; let attachment_id: Int; var offset: Int? }
 struct KanbanFilePiece: Codable { let data: String; let size: Int; let done: Bool }
 struct KanbanAssistData: Codable { let board: String?; let task_id: String; let action: String }
@@ -2076,7 +2079,7 @@ struct KanbanAssignData: Codable {
         try c.encodeIfPresent(stop, forKey: .stop)
     }
 }
-struct KanbanCommentData: Codable { let board: String?; let task_id: String; let body: String }
+struct KanbanCommentData: Codable { let board: String?; let task_id: String; let body: String; var request_id: String? }
 struct KanbanLinkData: Codable { let board: String?; let task_id: String; let parent_id: String; let remove: Bool }
 
 // MARK: - Schedules (docs/scheduler.md, protocol.md §21)
@@ -2123,6 +2126,8 @@ public struct ScheduleJob: Codable, Equatable, Identifiable, Sendable {
     public let skills: [String]
     /// Runs a script rather than (or before) the agent: shown, not editable here.
     public let script: Bool
+    /// Who runs its model, when that was chosen too (nil from an older plugin).
+    public var provider: String?
 
     public var isPaused: Bool { state == "paused" || !enabled }
     public var title: String {
@@ -2179,6 +2184,9 @@ public struct ScheduleCreateData: Codable, Equatable {
     public var `repeat`: Int?
     public var model: String?
     public var skills: [String]?
+    public var provider: String?
+    /// The same on every try of one form: the plugin adds it once (docs/protocol.md, "Trying again").
+    public var request_id: String?
 }
 
 /// What to change; a field left nil is kept. `repeat`/`model` can be cleared on purpose.
@@ -2191,6 +2199,9 @@ public struct ScheduleChanges: Codable, Equatable {
     /// Set: change it (nil inside = forever / the agent's own model).
     public var repeatTimes: Int??
     public var model: String??
+    /// With `model`: who runs it ("" when only its ID is known). Sent beside the changes: an older plugin
+    /// refuses a change it doesn't know.
+    public var provider: String?
 
     public init(name: String? = nil, prompt: String? = nil, schedule: String? = nil, deliver: String? = nil,
                 skills: [String]? = nil, repeatTimes: Int?? = nil, model: String?? = nil) {
@@ -2221,4 +2232,4 @@ public struct ScheduleChanges: Codable, Equatable {
     }
 }
 
-struct ScheduleUpdateData: Codable { let job_id: String; let changes: ScheduleChanges }
+struct ScheduleUpdateData: Codable { let job_id: String; let changes: ScheduleChanges; var provider: String? }

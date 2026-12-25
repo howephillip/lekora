@@ -239,4 +239,51 @@ final class SkillsTests: XCTestCase {
         XCTAssertEqual(SkillBlock.folded([.paragraph(long)]), 1)
         XCTAssertEqual(SkillBlock.folded([.paragraph(long), .paragraph(String(repeating: "a", count: 300)), .paragraph(String(repeating: "b", count: 100))]), 3)
     }
+
+    // MARK: - Newer versions, and lost replies
+
+    private static func skill(_ words: String) -> String { "---\nname: golf\ndescription: Golf\n---\n\n\(words)\n" }
+
+    func testAnEditOfAnOlderVersionAsksFirst() async throws {
+        let gateway = try await connected()
+        let opened = Self.skill("Opened"), mine = Self.skill("Mine"), theirs = Self.skill("Theirs")
+        host.skillFiles = ["default/golf": theirs, "coder/golf": opened]
+        let saver = SkillSaver()
+        let newer = try await saver.newer(than: opened, saving: mine, name: "golf", for: ["default", "coder"], on: gateway)
+        XCTAssertEqual(newer.map(\.id), ["default"])
+        XCTAssertEqual(newer.first?.content, theirs)
+        do {
+            try await saver.save(mine, over: opened, name: "golf", for: "default", on: gateway)
+            XCTFail("the plugin refuses it too")
+        } catch let error as HostError { XCTAssertEqual(error.code, "SKILL_CHANGED") }
+        XCTAssertEqual(host.skillFiles["default/golf"], theirs)
+        saver.replace(newer)  // you saw it and kept yours
+        let left = try await saver.newer(than: opened, saving: mine, name: "golf", for: ["default", "coder"], on: gateway)
+        XCTAssertTrue(left.isEmpty)
+        for id in ["default", "coder"] { try await saver.save(mine, over: opened, name: "golf", for: id, on: gateway) }
+        XCTAssertEqual(Set(host.skillFiles.values), [mine])
+    }
+
+    func testTheSameNewerVersionIsAskedAboutOnce() {
+        let clashes = SkillEditorView.clashes([("a", "1"), ("b", "2"), ("c", "1")], mine: "0") { $0.uppercased() }
+        XCTAssertEqual(clashes.map(\.title), ["For A and C", "For B"])
+        XCTAssertEqual(clashes.map(\.newer), ["1", "2"])
+    }
+
+    func testANewSkillWhoseReplyWasLostIsNotRefusedNextTime() async throws {
+        let gateway = try await connected()
+        let saver = SkillSaver()
+        host.loseReplies = ["skill.save"]
+        do {
+            try await saver.create(Self.skill("Mine"), name: "golf", category: nil, for: "default", on: gateway)
+            XCTFail("the reply was lost")
+        } catch { XCTAssertTrue(OneAdd.replyLost(error)) }
+        let back = await gateway.comesBack()
+        XCTAssertTrue(back)
+        try await saver.create(Self.skill("Mine"), name: "golf", category: nil, for: "default", on: gateway)
+        do {
+            try await saver.create(Self.skill("Other"), name: "golf", category: nil, for: "default", on: gateway)
+            XCTFail("a different one with that name")
+        } catch let error as HostError { XCTAssertEqual(error.code, "SKILL_EXISTS") }
+    }
 }

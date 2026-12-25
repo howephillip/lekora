@@ -14,7 +14,8 @@ struct SkillDetailView: View {
     /// The instructions didn't load, though the rest did.
     @State private var unread: String?
     @State private var gone = false
-    @State private var editing = false
+    /// The skill as it was when you opened its editor: a reload behind it changes nothing there.
+    @State private var editing: Editing?
     @State private var busy: Set<String> = []
     /// The agents to remove it from, once you've said so.
     @State private var removing: [String] = []
@@ -27,6 +28,12 @@ struct SkillDetailView: View {
         self.name = name
         self.changed = changed
         _shared = State(initialValue: known)
+    }
+
+    private struct Editing: Identifiable {
+        let detail: SkillDetail
+        let owners: [String]
+        let id = UUID()
     }
 
     private var title: String { LKSkillText.title(name) }
@@ -74,15 +81,14 @@ struct SkillDetailView: View {
         } message: { ids in
             Text(LKSkillText.removing(agents.filter { ids.contains($0.profile_id) }.map { (gateway.agentName($0.profile_id), $0.source) }))
         }
-        .sheet(isPresented: $editing) {
-            if let detail {
-                SkillEditorView(gateway: gateway, existing: detail, owners: editable) { happened in
-                    toast = LKToast(text: happened)
-                    Task { await load(); changed(nil) }
-                }
+        .sheet(item: $editing) { open in
+            SkillEditorView(gateway: gateway, existing: open.detail, owners: open.owners) { happened in
+                toast = LKToast(text: happened)
+                Task { await load(); changed(nil) }
             }
         }
-        .task { await load() }
+        // Again when the connection is back: what's shown may be old by then.
+        .task(id: gateway.isOnline) { if gateway.isOnline || shared == nil { await load(quietly: true) } }
         .lkToast($toast)
     }
 
@@ -163,7 +169,7 @@ struct SkillDetailView: View {
         LKHeadRow {
             LKSectionTitle("Instructions").fixedSize()
         } button: {
-            if canEdit { LKPillButton("Edit", systemImage: "pencil") { editing = true }.padding(.top, LK.Spacing.md) }
+            if canEdit { LKPillButton("Edit", systemImage: "pencil") { edit() }.padding(.top, LK.Spacing.md) }
         }
         if let detail {
             let body = SkillDocument(detail.content)?.body ?? detail.content
@@ -193,7 +199,7 @@ struct SkillDetailView: View {
 
     private var menu: some View {
         Menu {
-            if canEdit { Button("Edit", systemImage: "pencil") { editing = true } }
+            if canEdit { Button("Edit", systemImage: "pencil") { edit() } }
             if missing.count > 1, !agents.isEmpty { Button("Add to Everyone", systemImage: "person.2.badge.plus") { add(to: missing) } }
             if canSwitchAll {
                 if agents.contains(where: { !$0.enabled }) {
@@ -214,7 +220,10 @@ struct SkillDetailView: View {
 
     // MARK: - Doing it
 
-    private func load() async {
+    private func edit() { editing = detail.map { Editing(detail: $0, owners: editable) } }
+
+    /// `quietly`: nobody asked, so a failure isn't worth a message while there's something to show.
+    private func load(quietly: Bool = false) async {
         do {
             guard let found = try await gateway.allSkills().first(where: { $0.name == name }), !found.agents.isEmpty else {
                 gone = true
@@ -226,7 +235,7 @@ struct SkillDetailView: View {
         } catch is CancellationError {
             return
         } catch {
-            if shared == nil { failure = error.localizedDescription } else { say("Couldn't refresh: \(error.localizedDescription)") }
+            if shared == nil { failure = error.localizedDescription } else if !quietly { say("Couldn't refresh: \(error.localizedDescription)") }
             return
         }
         // A copy you can edit, when there is one: that's what Edit changes.

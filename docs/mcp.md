@@ -93,6 +93,9 @@ agent, in each agent's `config.yaml` (`mcp_servers`).
 - **After a change**, Lekora asks Hermes to reconnect that agent's servers and refresh its open chats
   (Hermes' own MCP reload).
 
+## Coming back from the sign-in page (2026-12-24)
+If the connection is down when the sign-in page returns, the button says "Reconnecting…", Lekora connects again (for up to 2 minutes) and hands over the same sign-in. The plugin keeps a finished sign-in's outcome for 10 minutes, never its code, so a second try gets the same answer. With an older plugin, Lekora looks at the server list to see whether it worked. A server's page loads again when the connection returns.
+
 ## Protocol
 See docs/protocol.md §26.
 

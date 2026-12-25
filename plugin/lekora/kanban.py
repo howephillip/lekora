@@ -23,6 +23,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Awaitable, Callable, Iterable, Optional
 
+from .once import Once
+
 log = logging.getLogger(__name__)
 
 DONE_SHOWN = 100        # newest done (and archived) tasks sent with a board
@@ -35,6 +37,7 @@ NEEDS_CHARS = 1_200
 SEARCH_LIMIT = 60
 LOG_BYTES = 60_000
 FILE_CHUNK_BYTES = 384 * 1024
+ADDS = ("kanban.create", "kanban.comment", "kanban.answer", "kanban.attach")  # may carry a request_id
 QUIET_EVENTS = ("heartbeat",)   # a worker saying it's alive isn't a change
 # Hermes' own bookkeeping, left out of the history people read.
 INNER_EVENTS = QUIET_EVENTS + ("owner_admitted", "worker_bound", "worker_result", "respawn_guarded",
@@ -58,6 +61,10 @@ def _clip(text: Any, limit: int) -> Optional[str]:
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
 
+# The names the app's list uses (docs/kanban.md, "Words").
+STATUS_NAMES = {"triage": "“To Sort Out”", "blocked": "“Waiting for Your Answer”", "review": "“To Review”"}
+
+
 def describe_event(kind: str, payload: Optional[dict]) -> str:
     """A task's history line, in plain words."""
     p = payload if isinstance(payload, dict) else {}
@@ -71,8 +78,8 @@ def describe_event(kind: str, payload: Optional[dict]) -> str:
         "claimed": f"Picked up by {who}" if who else "Picked up",
         "spawned": "Worker started",
         "completed": "Done",
-        "blocked": "Blocked" + (f": {reason}" if reason else ""),
-        "unblocked": "Unblocked",
+        "blocked": "Waiting for your answer" + (f": {reason}" if reason else ""),
+        "unblocked": "No longer waiting",
         "scheduled": "Scheduled",
         "promoted": "Ready",
         "promoted_manual": "Moved to Ready",
@@ -98,7 +105,8 @@ def describe_event(kind: str, payload: Optional[dict]) -> str:
         "protocol_violation": "The worker stopped without reporting back",
     }
     if kind == "status" and p.get("status"):
-        return f"Moved to {str(p['status']).capitalize()}"
+        status = str(p["status"])
+        return f"Moved to {STATUS_NAMES.get(status) or status.capitalize()}"
     return words.get(kind) or kind.replace("_", " ").capitalize()
 
 
@@ -475,7 +483,7 @@ class HermesBoards:
         with self._conn(board) as conn:
             task = self._require(conn, task_id)
         if action != "estimate" and task.status != "triage":
-            raise KanbanError("MOVE_REFUSED", "Hermes does that only while a task is in Triage")
+            raise KanbanError("MOVE_REFUSED", "Hermes does that only while a task is in “To Sort Out”")
         api = self._dashboard_api()
         fn = getattr(api, {"specify": "specify_task_endpoint", "decompose": "decompose_task_endpoint",
                            "estimate": "estimate_task_endpoint"}[action], None)
@@ -713,6 +721,7 @@ class Kanban:
         self.profiles = profiles    # the agents a task can be assigned to
         self.author = author        # who comments and new tasks are from (the user's name)
         self._cursors: dict[str, int] = {}
+        self._once = Once()
 
     async def _run(self, fn: Callable, *args: Any, **kw: Any) -> Any:
         return await asyncio.to_thread(fn, *args, **kw)
@@ -850,6 +859,11 @@ class Kanban:
         return await self._run(read)
 
     async def change(self, type_: str, data: dict) -> dict:
+        if type_ in ADDS:  # sent again after a lost reply, it's still added once
+            return await self._once.do(type_, data.get("request_id"), lambda: self._change(type_, data))
+        return await self._change(type_, data)
+
+    async def _change(self, type_: str, data: dict) -> dict:
         slug = await self._run(self.boards.resolve, data.get("board"))
         if type_ == "kanban.create":
             parents = data.get("parents") or []

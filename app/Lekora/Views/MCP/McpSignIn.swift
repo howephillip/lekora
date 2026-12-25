@@ -19,6 +19,8 @@ struct McpSignInButton: View {
 
     @Environment(\.webAuthenticationSession) private var webAuthenticationSession
     @State private var working = false
+    /// Back from the sign-in page with no connection: it goes on when there is one.
+    @State private var waiting = false
     @State private var loopback: LoopbackSignIn?
 
     static let appReturn = "lekora://mcp-oauth"
@@ -48,13 +50,15 @@ struct McpSignInButton: View {
         }
     }
 
+    private var label: String { waiting ? "Reconnecting…" : working ? "Signing In…" : title }
+
     @ViewBuilder
     private var button: some View {
         if wide {
             Button { Task { await signIn() } } label: {
                 HStack(spacing: LK.Spacing.sm) {
                     if working { ProgressView().tint(LK.Palette.onAccent) }
-                    Text(working ? "Signing In…" : title)
+                    Text(label)
                 }
                 .font(LK.Typography.headline)
                 .foregroundStyle(LK.Palette.onAccent)
@@ -64,7 +68,7 @@ struct McpSignInButton: View {
             .tint(LK.Palette.accent)
             .controlSize(.large)
         } else {
-            LKPillButton(working ? "Signing In…" : title, systemImage: "person.badge.key.fill", filled: true) {
+            LKPillButton(label, systemImage: "person.badge.key.fill", filled: true) {
                 Task { await signIn() }
             }
         }
@@ -101,16 +105,64 @@ struct McpSignInButton: View {
     }
 
     private func finish(_ flowId: String, _ callback: URL) async {
-        do {
-            finished(try await gateway.finishMcpSignIn(flowId, callback: callback))
-        } catch {
-            finished(McpSignIn(flow_id: flowId, status: "error", authorization_url: nil, error: error.localizedDescription, tools: nil))
-        }
+        finished(await McpReturn.finish(flowId, callback, name: name, for: profileId, on: gateway) { waiting = $0 })
+        waiting = false
     }
 
     private func finished(_ result: McpSignIn) {
         working = false
         done(result)
+    }
+}
+
+/// Handing the sign-in page's return to Hermes. The connection is often down right then (the app was in the
+/// background), while the plugin still holds the sign-in: so this waits for it and tries again.
+/// What the page returned is never shown, kept or logged.
+@MainActor
+enum McpReturn {
+    static func finish(_ flowId: String, _ callback: URL, name: String, for profileId: String, on gateway: GatewayClient,
+                       patience: TimeInterval = 120, pause: Duration = .seconds(1), waiting: (Bool) -> Void = { _ in }) async -> McpSignIn {
+        func failed(_ words: String) -> McpSignIn {
+            McpSignIn(flow_id: flowId, status: "error", authorization_url: nil, error: words, tools: nil)
+        }
+        let until = Date().addingTimeInterval(patience)
+        /// An earlier try's reply was lost: Hermes may have finished it then.
+        var lost = false
+        while true {
+            waiting(!gateway.isOnline)
+            while !gateway.isOnline {
+                guard Date() < until, gateway.savedHost != nil else {
+                    return failed("Lekora couldn't reach your Hermes instance in time. Once it's connected, sign in again.")
+                }
+                await gateway.resumeSavedSession()
+                if !gateway.isOnline { try? await Task.sleep(for: pause) }
+            }
+            waiting(false)
+            do {
+                return try await gateway.finishMcpSignIn(flowId, callback: callback)
+            } catch {
+                if OneAdd.replyLost(error), Date() < until {
+                    lost = true
+                    try? await Task.sleep(for: pause)
+                    continue
+                }
+                if lost, await signedIn(name, profileId, gateway, pause) {
+                    return McpSignIn(flow_id: flowId, status: "approved", authorization_url: nil, error: nil, tools: nil)
+                }
+                return failed(OneAdd.replyLost(error) ? "The connection dropped before Hermes answered. Look here in a moment, and sign in again if it still asks."
+                              : error.localizedDescription)
+            }
+        }
+    }
+
+    /// An older plugin forgets a sign-in it finished, so the server itself says whether it worked.
+    private static func signedIn(_ name: String, _ profileId: String, _ gateway: GatewayClient, _ pause: Duration) async -> Bool {
+        for _ in 0..<5 {
+            let agent = try? await gateway.mcpServers().first { $0.name == name }?.agents.first { $0.profile_id == profileId }
+            if agent?.signed_in == true { return true }
+            try? await Task.sleep(for: pause)
+        }
+        return false
     }
 }
 

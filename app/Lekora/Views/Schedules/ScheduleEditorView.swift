@@ -15,6 +15,15 @@ struct ScheduleEditorView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var form: ScheduleForm
+    /// The form as it opened, to tell whether there's anything to lose.
+    @State private var start: ScheduleForm
+    /// Editing: the job as it was when you opened it (the page behind may load a newer one meanwhile).
+    @State private var opened: ScheduleJob?
+    /// Changed elsewhere too, since: which to keep?
+    @State private var clash: Clash?
+    @StateObject private var adding = ScheduleAdd()
+    @State private var unsure = false
+    @State private var choosingModel = false
     @State private var agent: String
     @State private var describing = ""
     @State private var drafting = false
@@ -44,7 +53,10 @@ struct ScheduleEditorView: View {
         self.profileId = profileId
         self.saved = saved
         let ids = gateway.profiles.map(\.profile_id)
-        _form = State(initialValue: job.map(ScheduleForm.init) ?? ScheduleForm())
+        let form = job.map(ScheduleForm.init) ?? ScheduleForm()
+        _form = State(initialValue: form)
+        _start = State(initialValue: form)
+        _opened = State(initialValue: job)
         _agent = State(initialValue: profileId ?? startsFor.flatMap { ids.contains($0) ? $0 : nil } ?? ids.first ?? "")
         _advanced = State(initialValue: startsAdvanced)
     }
@@ -56,6 +68,13 @@ struct ScheduleEditorView: View {
     private var canDraft: Bool { !drafting && !wish.isEmpty && !agent.isEmpty }
     /// Hermes' answer, when it's about the schedule as it is now.
     private var answer: Heard? { heard.text == form.scheduleText ? heard : nil }
+    private var changed: Bool { form != start || !wish.isEmpty }
+
+    private struct Clash: Identifiable {
+        let now: ScheduleJob
+        let clashes: [EditClash]
+        let id = UUID()
+    }
     private var canSave: Bool { form.isComplete && answer?.refused != true && !saving && !drafting && !agent.isEmpty }
 
     var body: some View {
@@ -69,6 +88,7 @@ struct ScheduleEditorView: View {
                         when
                         moreOptions.id("advanced")
                     }
+                    .disabled(unsure)  // it may be there already: what was sent stays as it is until that's settled
                     .padding(LK.Spacing.lg)
                 }
                 .scrollDismissesKeyboard(.interactively)
@@ -76,7 +96,10 @@ struct ScheduleEditorView: View {
             }
             .background(LK.Canvas.page.ignoresSafeArea())
             .lkBottomBar {
-                LKPrimaryButton(saving ? (isNew ? "Adding…" : "Saving…") : isNew ? "Add Cron Job" : "Save") { save() }
+                if unsure {
+                    LKNotice(.warning, "It may have been added: the connection dropped before Hermes answered. Check and Add looks at the list first, so it doesn't run twice.")
+                }
+                LKPrimaryButton(saving ? (unsure ? "Checking…" : isNew ? "Adding…" : "Saving…") : unsure ? "Check and Add" : isNew ? "Add Cron Job" : "Save") { save() }
                     .disabled(!canSave)
                     .background(LK.Canvas.page, in: Capsule())  // unavailable glass lets the page's words through
                     .dynamicTypeSize(...DynamicTypeSize.accessibility1)  // always in reach, without covering the page
@@ -87,10 +110,24 @@ struct ScheduleEditorView: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { FormCancelButton(changed: changed) { dismiss() }.disabled(saving) }
             }
             .sheet(isPresented: $choosingSkills) {
                 ScheduleSkillsSheet(gateway: gateway, profileId: agent, chosen: form.skills) { form.skills = $0 }
+            }
+            .sheet(isPresented: $choosingModel) {
+                TaskModelSheet(gateway: gateway, title: "Model for This Job", takesIDs: true, current: form.model.isEmpty ? nil : form.model) {
+                    form.model = $0?.model ?? ""
+                    form.provider = $0?.provider ?? ""
+                }
+            }
+            .sheet(item: $clash) { clash in
+                EditClashSheet(what: "This cron job", clashes: clash.clashes) { newer in
+                    guard let opened else { return }
+                    form = form.onto(clash.now, opened: opened, newer: newer)
+                    self.opened = clash.now
+                    save()
+                }
             }
             .alert(problem?.title ?? "", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
                 Button("OK", role: .cancel) {}
@@ -100,7 +137,7 @@ struct ScheduleEditorView: View {
             .onChange(of: agent) { _, _ in form.skills = [] }  // skills are each agent's own
             .task(id: form.scheduleText) { await ask(form.scheduleText) }
         }
-        .interactiveDismissDisabled(saving || drafting || (isNew && !(wish.isEmpty && form.cleanPrompt.isEmpty)))
+        .interactiveDismissDisabled(saving || drafting || changed)
     }
 
     private func heading(_ text: String) -> some View {
@@ -438,7 +475,10 @@ struct ScheduleEditorView: View {
                           ? form.skills.joined(separator: ", ") : "\(form.skills.count)") { writing = false; choosingSkills = true }
                     .disabled(agent.isEmpty)
                 Divider()
-                typed("Model", "cpu", big ? "Its own" : "The agent's own", $form.model)
+                LKFactRow("Model", "cpu", value: form.model.isEmpty ? "The agent's own" : TaskModelChoice(model: form.model, provider: "").name) {
+                    writing = false
+                    choosingModel = true
+                }
                 Divider()
                 typed("Cron expression", "terminal", big ? "None" : "0 9 * * 1-5", $form.cron)
             }
@@ -494,17 +534,26 @@ struct ScheduleEditorView: View {
         Task {
             defer { saving = false }
             do {
-                let result: ScheduleJob
-                if let job {
-                    let changes = form.changes(from: job)
-                    result = changes.isEmpty ? job : try await gateway.updateSchedule(job.id, changes, for: job.profile_id)
+                if let opened {
+                    guard !form.changes(from: opened).isEmpty else { return dismiss() }
+                    // As it is now: only your changes are sent, and one made elsewhere to the same thing asks first.
+                    guard let now = try await gateway.schedules(for: opened.profile_id).first(where: { $0.id == opened.id }) else {
+                        return problem = ("Couldn't Save It", "This cron job isn't there any more. It was deleted, or Hermes took it away once it was done.")
+                    }
+                    let clashes = form.clashes(opened: opened, now: now)
+                    guard clashes.isEmpty else { return clash = Clash(now: now, clashes: clashes) }
+                    saved(try await gateway.updateSchedule(opened.id, form.changes(from: opened), for: opened.profile_id))
                 } else {
-                    result = try await gateway.createSchedule(form.made(), for: agent)
+                    saved(try await adding.add(form.made(), for: agent, on: gateway))
                 }
-                saved(result)
                 dismiss()
             } catch {
-                problem = (isNew ? "Couldn't Add It" : "Couldn't Save It", error.localizedDescription)
+                unsure = isNew && adding.unsure
+                if unsure { return }  // said above the button
+                let lost = !isNew && OneAdd.replyLost(error)
+                let why = lost ? "The connection dropped, so it may not be saved yet. Your changes are still here: tap Save again."
+                    : error.localizedDescription
+                problem = (isNew ? "Couldn't Add It" : "Couldn't Save It", why)
             }
         }
     }

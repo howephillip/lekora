@@ -1,5 +1,41 @@
 import SwiftUI
 
+/// Saves one skill file for several agents, without losing anyone's newer version or saving twice.
+@MainActor
+final class SkillSaver: ObservableObject {
+    /// Agents whose copy is a different version from the one you opened (or last saw), with what it says now.
+    typealias Newer = [(id: String, content: String)]
+
+    /// The version each agent's copy is expected to be: the one you opened, or a newer one you've seen since.
+    private var seen: [String: String] = [:]
+
+    /// Copies that aren't the version you started from. Looked at before anything is saved.
+    func newer(than opened: String, saving file: String, name: String, for ids: [String], on gateway: GatewayClient) async throws -> Newer {
+        var out: Newer = []
+        for id in ids {
+            let now = try await gateway.skill(name, for: id).content
+            if now != file, now != seen[id] ?? opened { out.append((id, now)) }
+        }
+        return out
+    }
+
+    /// You've seen these, and chose yours: they may be replaced.
+    func replace(_ newer: Newer) { for one in newer { seen[one.id] = one.content } }
+
+    func save(_ file: String, over opened: String, name: String, for id: String, on gateway: GatewayClient) async throws {
+        try await gateway.saveSkill(content: file, name: name, category: nil, create: false, for: id, base: seen[id] ?? opened)
+    }
+
+    /// A new one; when it's there already with these very words, an earlier try worked though its reply was lost.
+    func create(_ file: String, name: String, category: String?, for id: String, on gateway: GatewayClient) async throws {
+        do {
+            try await gateway.saveSkill(content: file, name: nil, category: category, create: true, for: id)
+        } catch let error as HostError where error.code == "SKILL_EXISTS" {
+            guard let there = try? await gateway.skill(name, for: id).content, there == file else { throw error }
+        }
+    }
+}
+
 /// New Skill (docs/skills.md): describe it and Hermes' model drafts it, or write it yourself, for the agents
 /// you choose. Or Edit: the name stays, and every agent's own copy changes.
 struct SkillEditorView: View {
@@ -27,6 +63,11 @@ struct SkillEditorView: View {
     @State private var chosen: Set<String> = []
     /// Agents that have the new skill already, after a save that only half worked.
     @State private var done: Set<String> = []
+    @StateObject private var saver = SkillSaver()
+    /// New: the connection dropped for these, so they may have it. What was sent stays as it is until that's settled.
+    @State private var unsure: Set<String> = []
+    /// Edit: agents with a newer version than the one you opened: which to keep?
+    @State private var clash: Clash?
     @FocusState private var focus: Field?
     private enum Field { case idea, name, words, text }
 
@@ -41,7 +82,23 @@ struct SkillEditorView: View {
         self.saved = saved
     }
 
+    private struct Clash: Identifiable {
+        let newer: SkillSaver.Newer
+        let mine: String
+        let id = UUID()
+    }
+
+    private static let blank = "## When to use\n\n\n## Steps\n\n1. "
     private var isNew: Bool { existing == nil }
+    /// The file as it stands.
+    private var file: String {
+        Self.content(from: document, original: existing?.content, name: isNew ? slug : name, words: cleanWords, text: text)
+    }
+    /// Something was typed, drafted or changed that Cancel would lose.
+    private var changed: Bool {
+        if let existing { return !text.isEmpty && file != existing.content }
+        return !idea.isEmpty || !name.isEmpty || !words.isEmpty || !(text.isEmpty || text == Self.blank)
+    }
     /// An existing file without a header is edited whole.
     private var headless: Bool { existing != nil && document == nil }
     private var slug: String { LKSkillText.slug(name) }
@@ -68,11 +125,16 @@ struct SkillEditorView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 #endif
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(saving) }
+                    ToolbarItem(placement: .cancellationAction) { FormCancelButton(changed: changed) { dismiss() }.disabled(saving) }
                 }
                 .onAppear(perform: start)
+                .sheet(item: $clash) { clash in
+                    EditClashSheet(what: "This skill", clashes: Self.clashes(clash.newer, mine: clash.mine, name: gateway.agentName)) { kept in
+                        settle(clash, newerStays: kept)
+                    }
+                }
         }
-        .interactiveDismissDisabled(saving || drafting || writing || !isNew || !idea.isEmpty)
+        .interactiveDismissDisabled(saving || drafting || changed)
     }
 
     private func start() {
@@ -130,7 +192,7 @@ struct SkillEditorView: View {
                 problem = nil
                 document = nil
                 category = nil
-                if text.isEmpty { text = "## When to use\n\n\n## Steps\n\n1. " }
+                if text.isEmpty { text = Self.blank }
                 writing = true
                 focus = .name
             }
@@ -181,7 +243,7 @@ struct SkillEditorView: View {
                 LKSectionNote("\(owners.count > 1 ? "Changes it for \(who(owners)). " : "")The version before this is kept on the Hermes instance.")
             }
         }
-        .disabled(saving)
+        .disabled(saving || !unsure.isEmpty)
         .lkBottomBar {
             if let problem { LKNotice(.warning, problem) }
             LKPrimaryButton(button) { save() }.disabled(!canSave)
@@ -233,26 +295,94 @@ struct SkillEditorView: View {
         return next.content
     }
 
+    /// One question for each different newer version, naming whose it is.
+    static func clashes(_ newer: SkillSaver.Newer, mine: String, name: (String) -> String) -> [EditClash] {
+        var versions: [(ids: [String], content: String)] = []
+        for one in newer {
+            if let at = versions.firstIndex(where: { $0.content == one.content }) { versions[at].ids.append(one.id) } else { versions.append(([one.id], one.content)) }
+        }
+        return versions.map { version in
+            EditClash(id: version.ids.joined(separator: "\n"), title: "For \(version.ids.map(name).formatted(.list(type: .and)))",
+                      mine: mine, newer: version.content)
+        }
+    }
+
     private func save() {
         focus = nil
         saving = true
         problem = nil
-        let asked = targets
-        let file = Self.content(from: document, original: existing?.content, name: isNew ? slug : name, words: cleanWords, text: text)
+        let file = self.file
         Task {
-            var problems: [String] = []
-            for id in asked {
-                do {
-                    try await gateway.saveSkill(content: file, name: existing?.skill.name, category: category, create: isNew, for: id)
-                    if isNew { done.insert(id) }  // trying again only does the rest
-                } catch {
-                    problems.append(everyone.count == 1 ? error.localizedDescription : "\(gateway.agentName(id)): \(error.localizedDescription)")
-                }
-            }
-            saving = false
-            guard problems.isEmpty else { return problem = problems.joined(separator: "\n") }
-            saved(isNew ? "\(LKSkillText.title(slug)) is ready for \(who(everyone.filter { done.contains($0) }))" : "Saved. It counts from the next message.")
-            dismiss()
+            if let existing { await change(existing, to: file, for: owners) } else { await create(file) }
         }
+    }
+
+    private func create(_ file: String) async {
+        var problems: [String] = []
+        unsure = []
+        for id in targets {
+            do {
+                try await saver.create(file, name: slug, category: category, for: id, on: gateway)
+                done.insert(id)  // trying again only does the rest
+            } catch {
+                if OneAdd.replyLost(error) { unsure.insert(id) }
+                problems.append(everyone.count == 1 ? error.localizedDescription : "\(gateway.agentName(id)): \(error.localizedDescription)")
+            }
+        }
+        saving = false
+        guard problems.isEmpty else {
+            if !unsure.isEmpty { problems.append("It may have been saved all the same. Tap \(button) again: Lekora checks first, so you don't get it twice.") }
+            return problem = problems.joined(separator: "\n")
+        }
+        saved("\(LKSkillText.title(slug)) is ready for \(who(everyone.filter { done.contains($0) }))")
+        dismiss()
+    }
+
+    /// Every copy is looked at first: one that isn't the version you opened is asked about, never overwritten unseen.
+    private func change(_ existing: SkillDetail, to file: String, for ids: [String], again: Bool = false) async {
+        do {
+            let newer = try await saver.newer(than: existing.content, saving: file, name: existing.skill.name, for: ids, on: gateway)
+            guard newer.isEmpty else {
+                saving = false
+                return clash = Clash(newer: newer, mine: file)
+            }
+        } catch {
+            saving = false
+            return problem = Self.unsaved(error)
+        }
+        var problems: [String] = []
+        for id in ids {
+            do {
+                try await saver.save(file, over: existing.content, name: existing.skill.name, for: id, on: gateway)
+            } catch let error as HostError where error.code == "SKILL_CHANGED" && !again {
+                return await change(existing, to: file, for: ids, again: true)  // changed just now: look again, and ask
+            } catch {
+                problems.append(everyone.count == 1 ? Self.unsaved(error) : "\(gateway.agentName(id)): \(Self.unsaved(error))")
+            }
+        }
+        saving = false
+        guard problems.isEmpty else { return problem = problems.joined(separator: "\n") }
+        saved("Saved. It counts from the next message.")
+        dismiss()
+    }
+
+    /// Yours for the ones you chose it for; the others keep their newer version.
+    private func settle(_ clash: Clash, newerStays: Set<String>) {
+        guard let existing else { return }
+        let kept = Set(newerStays.flatMap { $0.split(separator: "\n").map(String.init) })
+        saver.replace(clash.newer.filter { !kept.contains($0.id) })
+        let rest = owners.filter { !kept.contains($0) }
+        guard !rest.isEmpty else {
+            saved("Kept the newer version")
+            return dismiss()
+        }
+        saving = true
+        problem = nil
+        Task { await change(existing, to: clash.mine, for: rest) }
+    }
+
+    private static func unsaved(_ error: Error) -> String {
+        OneAdd.replyLost(error) ? "The connection dropped, so it may not be saved yet. Your changes are still here: tap Save again."
+            : error.localizedDescription
     }
 }

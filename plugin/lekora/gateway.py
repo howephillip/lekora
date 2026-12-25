@@ -1378,7 +1378,8 @@ class Gateway:
                 result = await skills.draft(data.get("description"))
             else:
                 result = {"skill": await asyncio.to_thread(skills.save, profile_id, data.get("content"),
-                                                           bool(data.get("create")), data.get("category"), data.get("name"))}
+                                                           bool(data.get("create")), data.get("category"), data.get("name"),
+                                                           data.get("base"))}
         except SkillError as exc:
             raise _Reject(exc.code, exc.reason, True, False, msg_id)
         except Exception as exc:  # never drop the phone's connection over one skill

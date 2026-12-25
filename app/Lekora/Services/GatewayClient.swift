@@ -869,10 +869,14 @@ public final class GatewayClient: ObservableObject {
         try await request(type: "skill.draft", data: SkillDraftRequest(description: description), reply: SkillDraft.self, timeout: 120)
     }
 
+    /// `base`: the version an edit started from. When the file has changed since, the plugin saves nothing
+    /// (`SKILL_CHANGED`); one that doesn't know it yet saves as before.
     @discardableResult
-    public func saveSkill(content: String, name: String?, category: String?, create: Bool, for profileId: String) async throws -> SkillInfo {
+    public func saveSkill(content: String, name: String?, category: String?, create: Bool, for profileId: String,
+                          base: String? = nil) async throws -> SkillInfo {
         try await request(type: "skill.save", profileId: profileId,
-                          data: SkillSaveRequest(name: name, content: content, category: category, create: create),
+                          data: SkillSaveRequest(name: name, content: content, category: category, create: create,
+                                                 base: base.map(SkillDocument.fingerprint)),
                           reply: SkillResult.self, timeout: 30).skill
     }
 
@@ -2106,7 +2110,7 @@ public final class GatewayClient: ObservableObject {
 
     @discardableResult
     public func updateSchedule(_ jobId: String, _ changes: ScheduleChanges, for profileId: String) async throws -> ScheduleJob {
-        try await request(type: "schedule.update", profileId: profileId, data: ScheduleUpdateData(job_id: jobId, changes: changes),
+        try await request(type: "schedule.update", profileId: profileId, data: ScheduleUpdateData(job_id: jobId, changes: changes, provider: changes.provider),
                           reply: ScheduleJobResult.self, timeout: 30).job
     }
 
@@ -2152,11 +2156,11 @@ public final class GatewayClient: ObservableObject {
     public func createTask(on board: String?, title: String, body: String?, assignee: String?, priority: Int,
                            waitsOn: [String] = [], triage: Bool = false, due: Date? = nil, model: String? = nil,
                            provider: String? = nil, effort: String? = nil, goal: Bool = false, maxMinutes: Int? = nil,
-                           skills: [String] = []) async throws -> KanbanCard {
+                           skills: [String] = [], requestId: String? = nil) async throws -> KanbanCard {
         try await kanbanChange("kanban.create", KanbanCreateData(
             board: board, title: title, body: body, assignee: assignee, priority: priority, parents: waitsOn, triage: triage,
             due_at: due?.timeIntervalSince1970.rounded(), model: model, provider: provider, effort: effort,
-            goal: goal ? true : nil, max_minutes: maxMinutes, skills: skills.isEmpty ? nil : skills))
+            goal: goal ? true : nil, max_minutes: maxMinutes, skills: skills.isEmpty ? nil : skills, request_id: requestId))
     }
 
     /// Changes only what's set in `edit`.
@@ -2176,8 +2180,8 @@ public final class GatewayClient: ObservableObject {
 
     /// The answer a blocked (or reviewed) task waits for; then it goes on.
     @discardableResult
-    public func answerTask(_ taskId: String, on board: String?, _ text: String) async throws -> KanbanCard {
-        try await kanbanChange("kanban.answer", KanbanAnswerData(board: board, task_id: taskId, text: text))
+    public func answerTask(_ taskId: String, on board: String?, _ text: String, requestId: String? = nil) async throws -> KanbanCard {
+        try await kanbanChange("kanban.answer", KanbanAnswerData(board: board, task_id: taskId, text: text, request_id: requestId))
     }
 
     /// Sends a file on the phone up and puts it on the task.
@@ -2189,7 +2193,8 @@ public final class GatewayClient: ObservableObject {
             throw HostError(code: "FILE_TOO_LARGE", reason: "Hermes keeps files up to 25 MB with a task.")
         }
         let sent = try await uploadFile(at: file.url, name: file.name, mime: file.mime, to: profiles.first?.profile_id ?? activeProfileId)
-        return try await kanbanChange("kanban.attach", KanbanAttachData(board: board, task_id: taskId, file_id: sent.file_id))
+        return try await kanbanChange("kanban.attach", KanbanAttachData(board: board, task_id: taskId, file_id: sent.file_id,
+                                                                        request_id: file.id.uuidString))
     }
 
     @discardableResult
@@ -2298,8 +2303,8 @@ public final class GatewayClient: ObservableObject {
     }
 
     @discardableResult
-    public func commentOnTask(_ taskId: String, on board: String?, _ body: String) async throws -> KanbanCard {
-        try await kanbanChange("kanban.comment", KanbanCommentData(board: board, task_id: taskId, body: body))
+    public func commentOnTask(_ taskId: String, on board: String?, _ body: String, requestId: String? = nil) async throws -> KanbanCard {
+        try await kanbanChange("kanban.comment", KanbanCommentData(board: board, task_id: taskId, body: body, request_id: requestId))
     }
 
     /// The task waits on `parentId` (or, with `remove`, no longer does).
