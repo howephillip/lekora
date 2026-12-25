@@ -94,7 +94,7 @@ struct CodeEditorView: UIViewRepresentable {
             }
             let bold = UIFont.monospacedSystemFont(ofSize: font.pointSize, weight: .semibold)
             switch kind {
-            case .keyword: return [.foregroundColor: color(0x9b2393, 0xff7ab2), .font: bold]
+            case .keyword: return [.foregroundColor: color(0x735e9e, 0xb59ed4), .font: bold]
             case .type: return [.foregroundColor: color(0x0b4f79, 0x6bdfff)]
             case .function: return [.foregroundColor: color(0x326d74, 0x67b7a4)]
             case .string: return [.foregroundColor: color(0xc41a16, 0xff8170)]
@@ -102,7 +102,7 @@ struct CodeEditorView: UIViewRepresentable {
             case .comment: return [.foregroundColor: color(0x5d6c79, 0x7f8c98)]
             case .key: return [.foregroundColor: color(0x0b4f79, 0x6bdfff), .font: bold]
             case .variable: return [.foregroundColor: color(0x643820, 0xb281eb)]
-            case .tag: return [.foregroundColor: color(0x9b2393, 0xff7ab2)]
+            case .tag: return [.foregroundColor: color(0x735e9e, 0xb59ed4)]
             case .attribute: return [.foregroundColor: color(0x815f03, 0xd9a15c)]
             case .added: return [.foregroundColor: color(0x1a7f37, 0x7ee787), .backgroundColor: UIColor.systemGreen.withAlphaComponent(0.15)]
             case .removed: return [.foregroundColor: color(0xcf222e, 0xffa198), .backgroundColor: UIColor.systemRed.withAlphaComponent(0.15)]

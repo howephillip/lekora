@@ -391,7 +391,7 @@ public enum ArtifactRendering {
 
     static let tokenStyle = """
     /* Colours, light and dark (in the spirit of Xcode's defaults). */
-    .keyword { color: #9b2393; font-weight: 600; }
+    .keyword { color: #735e9e; font-weight: 600; }
     .type { color: #0b4f79; }
     .function { color: #326d74; }
     .string { color: #c41a16; }
@@ -399,16 +399,16 @@ public enum ArtifactRendering {
     .comment { color: #5d6c79; font-style: italic; }
     .key { color: #0b4f79; font-weight: 600; }
     .variable { color: #643820; }
-    .tag { color: #9b2393; }
+    .tag { color: #735e9e; }
     .attribute { color: #815f03; }
     .added { color: #1a7f37; background: rgba(46,160,67,0.15); display: inline-block; min-width: 100%; }
     .removed { color: #cf222e; background: rgba(248,81,73,0.15); display: inline-block; min-width: 100%; }
     .hunk { color: #6f42c1; font-weight: 600; }
     .meta { color: #57606a; font-weight: 600; }
     @media (prefers-color-scheme: dark) {
-      .keyword { color: #ff7ab2; } .type { color: #6bdfff; } .function { color: #67b7a4; }
+      .keyword { color: #b59ed4; } .type { color: #6bdfff; } .function { color: #67b7a4; }
       .string { color: #ff8170; } .number { color: #d9c97c; } .comment { color: #7f8c98; }
-      .key { color: #6bdfff; } .variable { color: #b281eb; } .tag { color: #ff7ab2; } .attribute { color: #d9a15c; }
+      .key { color: #6bdfff; } .variable { color: #b281eb; } .tag { color: #b59ed4; } .attribute { color: #d9a15c; }
       .added { color: #7ee787; background: rgba(46,160,67,0.25); } .removed { color: #ffa198; background: rgba(248,81,73,0.25); }
       .hunk { color: #d2a8ff; } .meta { color: #8b949e; }
     }
