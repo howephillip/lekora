@@ -26,8 +26,10 @@ public final class GatewayClient: ObservableObject {
     @Published public private(set) var state: GatewayConnectionState = .disconnected
     @Published public private(set) var currentSeq: Int = 0
     @Published public private(set) var timeline = ChatTimeline() {
-        didSet { if timeline != oldValue { cacheChanged() } }
+        didSet { if !onlyWriting, timeline != oldValue { cacheChanged() } }
     }
+    /// More of a reply being written: it isn't kept on the phone until it's done, so there's nothing to save.
+    private var onlyWriting = false
     /// Highest change number seen (docs/chat-history.md); the next `hello` asks for what
     /// changed after it.
     private var currentRev: Int = 0
@@ -172,23 +174,30 @@ public final class GatewayClient: ObservableObject {
         guard cacheStore != nil, cacheSaveTask == nil else { return }
         cacheSaveTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 800_000_000)
-            self?.cacheSaveTask = nil
-            self?.saveCacheNow()
+            guard !Task.isCancelled, let self else { return }
+            self.cacheSaveTask = nil
+            self.saveCache(soon: true)
         }
     }
 
     /// Writes the cache now (also called when the app goes to the background).
     public func saveCacheNow() {
         saveDraftsNow()
+        saveCache(soon: false)
+    }
+
+    /// `soon`: written away from the main thread, so a reply coming in doesn't make the screen hitch.
+    private func saveCache(soon: Bool) {
         guard let cacheStore, let host = savedHost else { return }
         let kept = timeline.cacheSnapshot(perProfile: ChatCache.messagesPerAgent)
-        cacheStore.save(ChatCache(
+        let cache = ChatCache(
             instanceId: host.instanceId, rev: currentRev, lastSeq: currentSeq,
             entries: kept.entries, completeProfiles: Array(kept.completeProfiles).sorted(),
             read: readMarkers, hostTracksRead: hostTracksRead, profiles: profiles, groups: groups,
             statusUpdates: statusUpdates,
             overview: chatsOverview.values.sorted { $0.profile_id < $1.profile_id },
-            continuityAllowed: continuityAllowed))
+            continuityAllowed: continuityAllowed)
+        if soon { cacheStore.saveSoon(cache) } else { cacheStore.save(cache) }
     }
 
     /// True when a host is paired and some of its chats are known (shown while reconnecting).
@@ -3128,9 +3137,11 @@ public final class GatewayClient: ObservableObject {
             }
         case "chat.draft":
             guard let envelope = try? decoder.decode(Envelope<ChatDraftData>.self, from: data) else { return }
+            onlyWriting = true
             timeline.applyDraft(draftId: envelope.data.draft_id,
                                 profileId: envelope.profile_id ?? activeProfileId,
                                 text: envelope.data.text, speaker: envelope.data.speaker)
+            onlyWriting = false
         case "chat.typing":
             guard let envelope = try? decoder.decode(Envelope<ChatTypingData>.self, from: data) else { return }
             var status = envelope.data.status

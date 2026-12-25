@@ -43,6 +43,28 @@ public struct LKWaveform: View {
     }
 }
 
+/// Something that shows how far a voice note has played: drawn again by itself as it plays, not the chat around
+/// it. `position`: the player's while it plays this note, nil otherwise.
+struct LKVoiceFollowing<Content: View>: View {
+    @ObservedObject private var position: VoicePosition
+    private let content: (Double) -> Content
+
+    init(_ position: VoicePosition?, @ViewBuilder content: @escaping (Double) -> Content) {
+        _position = ObservedObject(wrappedValue: position ?? VoicePosition.still)
+        self.content = content
+    }
+
+    var body: some View { content(position.value) }
+}
+
+/// The recording bar, following the microphone by itself.
+struct LKRecordingNow: View {
+    @ObservedObject var meter: RecordingMeter
+    let onStop: () -> Void
+
+    var body: some View { LKRecordingBar(elapsed: meter.elapsed, levels: meter.levels, onStop: onStop) }
+}
+
 /// A voice note: play/pause, waveform (drag to skip around), length; what Hermes heard
 /// underneath in small print, like Messages.
 public struct LKVoiceBubble: View {

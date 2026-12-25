@@ -568,12 +568,14 @@ public struct WalkingSkeletonPingView: View {
                         .offset(x: -timeReveal)
                         .modifier(TimeReveal(date: entry.date, reveal: timeReveal, width: Self.timeRevealWidth))
                 } else if let voice = entry.voice, let file = entry.files?.first {
-                    LKVoiceBubble(voice, fromUser: entry.role == .user, transcript: entry.transcript,
-                                  isPlaying: player.currentId == entry.id && player.isPlaying,
-                                  progress: player.currentId == entry.id ? player.progress : 0,
-                                  loading: loadingVoice == entry.id,
-                                  onToggle: { toggleVoice(entry, file: file) },
-                                  onSeek: { seekVoice(entry, file: file, to: $0) })
+                    LKVoiceFollowing(player.currentId == entry.id ? player.position : nil) { progress in
+                        LKVoiceBubble(voice, fromUser: entry.role == .user, transcript: entry.transcript,
+                                      isPlaying: player.currentId == entry.id && player.isPlaying,
+                                      progress: progress,
+                                      loading: loadingVoice == entry.id,
+                                      onToggle: { toggleVoice(entry, file: file) },
+                                      onSeek: { seekVoice(entry, file: file, to: $0) })
+                    }
                         .modifier(LKCopyMenu(entry.transcript, copyLabel: "Copy Transcript"))
                         .offset(x: -timeReveal)
                         .modifier(TimeReveal(date: entry.date, reveal: timeReveal, width: Self.timeRevealWidth))
@@ -582,14 +584,16 @@ public struct WalkingSkeletonPingView: View {
                     // Audio files play right here; everything else shows as files (docs/files.md).
                     ForEach(files.filter { $0.kind == "audio" }) { file in
                         let id = "\(entry.id)-\(file.id)"
-                        LKAudioFileBubble(file, fromUser: entry.role == .user,
-                                          isPlaying: player.currentId == id && player.isPlaying,
-                                          progress: player.currentId == id ? player.progress : 0,
-                                          loading: loadingVoice == id,
-                                          onToggle: { toggleAudio(id: id, file: file) },
-                                          onSeek: { fraction in
-                                              if let url = gateway.cachedFileURL(file) { player.seek(id: id, url: url, to: fraction) }
-                                          })
+                        LKVoiceFollowing(player.currentId == id ? player.position : nil) { progress in
+                            LKAudioFileBubble(file, fromUser: entry.role == .user,
+                                              isPlaying: player.currentId == id && player.isPlaying,
+                                              progress: progress,
+                                              loading: loadingVoice == id,
+                                              onToggle: { toggleAudio(id: id, file: file) },
+                                              onSeek: { fraction in
+                                                  if let url = gateway.cachedFileURL(file) { player.seek(id: id, url: url, to: fraction) }
+                                              })
+                        }
                             .offset(x: -timeReveal)
                             .modifier(TimeReveal(date: entry.date, reveal: timeReveal, width: Self.timeRevealWidth))
                     }
@@ -848,21 +852,23 @@ public struct WalkingSkeletonPingView: View {
     /// voice note (as in Messages).
     private var voiceBar: AnyView? {
         if recorder.isRecording {
-            return AnyView(LKRecordingBar(elapsed: recorder.elapsed, levels: recorder.levels) {
+            return AnyView(LKRecordingNow(meter: recorder.meter) {
                 Task { await recorder.stop() }
             })
         }
         if let note = recorder.draft {
-            return AnyView(LKVoiceDraftBar(
-                duration: note.duration, waveform: note.waveform,
-                isPlaying: player.currentId == Self.draftId && player.isPlaying,
-                progress: player.currentId == Self.draftId ? player.progress : 0,
-                busy: recorder.isFinishing,
-                onDiscard: { player.stop(); recorder.discard() },
-                onToggle: { player.toggle(id: Self.draftId, url: note.url) },
-                onSeek: { player.seek(id: Self.draftId, url: note.url, to: $0) },
-                onRecordMore: startRecording,
-                onSend: sendRecording))
+            return AnyView(LKVoiceFollowing(player.currentId == Self.draftId ? player.position : nil) { progress in
+                LKVoiceDraftBar(
+                    duration: note.duration, waveform: note.waveform,
+                    isPlaying: player.currentId == Self.draftId && player.isPlaying,
+                    progress: progress,
+                    busy: recorder.isFinishing,
+                    onDiscard: { player.stop(); recorder.discard() },
+                    onToggle: { player.toggle(id: Self.draftId, url: note.url) },
+                    onSeek: { player.seek(id: Self.draftId, url: note.url, to: $0) },
+                    onRecordMore: startRecording,
+                    onSend: sendRecording)
+            })
         }
         if recorder.isFinishing {
             return AnyView(ProgressView().frame(maxWidth: .infinity, minHeight: 44))
@@ -1485,14 +1491,17 @@ struct SpokenReplyBubble: View {
     }
 
     var body: some View {
-        LKVoiceBubble(shown, fromUser: false, transcript: said,
-                      isPlaying: player.currentId == entry.id && player.isPlaying,
-                      progress: player.currentId == entry.id ? player.progress : 0,
-                      loading: loading || (parts.isEmpty && live),
-                      fill: personality ? LKVoiceBubble.personalityColor : nil,
-                      note: note, live: live,
-                      written: personality ? SpeechText.clean(entry.text) : nil,
-                      onToggle: toggle, onSeek: seek)
+        let said = said, written = personality ? SpeechText.clean(entry.text) : nil
+        LKVoiceFollowing(player.currentId == entry.id ? player.position : nil) { progress in
+            LKVoiceBubble(shown, fromUser: false, transcript: said,
+                          isPlaying: player.currentId == entry.id && player.isPlaying,
+                          progress: progress,
+                          loading: loading || (parts.isEmpty && live),
+                          fill: personality ? LKVoiceBubble.personalityColor : nil,
+                          note: note, live: live,
+                          written: written,
+                          onToggle: toggle, onSeek: seek)
+        }
             .task(id: "\(parts.count)|\(live)") { if !live { await measure() } }
     }
 

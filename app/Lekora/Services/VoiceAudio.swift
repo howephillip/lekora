@@ -37,6 +37,24 @@ public enum VoiceWaveform {
     }
 }
 
+/// How far a voice note has played, 0…1: 20 times a second. On its own, so only that note is drawn again, not
+/// the whole chat (docs/voice.md).
+@MainActor
+public final class VoicePosition: ObservableObject {
+    @Published public fileprivate(set) var value: Double = 0
+    /// For a note that isn't the one playing.
+    static let still = VoicePosition()
+}
+
+/// A recording's length and newest levels, 20 times a second: only the recording bar follows them.
+@MainActor
+public final class RecordingMeter: ObservableObject {
+    /// Length so far (including earlier parts of the same note).
+    @Published public fileprivate(set) var elapsed: TimeInterval = 0
+    /// The newest levels (0…1), for the live waveform.
+    @Published public fileprivate(set) var levels: [Double] = []
+}
+
 /// Records one voice note at a time (AAC in .m4a), as in Messages: tap to start, stop to
 /// review, record more onto the end, then send or throw away. Live levels for the waveform.
 @MainActor
@@ -49,10 +67,9 @@ public final class VoiceRecorder: ObservableObject {
     }
 
     @Published public private(set) var isRecording = false
-    /// Length so far (including earlier parts of the same note).
-    @Published public private(set) var elapsed: TimeInterval = 0
-    /// The newest levels (0…1), for the live waveform.
-    @Published public private(set) var levels: [Double] = []
+    public let meter = RecordingMeter()
+    private var elapsed: TimeInterval { get { meter.elapsed } set { meter.elapsed = newValue } }
+    private var levels: [Double] { get { meter.levels } set { meter.levels = newValue } }
     @Published public private(set) var draft: Draft?
     /// True while a stopped part is being joined onto the note.
     @Published public private(set) var isFinishing = false
@@ -240,7 +257,9 @@ public final class VoicePlayer: NSObject, ObservableObject, AVAudioPlayerDelegat
     @Published public private(set) var currentId: String?
     @Published public private(set) var isPlaying = false
     /// 0…1 through the current one.
-    @Published public private(set) var progress: Double = 0
+    /// (Reading it doesn't follow it: views follow `position`, see `LKVoiceFollowing`.)
+    public private(set) var progress: Double { get { position.value } set { position.value = newValue } }
+    public let position = VoicePosition()
     /// The note whose audio this iPhone couldn't play (shown, instead of a silent "playing").
     @Published public private(set) var failedId: String?
 

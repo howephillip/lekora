@@ -48,14 +48,30 @@ public struct ChatCacheStore: Sendable {
         return directory.appendingPathComponent("chat-\(safe).json")
     }
 
+    /// Everything in one line, away from the main thread: the newest copy lands last, and nothing still on its
+    /// way brings back a copy that was deleted.
+    private static let line = DispatchQueue(label: "Lekora.chatCache", qos: .userInitiated)
+
     public func load(instanceId: String) -> ChatCache? {
-        guard let data = try? Data(contentsOf: url(for: instanceId)),
-              let cache = try? JSONDecoder().decode(ChatCache.self, from: data),
-              cache.instanceId == instanceId else { return nil }
-        return cache
+        Self.line.sync {
+            guard let data = try? Data(contentsOf: url(for: instanceId)),
+                  let cache = try? JSONDecoder().decode(ChatCache.self, from: data),
+                  cache.instanceId == instanceId else { return nil }
+            return cache
+        }
     }
 
+    /// Written when this returns (the app is going to the background).
     public func save(_ cache: ChatCache) {
+        Self.line.sync { write(cache) }
+    }
+
+    /// Written in a moment, without holding up the screen.
+    public func saveSoon(_ cache: ChatCache) {
+        Self.line.async { write(cache) }
+    }
+
+    private func write(_ cache: ChatCache) {
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let data = try JSONEncoder().encode(cache)
@@ -66,7 +82,7 @@ public struct ChatCacheStore: Sendable {
     }
 
     public func delete(instanceId: String) {
-        try? FileManager.default.removeItem(at: url(for: instanceId))
+        Self.line.sync { try? FileManager.default.removeItem(at: url(for: instanceId)) }
     }
 }
 
