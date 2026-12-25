@@ -254,3 +254,61 @@ final class HandsFreeLongTurnTests: XCTestCase {
         XCTAssertEqual(ended, "user_hangup")
     }
 }
+
+/// What the call screen says, and that a card waiting for you is shown (docs/live-calls.md, "The call screen").
+final class CallScreenTests: XCTestCase {
+    private func state(_ phase: HandsFreeSession.Phase, muted: Bool = false, connected: Bool = true, live: Bool = false,
+                       activity: String? = nil, since: Date? = nil, prompt: PromptCard? = nil, microphoneOff: Bool = false) -> LKCallState {
+        LKCallState(phase: phase, muted: muted, connected: connected, agentName: "Juniper", liveVoice: live,
+                    activity: activity, workingSince: since, prompt: prompt, microphoneOff: microphoneOff)
+    }
+
+    func testEveryStateHasItsOwnBigWordsAndSymbol() {
+        XCTAssertEqual(state(.starting).title, "Connecting…")
+        XCTAssertEqual(state(.listening).title, "Listening")
+        XCTAssertEqual(state(.hearing).title, "Listening")
+        XCTAssertEqual(state(.hearing).detail(), "Hearing you")
+        XCTAssertEqual(state(.thinking).title, "Thinking")
+        XCTAssertEqual(state(.speaking).title, "Speaking")
+        XCTAssertEqual(state(.speaking).detail(), "Talk to interrupt")
+        XCTAssertEqual(state(.speaking, live: true).detail(), "", "a live voice decides that itself")
+        XCTAssertEqual(state(.listening, muted: true).title, "You're Muted")
+        XCTAssertEqual(state(.listening, connected: false).title, "Reconnecting…")
+        let symbols = [state(.starting), state(.listening), state(.thinking), state(.speaking), state(.listening, muted: true),
+                       state(.listening, connected: false), state(.failed("x"))].map(\.symbol)
+        XCTAssertEqual(Set(symbols).count, symbols.count, "told apart without colour")
+    }
+
+    func testMutedIsAlwaysSaid() {
+        XCTAssertEqual(state(.speaking, muted: true).detail(), "You're muted", "and not 'talk to interrupt'")
+        XCTAssertEqual(state(.thinking, muted: true, activity: "Searching the web…").detail(), "Searching the web…\nYou're muted")
+    }
+
+    func testALongTaskSaysWhatAndHowLong() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        let working = state(.thinking, activity: "Searching the web…", since: start)
+        XCTAssertEqual(working.title, "Working")
+        XCTAssertEqual(working.detail(now: start.addingTimeInterval(4)), "Searching the web…", "not for a quick one")
+        XCTAssertEqual(working.detail(now: start.addingTimeInterval(65)), "Searching the web… 1:05")
+        XCTAssertEqual(state(.thinking, since: start).detail(now: start.addingTimeInterval(65)), "For 1:05")
+    }
+
+    func testWhatWentWrongIsSaidInFull() {
+        let off = state(.failed("Lekora needs the microphone for calls."), microphoneOff: true)
+        XCTAssertEqual(off.title, "Microphone Is Off")
+        XCTAssertEqual(off.kind, .microphoneOff)
+        let failed = state(.failed("GPT-Live couldn't start: no key"), connected: false)
+        XCTAssertEqual(failed.title, "Call Didn't Start")
+        XCTAssertEqual(failed.detail(), "GPT-Live couldn't start: no key")
+        XCTAssertEqual(state(.failed("The call ended (closed).")).title, "Call Ended")
+    }
+
+    func testACardWaitingForYouComesFirstWhileTheCallGoesOn() {
+        let approval = PromptCard(kind: .approval, id: "a", command: "ls", choices: ["once", "deny"])
+        XCTAssertEqual(state(.listening, prompt: approval).title, "Needs your approval")
+        XCTAssertEqual(state(.listening, prompt: approval).detail(), "Listening")
+        XCTAssertEqual(state(.thinking, muted: true, prompt: approval).detail(), "Waiting for your answer · You're muted")
+        XCTAssertEqual(state(.speaking, prompt: PromptCard(kind: .question, id: "q", question: "Which?")).title, "Has a question")
+        XCTAssertEqual(state(.failed("x"), prompt: approval).kind, .failed, "nothing to answer in a call that's over")
+    }
+}

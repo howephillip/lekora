@@ -416,3 +416,455 @@ extension LKVoiceBubble {
         .frame(maxWidth: 280, alignment: fromUser ? .trailing : .leading)
     }
 }
+
+// MARK: - The call screen (docs/live-calls.md, "The call screen")
+
+/// What the call screen says: one big word or two, and a line under it. Pure, so it can be tested.
+struct LKCallState: Equatable {
+    enum Kind: Equatable {
+        case connecting, reconnecting, listening, hearing, thinking, speaking, muted, needsYou, microphoneOff, failed
+    }
+
+    let kind: Kind
+    /// Big, readable at arm's length.
+    let title: String
+    /// Under it: what the agent is doing, what you can do, or what went wrong.
+    let words: String?
+    /// How long it's been at it, once that's worth saying.
+    var since: Date?
+    /// Muted while the agent thinks or talks: said as well, whatever else is going on.
+    var alsoMuted = false
+
+    /// Working for longer than this: how long is shown.
+    static let longWork: TimeInterval = 10
+
+    init(phase: HandsFreeSession.Phase, muted: Bool, connected: Bool, agentName: String, liveVoice: Bool = false,
+         activity: String? = nil, workingSince: Date? = nil, prompt: PromptCard? = nil, microphoneOff: Bool = false) {
+        let doing = activity?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if case .failed(let reason) = phase {
+            if microphoneOff {
+                self.init(.microphoneOff, "Microphone Is Off", "Allow it for Lekora in Settings, then call \(agentName) again.")
+            } else {
+                self.init(.failed, reason.hasPrefix("The call ended") ? "Call Ended" : "Call Didn't Start", reason)
+            }
+        } else if let prompt {
+            // The card with the question and its buttons is on screen; the call goes on around it.
+            self.init(.needsYou, LKPromptText.attention(for: prompt), Self.meanwhile(phase, muted: muted, connected: connected))
+        } else if phase == .starting {
+            self.init(.connecting, "Connecting…", nil)
+        } else if phase == .speaking {
+            let hint = !connected ? "Reconnecting to Hermes…" : liveVoice || muted ? nil : "Talk to interrupt"
+            self.init(.speaking, "Speaking", hint, alsoMuted: muted)
+        } else if !connected {
+            self.init(.reconnecting, "Reconnecting…", "\(agentName) can't hear you until it's back.")
+        } else if phase == .thinking {
+            self.init(.thinking, doing.isEmpty ? "Thinking" : "Working", doing.isEmpty ? nil : doing,
+                      since: workingSince, alsoMuted: muted)
+        } else if muted {
+            self.init(.muted, "You're Muted", "\(agentName) can't hear you.")
+        } else if phase == .hearing {
+            self.init(.hearing, "Listening", "Hearing you")
+        } else {
+            self.init(.listening, "Listening", "Go ahead and talk")
+        }
+    }
+
+    private init(_ kind: Kind, _ title: String, _ words: String?, since: Date? = nil, alsoMuted: Bool = false) {
+        self.kind = kind
+        self.title = title
+        self.words = words
+        self.since = since
+        self.alsoMuted = alsoMuted
+    }
+
+    /// With a card waiting: what the call itself is doing.
+    private static func meanwhile(_ phase: HandsFreeSession.Phase, muted: Bool, connected: Bool) -> String? {
+        if !connected { return "Reconnecting…" }
+        let now: String? = switch phase {
+        case .starting: "Connecting…"
+        case .speaking: "Speaking"
+        case .thinking: "Waiting for your answer"
+        case .listening, .hearing: muted ? nil : "Listening"
+        case .failed: nil
+        }
+        return [now, muted ? "You're muted" : nil].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// The line under the big words, with how long a longer task has been going.
+    func detail(now: Date = Date()) -> String {
+        var line = words ?? ""
+        if let since, now.timeIntervalSince(since) >= Self.longWork {
+            let time = LKVoiceText.duration(now.timeIntervalSince(since))
+            line = line.isEmpty ? "For \(time)" : "\(line) \(time)"
+        }
+        if alsoMuted { line = line.isEmpty ? "You're muted" : "\(line)\nYou're muted" }
+        return line
+    }
+
+    /// Beside the face, so the state never rests on colour alone.
+    var symbol: String {
+        switch kind {
+        case .connecting: return "phone.fill"
+        case .reconnecting: return "wifi.exclamationmark"
+        case .listening, .hearing: return "ear.fill"
+        case .thinking: return "ellipsis"
+        case .speaking: return "speaker.wave.2.fill"
+        case .muted, .microphoneOff: return "mic.slash.fill"
+        case .needsYou: return "hand.raised.fill"
+        case .failed: return "exclamationmark"
+        }
+    }
+
+    var isProblem: Bool { kind == .failed || kind == .microphoneOff }
+}
+
+/// The agent's face in a call, with what surrounds it showing the state: rings that swell with your voice
+/// (listening), an arc going round (thinking, connecting), waves going out (speaking), a dashed ring
+/// (muted), a plain one (something wrong). With Reduce Motion the same shapes stand still.
+struct LKCallFace: View {
+    let id: String
+    let palette: Int?
+    let state: LKCallState
+    /// 0…1, your voice.
+    let level: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var tint: Color { LKAgentLook(id: id, palette: palette).top }
+    private var working: Bool { state.kind == .thinking || state.kind == .speaking }
+    private var away: Bool { state.isProblem || state.kind == .connecting || state.kind == .reconnecting }
+
+    var body: some View {
+        GeometryReader { space in
+            let side = min(space.size.width, space.size.height, 330)
+            let face = side * 0.62
+            ZStack {
+                around(face)
+                LKAgentAvatar(id: id, palette: palette, size: face, working: working)
+                    .opacity(away ? 0.55 : 1)
+                    .overlay(alignment: .bottomTrailing) { badge(face) }
+            }
+            .frame(width: space.size.width, height: space.size.height)
+        }
+        .animation(.easeInOut(duration: 0.25), value: state.kind)
+        .accessibilityHidden(true)
+    }
+
+    private func badge(_ face: CGFloat) -> some View {
+        let size = max(face * 0.24, 24)
+        let quiet = state.kind == .muted || away
+        return Image(systemName: state.symbol)
+            .font(.system(size: size * 0.46, weight: .bold))
+            .foregroundStyle(state.isProblem || state.kind == .needsYou || !quiet ? LK.Brand.inkText : .primary)
+            .contentTransition(.symbolEffect(.replace))
+            .frame(width: size, height: size)
+            .background(state.isProblem || state.kind == .needsYou ? LK.Palette.warm : quiet ? LK.Canvas.card : tint, in: Circle())
+            .overlay { Circle().strokeBorder(LK.Canvas.page, lineWidth: max(size * 0.07, 2)) }
+    }
+
+    @ViewBuilder
+    private func around(_ face: CGFloat) -> some View {
+        let base = face * 1.22
+        switch state.kind {
+        case .listening, .hearing:
+            ForEach(0..<3, id: \.self) { ring in
+                let reach = CGFloat(ring) * 0.13
+                Circle()
+                    .stroke(tint.opacity((state.kind == .hearing ? 0.9 : 0.55) - Double(ring) * 0.17), lineWidth: 3)
+                    .frame(width: base * (1 + reach), height: base * (1 + reach))
+                    .scaleEffect(reduceMotion ? 1 : 1 + CGFloat(level) * (0.04 + CGFloat(ring) * 0.04))
+                    .animation(.easeOut(duration: 0.12), value: level)
+            }
+        case .thinking, .connecting, .reconnecting:
+            Circle().stroke(tint.opacity(0.18), lineWidth: 6).frame(width: base, height: base)
+            TimelineView(.animation(paused: reduceMotion)) { context in
+                Circle()
+                    .trim(from: 0, to: 0.24)
+                    .stroke(tint, style: StrokeStyle(lineWidth: 6, lineCap: .round))
+                    .rotationEffect(.degrees(reduceMotion ? -133 : context.date.timeIntervalSinceReferenceDate
+                        .truncatingRemainder(dividingBy: 1.6) / 1.6 * 360))
+            }
+            .frame(width: base, height: base)
+        case .speaking:
+            TimelineView(.animation(paused: reduceMotion)) { context in
+                ZStack {
+                    ForEach(0..<3, id: \.self) { ring in
+                        let out = reduceMotion ? Double(ring) / 3
+                            : (context.date.timeIntervalSinceReferenceDate / 2.1 + Double(ring) / 3).truncatingRemainder(dividingBy: 1)
+                        Circle()
+                            .fill(tint.opacity(0.34 * (1 - out)))
+                            .frame(width: base * (0.92 + out * 0.4), height: base * (0.92 + out * 0.4))
+                    }
+                }
+            }
+        case .muted:
+            Circle().stroke(Color.secondary.opacity(0.6), style: StrokeStyle(lineWidth: 3, lineCap: .round, dash: [2, 10]))
+                .frame(width: base, height: base)
+        case .needsYou, .microphoneOff, .failed:
+            Circle().stroke(LK.Palette.warm.opacity(0.7), lineWidth: 3).frame(width: base, height: base)
+        }
+    }
+}
+
+/// One of the call's smaller controls: what it is and what it's set to.
+struct LKCallTile: View {
+    let title: String
+    let symbol: String
+    let value: String
+    var tint: Color = LK.Palette.accent
+
+    var body: some View {
+        VStack(spacing: 3) {
+            Image(systemName: symbol).font(.system(size: 18, weight: .semibold)).foregroundStyle(tint).frame(height: 24)
+            Text(title).font(LK.Typography.caption).foregroundStyle(.secondary).lineLimit(1)
+            Text(value).font(LK.Typography.captionStrong).foregroundStyle(.primary)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+        }
+        .minimumScaleFactor(0.75)
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)  // three side by side; press and hold shows it large
+        .padding(.horizontal, 6)
+        .padding(.vertical, 10)
+        .frame(maxWidth: 150, maxHeight: .infinity)
+        .background(LK.Canvas.card, in: RoundedRectangle(cornerRadius: LK.Radius.bubble, style: .continuous))
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(value)
+        .accessibilityShowsLargeContentViewer { Label("\(title): \(value)", systemImage: symbol) }
+    }
+}
+
+/// The call screen: who it is, the agent's face, the state in big words, the smaller controls in one row,
+/// and Mute and End, always there. A card waiting for your answer takes the middle, the face small above it.
+struct LKCallScreen<Controls: View>: View {
+    let agentId: String
+    let agentName: String
+    let palette: Int?
+    let state: LKCallState
+    let level: Double
+    let muted: Bool
+    var prompt: PromptCard?
+    var promptActions: LKPromptActions = .none
+    let mute: () -> Void
+    let end: () -> Void
+    @ViewBuilder let controls: Controls
+    @Environment(\.openURL) private var openURL
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .largeTitle) private var bigText: CGFloat = 44
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let prompt, !state.isProblem { asking(prompt) } else { talking }
+            bigButtons
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { wash }
+    }
+
+    /// The agent's colour from the top, gone while you're muted or something's wrong.
+    private var wash: some View {
+        let colored = !(state.kind == .muted || state.isProblem || state.kind == .reconnecting)
+        return ZStack {
+            LK.Canvas.page
+            LinearGradient(colors: [LKAgentLook(id: agentId, palette: palette).top.opacity(colorScheme == .dark ? 0.3 : 0.38), .clear],
+                           startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.72))
+                .opacity(colored ? 1 : 0.15)
+                .animation(.easeInOut(duration: 0.3), value: colored)
+        }
+        .ignoresSafeArea()
+    }
+
+    private var talking: some View {
+        VStack(spacing: 0) {
+            Text(agentName)
+                .font(LK.Typography.title)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, LK.Spacing.lg)
+                .padding(.horizontal, LK.Spacing.xl)
+            LKCallFace(id: agentId, palette: palette, state: state, level: level)
+                .frame(minHeight: 110, maxHeight: .infinity)
+                .padding(.vertical, LK.Spacing.sm)
+            words
+                .layoutPriority(1)
+            row
+                .padding(.top, LK.Spacing.lg)
+        }
+    }
+
+    private var words: some View {
+        VStack(spacing: LK.Spacing.xs) {
+            Text(state.title)
+                .font(.system(size: bigText, weight: .bold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                .contentTransition(.opacity)
+                .animation(.easeInOut(duration: 0.2), value: state.title)
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                detail(state.detail(now: context.date))
+            }
+            if state.kind == .microphoneOff {
+                #if canImport(UIKit)
+                LKPillButton("Open Settings", systemImage: "gear", filled: true) {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                }
+                #endif
+            }
+        }
+        .padding(.horizontal, LK.Spacing.xl)
+        .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder
+    private func detail(_ text: String) -> some View {
+        let line = Text(text)
+            .font(.title3)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .monospacedDigit()
+        if state.isProblem {
+            // All of what went wrong, however long.
+            ViewThatFits(in: .vertical) {
+                line
+                ScrollView { line.frame(maxWidth: .infinity) }.frame(minHeight: 90)
+            }
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+        } else {
+            line.lineLimit(typeSize.isAccessibilitySize ? 3 : 2, reservesSpace: !typeSize.isAccessibilitySize)  // the face doesn't jump as the words change
+                .minimumScaleFactor(0.8)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+        }
+    }
+
+    private var row: some View {
+        controls
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, LK.Spacing.lg)
+    }
+
+    /// The agent needs your answer: its card, whole, with its buttons (as in the chat).
+    private func asking(_ card: PromptCard) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: LK.Spacing.md) {
+                LKCallFace(id: agentId, palette: palette, state: state, level: level)
+                    .frame(width: 92, height: 92)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(agentName).font(LK.Typography.subheadline.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
+                    Text(state.title).font(LK.Typography.title).lineLimit(2).minimumScaleFactor(0.7)
+                        .accessibilityAddTraits(.isHeader)
+                    if let words = state.words, !words.isEmpty {
+                        Text(words).font(LK.Typography.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                }
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, LK.Spacing.lg)
+            .padding(.top, LK.Spacing.sm)
+            ScrollView {
+                VStack(spacing: LK.Spacing.lg) {
+                    LKPromptCard(card, agentName: agentName, actions: promptActions)
+                        .id(card.id)
+                        .padding(.trailing, -LK.Spacing.xl)  // without the chat's side margin
+                        .padding(.horizontal, LK.Spacing.lg)
+                    row
+                }
+                .padding(.vertical, LK.Spacing.md)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollDismissesKeyboard(.interactively)
+        }
+    }
+
+    private var bigButtons: some View {
+        HStack(spacing: 64) {
+            button(muted ? "mic.slash.fill" : "mic.fill", muted ? "Unmute" : "Mute",
+                   fill: muted ? .primary : LK.Canvas.card, glyph: muted ? LK.Canvas.page : .primary, action: mute)
+            button("phone.down.fill", "End", fill: LK.Palette.danger, glyph: .white, action: end)
+        }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .padding(.top, LK.Spacing.lg)
+        .padding(.bottom, LK.Spacing.lg)
+    }
+
+    private func button(_ symbol: String, _ title: String, fill: Color, glyph: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: LK.Spacing.xs) {
+                Image(systemName: symbol)
+                    .font(.system(size: 32, weight: .semibold))
+                    .foregroundStyle(glyph)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 84, height: 84)
+                    .background(fill, in: Circle())
+                    .shadow(color: .black.opacity(colorScheme == .dark ? 0 : 0.08), radius: 8, y: 3)
+                Text(title).font(LK.Typography.subheadline.weight(.semibold)).foregroundStyle(.primary).fixedSize()
+            }
+            .frame(minWidth: 84)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.lkPressable)
+        .accessibilityLabel(title)
+    }
+}
+
+/// The smaller controls: who answers (Engine), and with your own agent its voice and its call model.
+/// Drawn again only when one of them changes, so an open menu isn't disturbed by the microphone's level.
+struct LKCallControls: View, Equatable {
+    let engines: LiveEngines?
+    let engine: String
+    /// "tts" or "personality"; nil without a Hermes voice to choose for.
+    let style: String?
+    /// The faster model for calls; nil = the agent's main model.
+    let callModel: String?
+    let pickEngine: (String) -> Void
+    let pickStyle: (String) -> Void
+    let pickModel: () -> Void
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.engines == b.engines && a.engine == b.engine && a.style == b.style && a.callModel == b.callModel
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            // Your agent's own voice, GPT-Live or Fish Live 3; switchable during the call (owner, 2026-11-22).
+            Menu {
+                ForEach(engines?.engines ?? []) { option in
+                    Button { pickEngine(option.id) } label: {
+                        if option.id == engine { Label(option.name, systemImage: "checkmark") } else { Text(option.name) }
+                        if !option.available { Text(option.reason ?? "Not available") }
+                    }
+                    .disabled(!option.available)
+                }
+            } label: {
+                LKCallTile(title: "Engine", symbol: "waveform.circle.fill", value: engines?.engines.first { $0.id == engine }?.name ?? "Your agent")
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Who you talk with: your agent itself, or a live voice that asks it")
+            if engine == "agent" {
+                if let style {
+                    Menu {
+                        Picker("Voice", selection: Binding(get: { style }, set: pickStyle)) {
+                            Text("Plain Voice").tag("tts")
+                            Text("Personality Voice").tag("personality")
+                        }
+                        .pickerStyle(.inline)
+                    } label: {
+                        LKCallTile(title: "Voice", symbol: "person.wave.2.fill", value: style == "personality" ? "Personality" : "Plain",
+                                   tint: style == "personality" ? LK.Palette.warm : LK.Palette.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+                Button(action: pickModel) {
+                    LKCallTile(title: "Call Model", symbol: "bolt.fill", value: callModel.map(LKCallModelSheet.short) ?? "Main model")
+                }
+                .buttonStyle(.lkPressable)
+                .accessibilityHint("The faster model this agent answers calls with")
+            }
+        }
+    }
+}

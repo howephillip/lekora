@@ -1,7 +1,8 @@
 import SwiftUI
+import AVFAudio
 
-/// Hands-free conversation, full screen like a call (docs/voice.md §3): the agent's face,
-/// whether it's listening, thinking or speaking, plain or personality voice, and Mute / End.
+/// Hands-free conversation, full screen like a call (docs/voice.md §3; how it looks: docs/live-calls.md, `LKCallScreen`
+/// in DesignSystem/LKVoice.swift): the agent's face, its state in big words, a card that needs your answer, Mute / End.
 /// What was said lives in the chat history, not on this screen. Keeps going with the screen locked.
 struct HandsFreeView: View {
     @ObservedObject var gateway: GatewayClient
@@ -16,6 +17,8 @@ struct HandsFreeView: View {
     @State private var engine = "agent"
     /// Bumped whenever the live call changes, so the screen shows its state.
     @State private var liveTick = 0
+    /// An approval or question the agent waits on: its card is on the call screen.
+    @State private var prompt: PromptCard?
 
     private var phase: HandsFreeSession.Phase { _ = liveTick; return live?.phase ?? session.phase }
     private var level: Double { live?.level ?? session.level }
@@ -29,62 +32,40 @@ struct HandsFreeView: View {
 
     private var profileId: String { gateway.activeProfileId }
     private var voice: AgentVoiceSettings { gateway.voiceSettings[profileId] ?? .standard }
-    private var personality: Bool { voice.style == "personality" }
-    private var tint: Color { personality ? LKVoiceBubble.personalityColor : LK.Palette.accent }
+    private var isConnected: Bool {
+        if case .connected = gateway.state { return true }
+        return false
+    }
 
-    private var status: String {
-        switch phase {
-        case .starting: return "Starting…"
-        case .listening: return isMuted ? "Muted" : "Listening…"
-        case .hearing: return "Listening…"
-        case .thinking:
-            // What the agent is doing, as Hermes says it ("Searching the web…"; owner, 2026-11-22).
-            if let doing = gateway.agentActivity[profileId]?.status, !doing.isEmpty { return doing }
-            return "Thinking…"
-        case .speaking: return live == nil ? "Speaking… talk to interrupt" : "Speaking…"
-        case .failed(let reason): return reason
-        }
+    private var callState: LKCallState {
+        let phase = phase
+        var microphoneOff = false
+        if case .failed = phase { microphoneOff = AVAudioApplication.shared.recordPermission == .denied }
+        let activity = gateway.agentActivity[profileId]
+        // What the agent is doing, as Hermes says it ("Searching the web…"; owner, 2026-11-22).
+        return LKCallState(phase: phase, muted: isMuted, connected: isConnected, agentName: agentName, liveVoice: live != nil,
+                           activity: activity?.status, workingSince: activity?.since, prompt: prompt, microphoneOff: microphoneOff)
     }
 
     var body: some View {
-        ZStack {
-            LinearGradient(colors: [tint.opacity(0.35), Color.black], startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea()
-            // What it's doing, Mute and End stay on screen; the rest scrolls above them when it doesn't fit.
-            VStack(spacing: 0) {
-                GeometryReader { space in
-                    ScrollView {
-                        call(small: space.size.height < 500)
-                            .frame(maxWidth: .infinity, minHeight: space.size.height)
-                    }
-                    .scrollBounceBehavior(.basedOnSize)
-                    .scrollIndicators(.hidden)
-                }
-                Text(status)
-                    .font(.headline)
-                    .foregroundStyle(.white.opacity(0.9))
-                    .contentTransition(.opacity)
-                    .animation(.easeInOut(duration: 0.2), value: status)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(4)
-                    .minimumScaleFactor(0.6)
-                    .padding(.horizontal, LK.Spacing.xl)
-                    .padding(.vertical, LK.Spacing.md)
-                    .layoutPriority(1)
-                HStack(spacing: 56) {
-                    callButton(isMuted ? "mic.slash.fill" : "mic.fill",
-                               label: isMuted ? "Unmute" : "Mute",
-                               fill: isMuted ? .white : .white.opacity(0.18),
-                               glyph: isMuted ? .black : .white) {
-                        if let live { live.muted.toggle() } else { session.muted.toggle() }
-                    }
-                    callButton("phone.down.fill", label: "End", fill: LK.Palette.danger, glyph: .white) {
-                        dismiss()
-                    }
-                }
-                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                .padding(.top, LK.Spacing.md)
-                .padding(.bottom, LK.Spacing.xl)
+        LKCallScreen(agentId: profileId, agentName: agentName, palette: gateway.avatarPalettes[profileId],
+                     state: callState, level: isMuted ? 0 : level, muted: isMuted, prompt: prompt,
+                     promptActions: prompt.map { gateway.promptActions(for: $0, in: profileId) } ?? .none,
+                     mute: { if let live { live.muted.toggle() } else { session.muted.toggle() } },
+                     end: { dismiss() }) {
+            LKCallControls(engines: engines, engine: engine,
+                           style: gateway.hermesVoice[profileId]?.available == true ? voice.style : nil,
+                           callModel: callModel?.model, pickEngine: switchTo, pickStyle: setStyle,
+                           pickModel: { choosingModel = true })
+                .equatable()
+        }
+        // The approval or question the agent waits on, if any: at once when the chat changes, and each second
+        // for one whose time runs out.
+        .onReceive(gateway.$timeline.receive(on: RunLoop.main)) { _ in findPrompt() }
+        .task {
+            while !Task.isCancelled {
+                findPrompt()
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
         }
         .sensoryFeedback(.impact(weight: .light), trigger: phase)
@@ -101,85 +82,15 @@ struct HandsFreeView: View {
         .onDisappear { stopCurrent() }
     }
 
-    /// Who it is, how it answers, and the agent (smaller where there's less room).
-    private func call(small: Bool) -> some View {
-        VStack(spacing: small ? LK.Spacing.md : LK.Spacing.xl) {
-            Text(agentName)
-                .font(.title2.weight(.semibold))
-                .foregroundStyle(.white)
-                .multilineTextAlignment(.center)
-                .padding(.top, small ? LK.Spacing.sm : LK.Spacing.xl)
-
-            engineMenu
-
-            if engine == "agent", gateway.hermesVoice[profileId]?.available == true {
-                Picker("Voice", selection: Binding(get: { voice.style }, set: { style in
-                    var updated = voice
-                    updated.style = style
-                    Task { try? await gateway.setVoiceSettings(updated, for: profileId) }
-                })) {
-                    Text("Voice").tag("tts")
-                    Text("Personality").tag("personality")
-                }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 260)
-                .accessibilityLabel("Voice style")
-            }
-
-            if engine == "agent" {
-                Button {
-                    choosingModel = true
-                } label: {
-                    Label(callModel?.model.map { "Call model: \(LKCallModelSheet.short($0))" } ?? "Call model: main model",
-                          systemImage: "bolt.fill")
-                        .font(LK.Typography.caption)
-                        .foregroundStyle(.white.opacity(0.75))
-                }
-                .accessibilityHint("The faster model this agent answers calls with")
-            }
-
-            Spacer(minLength: 0)
-
-            ZStack {
-                ForEach(0..<3, id: \.self) { ring in
-                    Circle()
-                        .stroke(tint.opacity(0.35 - Double(ring) * 0.1), lineWidth: 2)
-                        .frame(width: 180 + CGFloat(ring) * 36, height: 180 + CGFloat(ring) * 36)
-                        .scaleEffect(ringScale(ring))
-                        .animation(.easeOut(duration: 0.12), value: level)
-                }
-                LKAgentAvatar(id: profileId, palette: gateway.avatarPalettes[profileId], size: 150,
-                              working: phase == .thinking || phase == .speaking)
-            }
-            .scaleEffect(small ? 0.7 : 1)
-            .frame(height: small ? 210 : 300)
-            .accessibilityHidden(true)
-
-            Spacer(minLength: 0)
-        }
+    private func findPrompt() {
+        let open = gateway.openPrompt(for: profileId)
+        if open != prompt { prompt = open }
     }
 
-    /// Engine: your agent's own voice, GPT-Live or Fish Live 3; kept for this agent until changed, and
-    /// switchable during the call (owner, 2026-11-22).
-    private var engineMenu: some View {
-        Menu {
-            ForEach(engines?.engines ?? []) { option in
-                Button {
-                    switchTo(option.id)
-                } label: {
-                    if option.id == engine { Label(option.name, systemImage: "checkmark") }
-                    else { Text(option.available ? option.name : "\(option.name) — \(option.reason ?? "unavailable")") }
-                }
-                .disabled(!option.available)
-            }
-        } label: {
-            Label(engines?.engines.first { $0.id == engine }?.name ?? "Your agent", systemImage: "waveform.circle")
-                .font(LK.Typography.caption.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.85))
-                .padding(.horizontal, 10).padding(.vertical, 5)
-                .background(.white.opacity(0.12), in: Capsule())
-        }
-        .accessibilityLabel("Call engine")
+    private func setStyle(_ style: String) {
+        var updated = voice
+        updated.style = style
+        Task { try? await gateway.setVoiceSettings(updated, for: profileId) }
     }
 
     private func switchTo(_ id: String) {
@@ -210,33 +121,6 @@ struct HandsFreeView: View {
             self.live = nil
         } else {
             session.end()
-        }
-    }
-
-    private func ringScale(_ ring: Int) -> CGFloat {
-        switch phase {
-        case .listening, .hearing:
-            return 1 + CGFloat(isMuted ? 0 : level) * (0.25 + CGFloat(ring) * 0.1)
-        case .speaking:
-            return 1.05 + CGFloat(ring) * 0.03
-        default:
-            return 1
-        }
-    }
-
-    private func callButton(_ symbol: String, label: String, fill: Color, glyph: Color,
-                            action: @escaping () -> Void) -> some View {
-        VStack(spacing: LK.Spacing.xs) {
-            Button(action: action) {
-                Image(systemName: symbol)
-                    .font(.system(size: 26, weight: .semibold))
-                    .foregroundStyle(glyph)
-                    .frame(width: 72, height: 72)
-                    .background(fill, in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(label)
-            Text(label).font(.caption).foregroundStyle(.white.opacity(0.8))
         }
     }
 }

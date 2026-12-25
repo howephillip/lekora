@@ -1,5 +1,32 @@
 # Live voice engines for calls (Phase 8, feature 5, part 2; owner, 2026-11-22: "both options … develop for both")
 
+## The call screen (2026-12-24, in Home's look)
+For every call, with your own agent (docs/voice.md §3) or a live engine. Readable at arm's length:
+- **Who:** the agent's name, and its face big in the middle, on its own colour.
+- **What's happening, in big words**, with a small sign beside the face and its own shape around it (never
+  colour alone; with Reduce Motion the shapes stand still):
+
+  | Big words | Under them | Around the face |
+  |---|---|---|
+  | Connecting… | | an arc going round |
+  | Listening | "Go ahead and talk", then "Hearing you" | rings that swell with your voice |
+  | Thinking, or Working when Hermes says at what | what it's doing, and how long after 10 seconds ("Searching the web… 1:05") | an arc going round |
+  | Speaking | "Talk to interrupt" (your own agent) | waves going out |
+  | You're Muted | the agent can't hear you | a dashed ring; the colour goes |
+  | Reconnecting… | the agent can't hear you until it's back | an arc going round, the face faded |
+  | Needs your approval, Has a question | what the call is doing meanwhile | the card with its buttons, as in the chat |
+  | Microphone Is Off | how to allow it, with **Open Settings** | the face faded |
+  | Call Didn't Start, Call Ended | why, in full | the face faded |
+
+- **Muted is always said**, also while the agent thinks or talks.
+- **An approval or question** shows its whole card on the call screen; the call goes on around it. Answering it
+  there is the same as in the chat. Before, the call screen didn't show it at all.
+- **Mute and End** are big and always on screen, also with the largest text.
+- **The smaller controls** are one row above them: **Engine**, **Voice** (Plain or Personality, with a Hermes voice)
+  and **Call Model**. With a live engine only Engine is there: the others are your own agent's.
+- What was said isn't on this screen (owner, 2026-11-12): it's in the chat.
+- Portrait only, like the rest of the app on iPhone.
+
 ## What the user sees
 - The call screen has an **Engine** menu: **Your agent** (the agent's own voice, docs/voice.md §3), **GPT-Live**
   or **Fish Live 3**.
@@ -59,7 +86,8 @@ See docs/protocol.md §28.
 - App:
   - engines kept;
   - GPT-Live sound in both directions;
-  - Fish tool calls read from `agent-event`.
+  - Fish tool calls read from `agent-event`;
+  - the call screen's words for every state (`CallScreenTests`).
 - Real Hermes:
   - without a key GPT-Live is unavailable with a plain reason;
   - with a fake key the session config is right and OpenAI's live endpoint answers 401;
