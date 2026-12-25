@@ -553,6 +553,7 @@ struct LKCardProblem: View {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(LK.Palette.warning)
         }
         .font(LK.Typography.footnote)
+        .onChange(of: text, initial: true) { LKSpoken.now(text) }
     }
 }
 

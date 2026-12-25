@@ -105,9 +105,12 @@ public struct LKVoiceBubble: View {
                         }
                         .frame(width: 30, height: 30)
                         .foregroundStyle(foreground)
+                        .padding(7)  // 44 pt to tap
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(isPlaying ? "Pause voice note" : "Play voice note")
+                    .padding(-7)  // and no more room than it had
 
                     LKWaveform(voice.waveform, progress: progress, color: foreground, onSeek: onSeek)
                         .frame(width: 150, height: 28)
@@ -169,6 +172,7 @@ public struct LKFieldMicButton: View {
                 .scaleEffect(1 + 0.15 * fill)
         }
         .frame(width: 32, height: 32)
+        .padding(6)  // 44 pt to hold
         .contentShape(Rectangle())
         .onLongPressGesture(minimumDuration: Self.holdDuration, maximumDistance: 40) {
             fill = 0
@@ -183,6 +187,7 @@ public struct LKFieldMicButton: View {
         .accessibilityLabel("Record voice note")
         .accessibilityHint("Hold briefly to start recording")
         .accessibilityAction { action() }
+        .padding(-6)  // and no more room than it had
     }
 }
 
@@ -200,31 +205,40 @@ public struct LKRecordingBar: View {
     }
 
     @State private var appeared = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Its parts at full size: at once with Reduce Motion.
+    private var grown: Bool { appeared || reduceMotion }
 
     public var body: some View {
         HStack(spacing: LK.Spacing.md) {
             LKWaveform(Self.padded(levels), progress: 1, color: LK.Palette.danger)
                 .frame(height: 30)
-                .scaleEffect(x: 1, y: appeared ? 1 : 0.2, anchor: .center)
+                .scaleEffect(x: 1, y: grown ? 1 : 0.2, anchor: .center)
                 .animation(.easeOut(duration: 0.1), value: levels)
                 .accessibilityHidden(true)
             Text(LKVoiceText.duration(elapsed))
                 .font(LK.Typography.body.monospacedDigit())
+                .lineLimit(1)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility3)  // stays inside the bar
                 .foregroundStyle(LK.Palette.danger)
-                .contentTransition(.numericText())
-                .animation(.snappy, value: Int(elapsed))
+                .contentTransition(reduceMotion ? .identity : .numericText())
+                .animation(reduceMotion ? nil : .snappy, value: Int(elapsed))
             Button(action: onStop) {
-                RoundedRectangle(cornerRadius: appeared ? 3 : 7, style: .continuous)
+                RoundedRectangle(cornerRadius: grown ? 3 : 7, style: .continuous)
                     .fill(LK.Palette.danger)
                     .frame(width: 14, height: 14)
                     .frame(width: 38, height: 38)
                     .background(LK.Palette.danger.opacity(0.25), in: Circle())
-                    .scaleEffect(appeared ? 1 : 0.4)
+                    .scaleEffect(grown ? 1 : 0.4)
+                    .padding(3)  // 44 pt to tap
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Stop recording")
+            .padding(-3)  // and no more room than it had
         }
-        .onAppear { withAnimation(.spring(duration: 0.45, bounce: 0.35)) { appeared = true } }
+        .onAppear { withAnimation(LK.Motion.respecting(reduceMotion, .spring(duration: 0.45, bounce: 0.35))) { appeared = true } }
         .padding(.leading, LK.Spacing.lg)
         .padding(.trailing, LK.Spacing.xs + 2)
         .frame(height: 50)
@@ -270,6 +284,10 @@ public struct LKVoiceDraftBar: View {
     }
 
     @State private var appeared = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Its parts at full size and in place: at once with Reduce Motion, where they only fade in.
+    private var grown: Bool { appeared || reduceMotion }
 
     public var body: some View {
         HStack(spacing: LK.Spacing.sm) {
@@ -280,9 +298,9 @@ public struct LKVoiceDraftBar: View {
             }
             .buttonStyle(.glass)
             .buttonBorderShape(.circle)
-            .scaleEffect(appeared ? 1 : 0.3)
+            .scaleEffect(grown ? 1 : 0.3)
             .opacity(appeared ? 1 : 0)
-            .offset(x: appeared ? 0 : 24)
+            .offset(x: grown ? 0 : 24)
             .accessibilityLabel("Delete voice note")
 
             HStack(spacing: LK.Spacing.sm) {
@@ -292,13 +310,16 @@ public struct LKVoiceDraftBar: View {
                         .contentTransition(.symbolEffect(.replace))
                         .frame(width: 34, height: 34)
                         .background(.quaternary, in: Circle())
+                        .padding(5)  // 44 pt to tap
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(isPlaying ? "Pause" : "Play back")
+                .padding(-5)  // and no more room than it had
 
                 LKWaveform(waveform, progress: progress, color: .primary, onSeek: onSeek)
                     .frame(height: 24)
-                    .scaleEffect(x: 1, y: appeared ? 1 : 0.2)
+                    .scaleEffect(x: 1, y: grown ? 1 : 0.2)
                     .opacity(appeared ? 1 : 0)
                     .animation(.linear(duration: 0.05), value: progress)
                     .accessibilityHidden(true)
@@ -325,7 +346,7 @@ public struct LKVoiceDraftBar: View {
                         LKSendArrow(action: onSend)
                     }
                 }
-                .scaleEffect(appeared ? 1 : 0.3)
+                .scaleEffect(grown ? 1 : 0.3)
                 .opacity(appeared ? 1 : 0)
             }
             .padding(.leading, LK.Spacing.xs + 2)
@@ -334,7 +355,9 @@ public struct LKVoiceDraftBar: View {
             .glassEffect(LK.Glass.control, in: Capsule())
         }
         // The capsule settles from the recording bar; then its parts spring in, the × last.
-        .onAppear { withAnimation(.spring(duration: 0.5, bounce: 0.3).delay(0.05)) { appeared = true } }
+        .onAppear {
+            withAnimation(LK.Motion.respecting(reduceMotion, .spring(duration: 0.5, bounce: 0.3).delay(0.05))) { appeared = true }
+        }
     }
 }
 
@@ -364,10 +387,14 @@ public struct LKListenButton: View {
             .font(.system(size: 14, weight: .medium))
             .foregroundStyle(speaking ? LK.Palette.accent : .secondary)
             .frame(width: 30, height: 24, alignment: .leading)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 10)  // 44 pt to tap
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(speaking ? "Stop speaking" : "Listen")
+        .padding(.horizontal, -7)
+        .padding(.vertical, -10)  // and no more room than it had
     }
 }
 
@@ -434,6 +461,8 @@ struct LKCallState: Equatable {
     var since: Date?
     /// Muted while the agent thinks or talks: said as well, whatever else is going on.
     var alsoMuted = false
+    /// Hermes can't be reached, also while the big words say something else (a card, a reply still playing).
+    private(set) var offline = false
 
     /// Working for longer than this: how long is shown.
     static let longWork: TimeInterval = 10
@@ -467,6 +496,7 @@ struct LKCallState: Equatable {
         } else {
             self.init(.listening, "Listening", "Go ahead and talk")
         }
+        offline = !connected && kind != .connecting && !isProblem
     }
 
     private init(_ kind: Kind, _ title: String, _ words: String?, since: Date? = nil, alsoMuted: Bool = false) {
@@ -516,6 +546,29 @@ struct LKCallState: Equatable {
     }
 
     var isProblem: Bool { kind == .failed || kind == .microphoneOff }
+
+    /// How the call itself is doing, whoever is talking.
+    enum Standing: Equatable { case connecting, on, reconnecting, microphoneOff, failed }
+
+    var standing: Standing {
+        switch kind {
+        case .microphoneOff: return .microphoneOff
+        case .failed: return .failed
+        case .connecting: return .connecting
+        default: return offline ? .reconnecting : .on
+        }
+    }
+
+    /// What VoiceOver says by itself when the call gets here: trouble, and that `trouble` before is over. The
+    /// microphone is open, so never "Listening", "Thinking" or "Speaking".
+    func news(after trouble: Standing?) -> String? {
+        switch standing {
+        case .connecting: return nil
+        case .on: return trouble.map { $0 == .reconnecting ? "Connected again" : "The call is on" }
+        case .reconnecting: return "Reconnecting…"
+        case .microphoneOff, .failed: return words.map { "\(title). \($0)" } ?? title
+        }
+    }
 }
 
 /// The agent's face in a call, with what surrounds it showing the state: rings that swell with your voice
@@ -654,6 +707,10 @@ struct LKCallScreen<Controls: View>: View {
     @ScaledMetric(relativeTo: .largeTitle) private var bigText: CGFloat = 44
     /// The card that takes taps: one that just appeared doesn't yet, so a tap meant for what was there can't allow it.
     @State private var armedCard: String?
+    /// The card whose title VoiceOver is on.
+    @AccessibilityFocusState(for: .voiceOver) private var readCard: String?
+    /// What was wrong with the call, until VoiceOver has said it's over.
+    @State private var trouble: LKCallState.Standing?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -663,6 +720,14 @@ struct LKCallScreen<Controls: View>: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { wash }
         .sensoryFeedback(.warning, trigger: prompt?.id) { _, now in now != nil }
+        .onChange(of: state.standing, initial: true) { _, standing in
+            if let news = state.news(after: trouble) { LKSpoken.now(news) }
+            switch standing {
+            case .connecting: break  // trying again: not over yet
+            case .on: trouble = nil
+            case .reconnecting, .microphoneOff, .failed: trouble = standing
+            }
+        }
     }
 
     /// The agent's colour from the top, gone while you're muted or something's wrong.
@@ -760,6 +825,8 @@ struct LKCallScreen<Controls: View>: View {
                     Text(agentName).font(LK.Typography.subheadline.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
                     Text(state.title).font(LK.Typography.title).lineLimit(2).minimumScaleFactor(0.7)
                         .accessibilityAddTraits(.isHeader)
+                        .accessibilityFocused($readCard, equals: card.id)
+                        .id(card.id)
                     if let words = state.words, !words.isEmpty {
                         Text(words).font(LK.Typography.subheadline).foregroundStyle(.secondary).lineLimit(2)
                     }
@@ -786,6 +853,11 @@ struct LKCallScreen<Controls: View>: View {
                 try? await Task.sleep(nanoseconds: 800_000_000)
                 if !Task.isCancelled { armedCard = card.id }
             }
+        }
+        // VoiceOver goes to what's asked, once it's on screen.
+        .task(id: card.id) {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if !Task.isCancelled { readCard = card.id }
         }
     }
 

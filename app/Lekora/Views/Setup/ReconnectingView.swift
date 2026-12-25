@@ -39,6 +39,9 @@ public struct ReconnectingView: View {
         .scrollBounceBehavior(.basedOnSize)
         .animation(LK.Motion.respecting(reduceMotion, LK.Motion.appear), value: gateway.state)
         .animation(LK.Motion.respecting(reduceMotion, LK.Motion.appear), value: slow)
+        .onChange(of: trouble?.title) { _, title in
+            if let title { LKSpoken.now(title) }
+        }
         .lkBottomBar {
             if failed || trouble != nil {
                 LKPrimaryButton(isWorking ? "Trying…" : "Try Again", systemImage: "arrow.clockwise") {

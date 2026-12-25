@@ -768,6 +768,7 @@ struct LKModelBrowseCard: View {
                     .font(LK.Typography.headline).foregroundStyle(.primary).multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
             }
             .frame(minHeight: 28)
             .lkSoftCard()
@@ -916,6 +917,7 @@ struct LKOpenRouterBrowser: View {
             LKPillLabel(sort.rawValue, systemImage: "arrow.up.arrow.down")
         }
         .accessibilityLabel("Sort: \(sort.rawValue)")
+        .accessibilityInputLabels([sort.rawValue, "Sort"])  // Voice Control: the words on it
     }
 }
 

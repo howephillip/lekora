@@ -261,7 +261,7 @@ struct LKTag: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            if let symbol { Image(systemName: symbol).imageScale(.small).foregroundStyle(tint) }
+            if let symbol { Image(systemName: symbol).imageScale(.small).foregroundStyle(tint).accessibilityHidden(!text.isEmpty) }
             Text(text).foregroundStyle(.primary.opacity(0.8)).lineLimit(1)
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // one line, whole
@@ -288,9 +288,9 @@ struct LKChip: View {
         Button(action: action) {
             HStack(spacing: 6) {
                 if let icon, !icon.isEmpty {
-                    Text(icon)
+                    Text(icon).accessibilityHidden(!title.isEmpty)
                 } else if let symbol {
-                    Image(systemName: symbol).imageScale(.small).foregroundStyle(tint)
+                    Image(systemName: symbol).imageScale(.small).foregroundStyle(tint).accessibilityHidden(!title.isEmpty)
                 }
                 Text(title).fontWeight(.semibold).lineLimit(1)
                 if let count {
@@ -443,6 +443,7 @@ private struct LKFactLabel: View {
     var body: some View {
         HStack(spacing: LK.Spacing.md) {
             Image(systemName: symbol).foregroundStyle(tint ?? LK.Palette.accent).frame(width: iconWidth)
+                .accessibilityHidden(true)
             if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading) { name; valueText }
                 Spacer(minLength: 0)
@@ -452,6 +453,7 @@ private struct LKFactLabel: View {
                 valueText
             }
             Image(systemName: glyph).font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // words stay whole
         .foregroundStyle(.primary)
@@ -499,7 +501,7 @@ struct LKToggleRow: View {
     var body: some View {
         Toggle(isOn: $isOn) {
             HStack(spacing: LK.Spacing.md) {
-                Image(systemName: symbol).foregroundStyle(tint).frame(width: iconWidth)
+                Image(systemName: symbol).foregroundStyle(tint).frame(width: iconWidth).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                     if let words { Text(words).font(LK.Typography.caption).foregroundStyle(.secondary) }
@@ -515,16 +517,35 @@ struct LKToggleRow: View {
 
 // MARK: - What just happened
 
+/// Something VoiceOver should say by itself, over whatever it's reading (nothing without VoiceOver).
+enum LKSpoken {
+    static func now(_ text: String) {
+        var words = AttributedString(text)
+        words.accessibilitySpeechAnnouncementPriority = .high
+        AccessibilityNotification.Announcement(words).post()
+    }
+}
+
 /// What just happened, for a few seconds, with Undo when there's a way back.
 struct LKToast: Equatable {
     var id = UUID()
     var text: String
     var undo: (() -> Void)?
     static func == (a: LKToast, b: LKToast) -> Bool { a.id == b.id }
+
+    /// What VoiceOver says: also where Undo is.
+    var spoken: String {
+        guard undo != nil else { return text }
+        return text + (text.hasSuffix(".") ? "" : ".") + " Undo is near the bottom of the screen."
+    }
+
+    /// How long it stays, in seconds: with VoiceOver there's time to find Undo.
+    func stays(voiceOver: Bool) -> Double { voiceOver && undo != nil ? 20 : 5 }
 }
 
 struct LKToastView: View {
     let toast: LKToast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: LK.Spacing.md) {
@@ -545,12 +566,13 @@ struct LKToastView: View {
         .overlay { RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(.quaternary, lineWidth: 0.5) }
         .shadow(color: .black.opacity(0.18), radius: 14, y: 5)
         .padding(.horizontal, LK.Spacing.lg)
-        .transition(.move(edge: .bottom).combined(with: .opacity))
+        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
     }
 }
 
 extension View {
-    /// Shows it at the bottom for five seconds, `above` whatever floats there (100 for a compose button).
+    /// Shows it at the bottom for five seconds (20 with VoiceOver when there's Undo), `above` whatever floats there
+    /// (100 for a compose button).
     func lkToast(_ toast: Binding<LKToast?>, above: CGFloat = 12) -> some View {
         modifier(LKToastModifier(toast: toast, above: above))
     }
@@ -560,6 +582,7 @@ private struct LKToastModifier: ViewModifier {
     @Binding var toast: LKToast?
     let above: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
     func body(content: Content) -> some View {
         content
@@ -569,8 +592,8 @@ private struct LKToastModifier: ViewModifier {
             .animation(LK.Motion.respecting(reduceMotion, LK.Motion.snap), value: toast)
             .task(id: toast) {
                 guard let shown = toast else { return }
-                AccessibilityNotification.Announcement(shown.text).post()
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                AccessibilityNotification.Announcement(shown.spoken).post()
+                try? await Task.sleep(for: .seconds(shown.stays(voiceOver: voiceOver)))
                 guard !Task.isCancelled else { return }
                 toast = nil
             }

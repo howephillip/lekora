@@ -45,7 +45,7 @@ Every page looks like Home and the Board: soft cards on the plain canvas, what m
 | `LKAgentsLine`, `LKAgentAccessRow`, `LKAgentPicker` | Which agents have it; one agent with a switch or Add; choose agents |
 | `LKTag` | A small word in its colour ("Paused", "Not vetted") |
 | `LKPillButton`, `LKComposeButton`, `.lkBottomBar { }` | An action on a card; the page's floating main button; a main button always in reach |
-| `LKToast` with `.lkToast($toast)` | What just happened, with Undo when there's a way back |
+| `LKToast` with `.lkToast($toast)` | What just happened, with Undo when there's a way back (20 seconds instead of 5 with VoiceOver, which says where Undo is) |
 | `LKLoading`, `LKEmpty` (`.notConnected`, `.failed`) | Waiting, nothing there, something wrong |
 | `LKFlow`, `LKHeadRow` | Small things that wrap; a heading with its button beside or under it |
 
