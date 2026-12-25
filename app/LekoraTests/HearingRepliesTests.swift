@@ -123,7 +123,9 @@ final class HearingRepliesTests: XCTestCase {
         let here = try XCTUnwrap(gateway.liveSpeech["live-3"]?.first.flatMap { gateway.cachedFileURL($0) })
         XCTAssertEqual(try Data(contentsOf: here), Data("ID3 small".utf8))
 
-        try await gateway.setVoiceReplies("always", for: "default")
+        var always = gateway.voiceSettings["default"] ?? .standard
+        always.speak = "always"
+        try await gateway.setVoiceSettings(always, for: "default")
         XCTAssertEqual(host.voiceSettings["speak"] as? String, "always")
 
         // The instance says a reply is a voice note before any audio; then why it can't play.

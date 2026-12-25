@@ -52,6 +52,10 @@ struct YourNameView: View {
                 if let failure { LKNotice(.warning, failure) }
                 if let left { LKNotice(.warning, left) }
             }
+            .lkBottomBar {
+                LKPrimaryButton(saving ? "Saving…" : "Save") { save() }
+                    .disabled(saving || able.isEmpty)
+            }
             .navigationTitle("Your Name")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -59,10 +63,6 @@ struct YourNameView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { save() }
-                        .disabled(saving || able.isEmpty)
                 }
             }
         }

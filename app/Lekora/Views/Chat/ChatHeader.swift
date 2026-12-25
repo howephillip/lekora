@@ -333,7 +333,7 @@ struct ChatMoreMenu: View {
             }
             Section {
                 Button("New Chat", systemImage: "square.and.pencil", action: newChat).disabled(!connected || startingNewChat)
-                Button("Past Chats", systemImage: "clock.arrow.circlepath", action: pastChats).disabled(!connected)
+                Button("All Chats", systemImage: "clock.arrow.circlepath", action: pastChats).disabled(!connected)
             }
             Section {
                 Button("Chat Settings", systemImage: "gearshape", action: settings)

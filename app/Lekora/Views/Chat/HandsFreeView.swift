@@ -179,7 +179,7 @@ struct LKCallModelSheet: View {
             .navigationTitle("Call Model")
             .navigationSubtitle(agentName)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .navigationDestination(isPresented: $browsing) {
                 LKOpenRouterBrowser(models: models, problem: failure, current: inUse?.provider == "openrouter" ? inUse?.model : nil, switching: saving,
                                     retry: { Task { await load() } }) { ask($0) }

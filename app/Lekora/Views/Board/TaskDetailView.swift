@@ -326,7 +326,7 @@ struct TaskDetailView: View {
                 Divider()
                 LKFactRow("Model", "cpu", value: task.model.map(short) ?? "The agent's own") { pickingModel = true }
                 Divider()
-                LKMenuRow("Thinking", "brain", value: KanbanBoard.effortName(task.effort)) {
+                LKMenuRow("Reasoning", "brain", words: ChatSettingsWords.reasoningNote, value: KanbanBoard.effortName(task.effort)) {
                     Button(KanbanBoard.effortName(nil)) { edit(KanbanEdit(effort: .some(nil))) }
                     ForEach(KanbanBoard.efforts, id: \.self) { level in
                         Button(KanbanBoard.effortName(level)) { edit(KanbanEdit(effort: .some(level))) }
@@ -605,7 +605,7 @@ struct TaskDetailView: View {
                 heading("Work So Far")
                 ForEach(allRuns ? runs : Array(runs.prefix(3))) { runRow($0) }
                 if runs.count > 3 {
-                    TaskMoreButton(allRuns ? "Show fewer" : "Show all \(runs.count)") {
+                    TaskMoreButton(allRuns ? "Show Fewer" : "Show All \(runs.count)") {
                         withAnimation(LK.Motion.respecting(reduceMotion, LK.Motion.snap)) { allRuns.toggle() }
                     }
                 }
@@ -675,7 +675,7 @@ struct TaskDetailView: View {
                         HStack(spacing: 6) {
                             Image(systemName: continues ? "checkmark.circle.fill" : "circle")
                                 .foregroundStyle(continues ? AnyShapeStyle(LK.Palette.accent) : AnyShapeStyle(.secondary))
-                            Text("Continue after this").foregroundStyle(.primary)
+                            Text("Continue After This").foregroundStyle(.primary)
                         }
                         .font(LK.Typography.subheadline.weight(.medium))
                         .padding(.horizontal, 14)
@@ -1021,7 +1021,7 @@ private struct TaskLongText: View {
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if long {
-                TaskMoreButton(open ? "Show less" : "Show more") {
+                TaskMoreButton(open ? "Show Less" : "Show More") {
                     withAnimation(LK.Motion.respecting(reduceMotion, LK.Motion.snap)) { open.toggle() }
                 }
             }
@@ -1108,8 +1108,8 @@ private struct TaskLogSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
-                ToolbarItem(placement: .primaryAction) {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .navigation) {
                     Button { Task { await load() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }.disabled(loading)
                 }
             }

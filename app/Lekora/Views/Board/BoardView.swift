@@ -263,7 +263,7 @@ struct BoardView: View {
         if case .lane(let lane) = filter {
             lanePage(lane, KanbanBoard.tasks(in: lane, of: tasks, agents: agents), board)
         } else if tasks.allSatisfy({ $0.status == KanbanBoard.archived }) {
-            empty(assignee == nil ? "No tasks yet" : "Nothing here", assignee == nil
+            empty(assignee == nil ? "No Tasks Yet" : "Nothing Here", assignee == nil
                   ? "Tasks you or your agents add to Hermes' board show here. Tap + to add the first."
                   : "There are no tasks for \(assignee?.isEmpty == true ? "nobody" : KanbanBoard.agentName(assignee, among: gateway.profiles) ?? "this agent").")
         } else {
@@ -275,7 +275,7 @@ struct BoardView: View {
                            more: mine.count > limit)
                     ForEach(mine.prefix(limit)) { task in card(task, board) }
                     if mine.count > limit {
-                        showAll(lane == .done ? "All finished tasks" : "Show all \(mine.count)") { filter = .lane(lane) }
+                        showAll(lane == .done ? "All Finished Tasks" : "Show All \(mine.count)") { filter = .lane(lane) }
                     }
                 }
             }
@@ -319,7 +319,7 @@ struct BoardView: View {
     @ViewBuilder
     private func lanePage(_ lane: KanbanBoard.Lane, _ mine: [KanbanCard], _ board: KanbanBoardResult) -> some View {
         if mine.isEmpty && lane != .done {
-            empty(lane == .needsYou ? "All clear" : "Nothing here",
+            empty(lane == .needsYou ? "All Clear" : "Nothing Here",
                   lane == .needsYou ? "No task needs you right now." : lane == .working ? "No agent is on a task right now." : "Nothing is lined up.")
         } else if lane == .done {
             let known = Set(mine.map(\.id))
@@ -355,7 +355,7 @@ struct BoardView: View {
         }
         .padding(.leading, 4)
         if older.isEmpty && !loadingOlder && !olderLeft {
-            empty("Nothing archived", "Tasks you archive rest here, out of the way.")
+            empty("Nothing Archived", "Tasks you archive rest here, out of the way.")
         }
         ForEach(older) { card($0, board) }
         olderButton(left: true)
@@ -366,7 +366,7 @@ struct BoardView: View {
         if loadingOlder {
             ProgressView().frame(maxWidth: .infinity).padding()
         } else if olderLeft && left {
-            showAll("Show older") { Task { await loadOlder() } }
+            showAll("Show Older") { Task { await loadOlder() } }
         }
     }
 
@@ -399,7 +399,7 @@ struct BoardView: View {
         if let results {
             let open = results.tasks.filter { $0.status != "done" }, finished = results.tasks.filter { $0.status == "done" }
             if results.tasks.isEmpty {
-                empty("No tasks with “\(words)”", "Lekora looks in titles, descriptions, results and comments.")
+                empty("No Tasks with “\(words)”", "Lekora looks in titles, descriptions, results and comments.")
             }
             if !open.isEmpty {
                 LKDayHeader("Open · \(open.count)")
@@ -410,7 +410,7 @@ struct BoardView: View {
                 ForEach(finished) { card($0, board, query: words) }
             }
             if results.more {
-                showAll("Show more") { Task { await searchMore() } }
+                showAll("Show More") { Task { await searchMore() } }
             }
         } else {
             ProgressView().frame(maxWidth: .infinity).padding(LK.Spacing.xl)
@@ -657,7 +657,7 @@ struct BoardView: View {
                 .disabled(moves.isEmpty)
             LKPillButton("Assign", systemImage: icons ? "person.fill" : nil) { assigning = picked }.disabled(picked.isEmpty)
             Spacer(minLength: 0)
-            LKPillButton("Delete", systemImage: icons ? "trash" : nil, tint: LK.Palette.danger) { deleting = picked }.disabled(picked.isEmpty)
+            LKPillButton("Delete…", systemImage: icons ? "trash" : nil, tint: LK.Palette.danger) { deleting = picked }.disabled(picked.isEmpty)
         }
     }
 

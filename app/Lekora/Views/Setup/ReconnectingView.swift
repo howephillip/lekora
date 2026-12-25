@@ -71,7 +71,7 @@ public struct ReconnectingView: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
             }
-            LKSecondaryButton("Forget This Instance", systemImage: "xmark.circle", role: .destructive) {
+            LKSecondaryButton("Forget This Instance…", systemImage: "xmark.circle", role: .destructive) {
                 confirmingForget = true
             }
             .dynamicTypeSize(...DynamicTypeSize.accessibility1)  // leaves the page room
@@ -119,7 +119,7 @@ struct LKTailscaleHelp: View {
                 }
             } else if !instanceOnTailscale {
                 VStack(spacing: LK.Spacing.sm) {
-                    Text("This instance can only be reached on its home network. To use Lekora anywhere, install Tailscale on the Hermes machine and this phone (same account); Lekora finds the new address by itself.")
+                    Text("This instance can only be reached on its home network. To use Lekora anywhere, install Tailscale on your Hermes instance and this phone (same account); Lekora finds the new address by itself.")
                         .font(LK.Typography.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     LKSecondaryButton("Get Tailscale", systemImage: "arrow.down.app") { openURL(LKRoute.tailscaleAppStore) }
                 }

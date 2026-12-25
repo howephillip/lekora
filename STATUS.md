@@ -20,13 +20,14 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 > **Handoff checked (2026-12-24, new session):** plugin 596 pass, app 306 pass; your instance is up and its plugin files match `main` exactly. Real-Hermes tests: 45 pass. The five approved exceptions that were missing from AGENTS.md (short replies; call model; skills switch; MCP servers; continuing chats) are now in it, at your OK.
 
 ## Built, waiting for your phone check: Chat Settings, the chat's top bar, All Chats, Tools and voice (your request, 2026-12-24; specs: `docs/chat-settings.md`, `docs/chat-screen.md`, `docs/chats.md`, `docs/agent-tools.md`, `docs/voice.md`)
-- **Top of the chat:** Call, voice replies (one tap) and "…" side by side. "…" has the model, Voice Style, New Chat, Past Chats and Chat Settings. Tapping the agent opens Chat Settings.
+- **Top of the chat:** Call, voice replies (one tap) and "…" side by side. "…" has the model, Voice Style, New Chat, All Chats and Chat Settings. Tapping the agent opens Chat Settings.
 - **Chat Settings:** four big buttons, the model with how full the chat is and what it cost, short rows, fixes at the end. The voice settings used less often are under More Voice Options.
 - **All Chats:** cards by day, search, and the order always in sight. Continue Here is the big button on a past chat, and goes straight into it.
 - **Tools:** plain words, grouped, with Undo.
 - **New Chat** is one tap everywhere, but asks when the agent is working or waiting for your answer: Hermes would stop the work at once without asking. Before this, New Chat from Home could do that.
 - **Also fixed:** tapping the voice button right after opening a chat could wipe that agent's voice settings; voice turned off could come back during the same reply; the old chat's voice talked on after New Chat; a voice service address without "http://" sent your key to OpenAI; Undo asked twice; VoiceOver now reads the short messages at the bottom.
-- **Checked:** app tests 400 pass; three agents looked for mistakes; on screen against a stand-in Hermes: the top bar, New Chat while working (both answers), Chat Settings, Continue Here from there. Not checked: your real instance, real sound, VoiceOver by ear.
+- **One name per thing, and small annoyances:** "All Chats" everywhere; "Hermes instance" in setup and connection messages; Reasoning and Fast Mode say what they do, also in tasks. Artifacts, files and voice notes open in old chats. Done is always top right; Add Task, Save and Make Board stay at the bottom, in reach. "Delete…" wherever a question follows. Not yet built or tried on screen.
+- **Checked (before the line above):** app tests 400 pass; three agents looked for mistakes; on screen against a stand-in Hermes: the top bar, New Chat while working (both answers), Chat Settings, Continue Here from there. Not checked: your real instance, real sound, VoiceOver by ear.
 - **App only:** no Hermes update needed. **Being fixed next:** some older chats can be missing when scrolling far down All Chats (search finds them); the full fix is in the plugin and needs an update at your OK.
 
 ## Cron Jobs, Skills, MCP and Analytics, rebuilt: you said they look good (2026-12-24; specs: `docs/scheduler.md`, `docs/skills.md`, `docs/mcp.md`, `docs/analytics.md`)

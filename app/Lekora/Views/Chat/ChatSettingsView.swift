@@ -16,8 +16,7 @@ struct ChatSettingsView: View {
     @State private var confirmingYolo = false
     @State private var confirmingApprovalsOff = false
     @State private var confirmingUndo = false
-    @State private var renaming = false
-    @State private var newTitle = ""
+    @State private var pendingRename: ChatSessionInfo?
     /// The model list (docs/model-picker.md).
     @State private var choosingModel = false
     /// Hermes was asked: a value still missing is unknown, not on its way.
@@ -102,13 +101,9 @@ struct ChatSettingsView: View {
                 Button("Stop and Start New", role: .destructive) { act("new", stoppingWork: true) }
                 Button("Keep Working", role: .cancel) {}
             } message: {
-                Text("A new chat stops what it's doing. This chat stays in Past Chats.")
+                Text("A new chat stops what it's doing. This chat stays in All Chats.")
             }
-            .alert("Rename this chat", isPresented: $renaming) {
-                TextField("Name", text: $newTitle)
-                Button("Save") { rename() }
-                Button("Cancel", role: .cancel) {}
-            }
+            .renamingChats($pendingRename, gateway: { _ in gateway }, profileId: profileId, rename: rename)
         }
         .tint(LK.Palette.accent)
     }
@@ -151,8 +146,7 @@ struct ChatSettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                 Button {
-                    newTitle = settings?.title ?? ""
-                    renaming = true
+                    pendingRename = ChatSessionInfo(session_id: gateway.currentChat[profileId] ?? "", title: settings?.title, current: true)
                 } label: {
                     HStack(spacing: 6) {
                         Text(chatName).multilineTextAlignment(.leading)
@@ -186,7 +180,7 @@ struct ChatSettingsView: View {
             quick("New Chat", "square.and.pencil", LK.Palette.accent, working: busy == "new") { act("new") }
                 .disabled(!isConnected || busy != nil)
             // Earlier conversations: read one, or continue it (docs/chats.md).
-            quick("Past Chats", "clock.arrow.circlepath", KanbanBoard.ocean) { page = .pastChats }
+            quick("All Chats", "clock.arrow.circlepath", KanbanBoard.ocean) { page = .pastChats }
             // Everything this agent made for you (docs/artifacts.md).
             quick("Artifacts", "square.on.square", KanbanBoard.plum) { page = .artifacts }
             // What this agent does on its own (docs/scheduler.md).
@@ -245,7 +239,7 @@ struct ChatSettingsView: View {
         LKSectionTitle("This Chat")
         ChatRowsCard {
             if let effort = settings?.reasoning?.effort {
-                LKMenuRow("Reasoning", "brain", value: ChatSettingsWords.reasoning(effort)) {
+                LKMenuRow("Reasoning", "brain", words: ChatSettingsWords.reasoningNote, value: ChatSettingsWords.reasoning(effort)) {
                     choices("Reasoning", ChatSettingsWords.reasoningChoices(current: effort), current: effort) {
                         change("reasoning", .text($0))
                     }
@@ -254,8 +248,9 @@ struct ChatSettingsView: View {
                 unknown("Reasoning", "brain", askedSettings)
             }
             if let fast = settings?.fast {
-                LKToggleRow("Fast Mode", "hare", isOn: Binding(get: { fast != "normal" },
-                                                               set: { change("fast", .text($0 ? "fast" : "normal")) }))
+                LKToggleRow("Fast Mode", "hare", words: ChatSettingsWords.fastNote,
+                            isOn: Binding(get: { fast != "normal" },
+                                          set: { change("fast", .text($0 ? "fast" : "normal")) }))
             } else {
                 unknown("Fast Mode", "hare", askedSettings)
             }
@@ -426,10 +421,18 @@ struct ChatSettingsView: View {
 
     private func say(_ text: String) { toast = LKToast(text: text) }
 
-    private func rename() {
-        let title = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty, title != settings?.title else { return }
-        change("title", .text(title))
+    private func rename(_ chat: ChatSessionInfo, to name: String) async throws {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name != settings?.title else { return }
+        if !chat.session_id.isEmpty {
+            do {
+                try await gateway.renameChat(chat.session_id, to: name, in: profileId)
+                return
+            } catch let error as HostError where ["UNKNOWN_CHAT", "UNAVAILABLE", "INVALID_MESSAGE"].contains(error.code) {
+                // A chat Hermes hasn't saved yet, or an older plugin: Hermes' own /title does it.
+            }
+        }
+        try await gateway.changeSetting("title", to: .text(name), in: profileId)
     }
 
     private func change(_ key: String, _ value: SettingValue) {
@@ -583,6 +586,10 @@ enum ChatSettingsWords {
     private static func title(_ value: String, in choices: [Choice]) -> String {
         choices.first { $0.value == value }?.title ?? value.capitalized
     }
+
+    /// What they do, in a line under their names (tasks use the first one too).
+    static let reasoningNote = "How much it thinks before answering. More is slower and costs more."
+    static let fastNote = "Quicker answers from models that offer it, at a higher price"
 
     static func reasoning(_ effort: String) -> String { title(effort, in: reasoningLevels) }
     /// The known levels, and the current one when Hermes has a newer level.

@@ -22,7 +22,7 @@ enum AgentToolsList {
     private static let known: [String: (title: String, words: String, symbol: String, group: Group)] = [
         "web": ("Web Search", "Looks things up online", "globe", .know),
         "x_search": ("X Search", "Reads posts on X. Needs an xAI account", "text.magnifyingglass", .know),
-        "session_search": ("Past Chats", "Looks back through earlier chats", "clock.arrow.circlepath", .know),
+        "session_search": ("Search Past Chats", "Looks back through earlier chats", "clock.arrow.circlepath", .know),
         "vision": ("Look at Pictures", "Sees photos you send", "photo", .know),
         "video": ("Watch Videos", "Needs a model that can watch video", "film", .know),
         "kanban": ("Board", "Adds and works on tasks on the Board", "rectangle.split.3x1", .organise),

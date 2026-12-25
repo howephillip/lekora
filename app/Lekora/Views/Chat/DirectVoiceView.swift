@@ -161,7 +161,7 @@ struct DirectVoiceView: View {
                 .textContentType(.password)
             if origin == "app" {
                 Button(role: .destructive) { confirmingForget = true } label: {
-                    Text("Forget Saved Key").foregroundStyle(LK.Palette.danger)
+                    Text("Forget Saved Key…").foregroundStyle(LK.Palette.danger)
                         .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -226,7 +226,7 @@ struct DirectVoiceView: View {
         saving = true
         leaving = thenLeave
         let typed = typedKey
-        // An empty field leaves the saved key alone; "Forget Saved Key" clears it.
+        // An empty field leaves the saved key alone; "Forget Saved Key…" clears it.
         let key = provider.flatMap { provider -> (provider: String, value: String)? in
             clearingKey ? (provider, "") : typed.isEmpty ? nil : (provider, typed)
         }

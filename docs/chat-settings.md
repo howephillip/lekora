@@ -4,10 +4,10 @@ Tap the agent (avatar and name) at the top of a chat to open **Chat Settings**. 
 
 ## What's on the screen (2026-12-24, in Home's look; mockup OK'd by the owner)
 - **Top:** the agent, big; the chat's name with a pencil (tap to rename); the amber **Auto-approve** badge when it applies.
-- **Four big buttons:** New Chat, Past Chats, Artifacts, Cron Jobs. Two by two at large text sizes.
-  - New Chat is one tap, with no question (owner, 2026-12-24); the old chat stays in Past Chats. If the agent is working or waiting for your answer, Lekora asks first ("Stop and Start New" / "Keep Working"): Hermes itself would stop the work at once without asking.
+- **Four big buttons:** New Chat, All Chats, Artifacts, Cron Jobs. Two by two at large text sizes.
+  - New Chat is one tap, with no question (owner, 2026-12-24); the old chat stays in All Chats. If the agent is working or waiting for your answer, Lekora asks first ("Stop and Start New" / "Keep Working"): Hermes itself would stop the work at once without asking.
 - **Model:** its name, whether it's the default or for this chat only, **Change** (the model list), a bar with "This chat is 18% full" and the cost so far. What Hermes can't report shows "—", with no bar.
-- **This Chat:** Reasoning (Off … Extra High), Fast Mode, **Auto-Approve**, Status Updates (Minimal or All, `status-updates.md`; saved on the Hermes instance, Lekora's own setting). A note says what Minimal and All mean, and that Reasoning and Fast Mode go back to the default when Hermes restarts.
+- **This Chat:** Reasoning (Off … Extra High) and Fast Mode, each with a line saying what it does, **Auto-Approve**, Status Updates (Minimal or All, `status-updates.md`; saved on the Hermes instance, Lekora's own setting). A note says what Minimal and All mean, and that Reasoning and Fast Mode go back to the default when Hermes restarts.
 - **All of <agent>'s Chats:** Personality, Approvals (Ask Me / Smart / Never Ask), Show Reasoning, Tools. Saved for that agent only.
 - **Voice** (`voice.md`):
   - Voice Replies: Off / To My Voice Notes / Always.

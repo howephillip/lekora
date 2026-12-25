@@ -63,7 +63,6 @@ final class ScheduleTests: XCTestCase {
         let cron = ScheduleWhen(kind: "cron", display: "x", expr: "0 9 * * *")
         let later = [first, first.addingTimeInterval(86_400), first.addingTimeInterval(172_800)]
         XCTAssertEqual(ScheduleWords.nextTimes(cron, first: first, preview: later), later, "no doubles")
-        XCTAssertEqual(ScheduleWords.upcoming(first, now: first.addingTimeInterval(600)), "due now", "never “Next 10 minutes ago”")
     }
 
     // MARK: - The list by what matters

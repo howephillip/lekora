@@ -85,7 +85,7 @@ public struct SetupWizardView: View {
             VStack(alignment: .leading, spacing: LK.Spacing.md) {
                 step(1) {
                     VStack(alignment: .leading, spacing: LK.Spacing.xs) {
-                        Text("On the Hermes computer, run:")
+                        Text("On your Hermes instance, run:")
                         Text("hermes lekora pair")
                             .font(LK.Typography.code)
                             .textSelection(.enabled)
@@ -151,7 +151,7 @@ public struct SetupWizardView: View {
     private var connectionStatusSection: some View {
         switch gateway.state {
         case .probing:
-            LKNotice(.progress, "Looking for your Hermes computer on this network and Tailscale…")
+            LKNotice(.progress, "Looking for your Hermes instance on this network and Tailscale…")
         case .pairing:
             LKNotice(.progress, "Pairing with Hermes…")
         case .connecting:
@@ -194,7 +194,7 @@ public struct SetupWizardView: View {
                 Spacer()
 
                 // Clear glass over the camera, with dimming for legibility (per Apple's guidance).
-                Text("Point the camera at the QR code on your Hermes computer")
+                Text("Point the camera at the QR code on your Hermes instance")
                     .font(LK.Typography.footnote)
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
@@ -232,8 +232,8 @@ struct LKReachGuide: View {
     var body: some View {
         VStack(alignment: .leading, spacing: LK.Spacing.sm) {
             Text("Can't reach it?").font(LK.Typography.headline)
-            Text("• At home: join the same Wi-Fi as the Hermes machine.")
-            Text("• Anywhere: install Tailscale on the Hermes machine and this phone, signed in to the same account, then pair again. " +
+            Text("• At home: join the same Wi-Fi as your Hermes instance.")
+            Text("• Anywhere: install Tailscale on your Hermes instance and this phone, signed in to the same account, then pair again. " +
                  (onTailscale ? "This phone is on Tailscale." : "This phone isn't on Tailscale right now."))
             HStack {
                 if onTailscale {

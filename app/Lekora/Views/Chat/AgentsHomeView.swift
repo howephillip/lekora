@@ -554,7 +554,7 @@ public struct AgentsHomeView: View {
             }
             if let chat = item.chat {
                 Button("Rename", systemImage: "pencil") { pendingChatRename = chat }
-                Button("Delete", systemImage: "trash", role: .destructive) { pendingChatDelete = chat }
+                Button("Delete…", systemImage: "trash", role: .destructive) { pendingChatDelete = chat }
             }
         }
         .lkFeedScrollTransition(reduceMotion: reduceMotion)

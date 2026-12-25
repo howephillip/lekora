@@ -106,11 +106,6 @@ public enum ScheduleWords {
         return date.formatted(style)
     }
 
-    /// "in 11 hours", or "due now" for a time that has come (a run waiting for the scheduler).
-    public static func upcoming(_ date: Date, now: Date = .now) -> String {
-        date <= now.addingTimeInterval(30) ? "due now" : date.formatted(.relative(presentation: .named))
-    }
-
     /// The next few times a job runs: Hermes' next run, then on from it.
     public static func nextTimes(_ when: ScheduleWhen, first: Date?, preview: [Date], count: Int = 3) -> [Date] {
         guard let first else { return Array(preview.prefix(count)) }

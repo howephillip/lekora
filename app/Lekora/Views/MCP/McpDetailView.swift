@@ -140,7 +140,7 @@ struct McpDetailView: View {
                         .disabled(locked)
                     if !locked {
                         Menu {
-                            Button("Remove", systemImage: "trash", role: .destructive) { removing = id }
+                            Button("Remove…", systemImage: "trash", role: .destructive) { removing = id }
                         } label: {
                             Image(systemName: "ellipsis").foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(Rectangle())
                         }
