@@ -371,7 +371,6 @@ public struct LKAgentCircle: View {
 
     private let content: Content
     private let size: CGFloat
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(_ content: Content, size: CGFloat = 60) {
         self.content = content
@@ -426,9 +425,8 @@ public struct LKAgentCircle: View {
     @ViewBuilder
     private var ring: some View {
         if lit {
-            TimelineView(.animation(paused: !content.working || reduceMotion)) { context in
-                let turn = content.working && !reduceMotion
-                    ? (context.date.timeIntervalSinceReferenceDate * 72).truncatingRemainder(dividingBy: 360) : 0
+            LKMoving(paused: !content.working) { time in
+                let turn = content.working ? ((time ?? 0) * 72).truncatingRemainder(dividingBy: 360) : 0
                 Circle()
                     .strokeBorder(AngularGradient(colors: [look.top, look.bottom, look.top.opacity(content.working ? 0.25 : 1), look.top],
                                                   center: .center), lineWidth: 3)

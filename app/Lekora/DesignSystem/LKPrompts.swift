@@ -173,20 +173,22 @@ private struct LKApprovalCard: View {
         .tint(LK.Palette.accent)
 
         if card.choices.contains("session") || card.choices.contains("always") {
-            Menu {
-                if card.choices.contains("session") {
-                    Button("Allow for This Chat", systemImage: "bubble.left.and.bubble.right") { send("session") }
-                }
-                if card.choices.contains("always") {
-                    Button("Always Allow…", systemImage: "checkmark.shield") { confirmingAlways = true }
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .frame(height: 20)
-                    .accessibilityLabel("More choices")
+            LKMoreChoices(card: card.id, choices: moreChoices) { choice in
+                if choice == "always" { confirmingAlways = true } else { send(choice) }
             }
-            .buttonStyle(.bordered)
+            .equatable()
         }
+    }
+
+    private var moreChoices: [LKMoreChoices.Choice] {
+        var more: [LKMoreChoices.Choice] = []
+        if card.choices.contains("session") {
+            more.append(LKMoreChoices.Choice(id: "session", title: "Allow for This Chat", symbol: "bubble.left.and.bubble.right"))
+        }
+        if card.choices.contains("always") {
+            more.append(LKMoreChoices.Choice(id: "always", title: "Always Allow…", symbol: "checkmark.shield"))
+        }
+        return more
     }
 
     private func label(_ title: String, choice: String) -> some View {
@@ -208,6 +210,35 @@ private struct LKApprovalCard: View {
             }
             sending = nil
         }
+    }
+}
+
+/// The "…" beside a card's main answers. Drawn again only for another card or other choices: the card counts
+/// down every second, and an open menu flickered each time.
+private struct LKMoreChoices: View, Equatable {
+    struct Choice: Equatable, Identifiable {
+        let id: String
+        let title: String
+        let symbol: String
+    }
+
+    let card: String
+    let choices: [Choice]
+    let pick: (String) -> Void
+
+    nonisolated static func == (a: Self, b: Self) -> Bool { a.card == b.card && a.choices == b.choices }
+
+    var body: some View {
+        Menu {
+            ForEach(choices) { choice in
+                Button(choice.title, systemImage: choice.symbol) { pick(choice.id) }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .frame(height: 20)
+                .accessibilityLabel("More choices")
+        }
+        .buttonStyle(.bordered)
     }
 }
 
@@ -329,14 +360,10 @@ private struct LKConfirmCard: View {
         Button { send("once") } label: { label("Approve", choice: "once") }
             .buttonStyle(.lkProminent)
             .tint(LK.Palette.accent)
-        Menu {
-            Button("Always Approve…", systemImage: "checkmark.shield") { confirmingAlways = true }
-        } label: {
-            Image(systemName: "ellipsis")
-                .frame(height: 20)
-                .accessibilityLabel("More choices")
+        LKMoreChoices(card: card.id, choices: [LKMoreChoices.Choice(id: "always", title: "Always Approve…", symbol: "checkmark.shield")]) { _ in
+            confirmingAlways = true
         }
-        .buttonStyle(.bordered)
+        .equatable()
     }
 
     var body: some View {

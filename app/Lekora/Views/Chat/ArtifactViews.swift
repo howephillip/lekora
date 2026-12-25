@@ -20,7 +20,8 @@ final class ArtifactWebController: NSObject, ObservableObject, WKNavigationDeleg
     var onLine: ((Int) -> Void)?
     var onComment: ((String) -> Void)?
     /// What the page now keeps in localStorage (after it changes; pages shown with `remembering`).
-    var onPageState: (([String: String]) -> Void)?
+    var onPageState: (([String: String]) -> Void)? { didSet { listeners += 1 } }
+    private var listeners = 0
     private let reportsErrors: Bool
     /// An error the page hit (its scripts, a diagram that wouldn't draw): only text comes across,
     /// to offer "Ask the agent to fix" (docs/artifacts.md). Nothing goes back into the page.
@@ -112,6 +113,15 @@ final class ArtifactWebController: NSObject, ObservableObject, WKNavigationDeleg
     /// Asks the page to report what it keeps now, if a change is still waiting (before closing).
     func saveNow() async {
         _ = try? await webView.evaluateJavaScript("window.__lekoraSaveNow && window.__lekoraSaveNow(); true")
+    }
+
+    /// The viewer closed: once the page's last change is saved, nobody listens any more. What listened holds the
+    /// viewer, which holds this: its web views stayed in memory, the page still running. (Not when the viewer
+    /// came back while that was being saved: it listens again.)
+    func close() async {
+        let mine = listeners
+        await saveNow()
+        if listeners == mine { onPageState = nil }
     }
 
     func pdf() async throws -> Data {
@@ -539,7 +549,11 @@ struct ArtifactViewer: View {
                 }
                 await load(nil)
             }
-            .onDisappear { Task { [web] in await web.saveNow() } }
+            .onDisappear {
+                linesPage.onLine = nil
+                linesPage.onComment = nil
+                Task { [web] in await web.close() }
+            }
             .onChange(of: linesPage.loads) { _, _ in showMarks() }
             .onChange(of: comments) { _, _ in
                 saveDrafts()

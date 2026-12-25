@@ -303,26 +303,38 @@ public struct AgentsHomeView: View {
 
     // MARK: - Home
 
-    private var homeFeed: some View {
-        let items = feedItems
-        return ZStack(alignment: .bottomTrailing) {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: LK.Spacing.md) {
-                    LKSearchField("Search every chat", text: $searchText)
-                        .padding(.bottom, 6)
-                    if !searchQuery.isEmpty {
-                        searchList
-                    } else {
-                        circles
-                        feed(items)
-                    }
+    /// How often Home is drawn again while a chat or page covers it. Not never: swiping back shows it before the
+    /// swipe is done, so it should be right by then.
+    private static let coveredPause: TimeInterval = 2
+
+    /// The feed, the search and the circles.
+    private var homeList: some View {
+        let agents = hosts.agentsByRecency
+        let items = feedItems(agents)
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: LK.Spacing.md) {
+                LKSearchField("Search every chat", text: $searchText)
+                    .padding(.bottom, 6)
+                if !searchQuery.isEmpty {
+                    searchList
+                } else {
+                    circles(agents)
+                    feed(items)
                 }
-                .padding(.horizontal, LK.Spacing.lg)
-                .padding(.bottom, 96)  // room for the compose button
-                .animation(LK.Motion.respecting(reduceMotion, LK.Motion.appear), value: items.map(\.id))
             }
-            .scrollDismissesKeyboard(.immediately)
-            .background(LK.Canvas.page.ignoresSafeArea())
+            .padding(.horizontal, LK.Spacing.lg)
+            .padding(.bottom, 96)  // room for the compose button
+            .animation(LK.Motion.respecting(reduceMotion, LK.Motion.appear), value: items.map(\.id))
+        }
+        .scrollDismissesKeyboard(.immediately)
+        .background(LK.Canvas.page.ignoresSafeArea())
+    }
+
+    private var homeFeed: some View {
+        ZStack(alignment: .bottomTrailing) {
+            // Every word an agent writes changes something here, also while its chat covers Home.
+            CoveredHome(turn: path.isEmpty ? nil : Int(Date().timeIntervalSinceReferenceDate / Self.coveredPause)) { homeList }
+                .equatable()
             LKComposeButton { compose() }
                 .disabled(connectedClients.isEmpty)
                 .padding(LK.Spacing.xl)
@@ -410,10 +422,10 @@ public struct AgentsHomeView: View {
     // MARK: Circles
 
     /// Every agent, then the group chats (docs/group-chats.md), along the top.
-    private var circles: some View {
+    private func circles(_ agents: [(key: AgentKey, client: GatewayClient, profile: ProfileData)]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(alignment: .top, spacing: 14) {
-                ForEach(hosts.agentsByRecency, id: \.key) { item in
+                ForEach(agents, id: \.key) { item in
                     agentCircle(item.key, client: item.client, profile: item.profile)
                 }
                 ForEach(hosts.clients, id: \.savedHost?.instanceId) { client in
@@ -485,8 +497,8 @@ public struct AgentsHomeView: View {
 
     /// Every agent's chats (from Hermes' overview, the Lekora one kept live from this phone) and
     /// the group chats, newest first.
-    private var feedItems: [HomeFeedItem] {
-        let agents = hosts.agentsByRecency.flatMap { item in
+    private func feedItems(_ agents: [(key: AgentKey, client: GatewayClient, profile: ProfileData)]) -> [HomeFeedItem] {
+        let chats = agents.flatMap { item in
             HomeFeed.items(for: item.key, client: item.client, profile: item.profile,
                            agentName: agentLabel(item.profile.profile_id, on: item.client))
         }
@@ -495,7 +507,7 @@ public struct AgentsHomeView: View {
                 HomeFeed.groupItem(group, on: client, label: hosts.hasSeveral ? group.name + " · " + name(of: client) : group.name)
             }
         }
-        return LKHomeFeed.newestFirst(agents + groups, date: \.card.date)
+        return LKHomeFeed.newestFirst(chats + groups, date: \.card.date)
     }
 
     @ViewBuilder
@@ -1014,6 +1026,17 @@ enum HomeDelete: Identifiable {
 
 extension GatewayClient: Identifiable {
     public nonisolated var id: ObjectIdentifier { ObjectIdentifier(self) }
+}
+
+/// Home's list, left as it is while something covers it: worked out again only when `turn` changes (nil, not
+/// covered: every time). Going through every agent's chats for each word that arrived made an open chat hitch.
+private struct CoveredHome<Content: View>: View, Equatable {
+    let turn: Int?
+    let content: () -> Content
+
+    nonisolated static func == (a: Self, b: Self) -> Bool { a.turn != nil && a.turn == b.turn }
+
+    var body: some View { content() }
 }
 
 /// A Hermes instance's heading in "Group by Instance": its name, and whether it's connected.
