@@ -1817,14 +1817,17 @@ public final class GatewayClient: ObservableObject {
 
     // MARK: - Agents (profiles)
 
-    /// Keeps the saved choice in step with the host's current profiles: drops agents that
-    /// no longer exist, picks the only agent automatically, and keeps a valid active agent. An open group
+    /// Keeps the choice in step with the host's current profiles: agents that aren't listed
+    /// don't show, picks the only agent automatically, and keeps a valid active agent. An open group
     /// stays open: whether it still exists is for the list of groups to say (`applyGroups`), and that arrives
     /// after the agents on a reconnect.
     private func reconcileProfileChoice() {
         guard var host = savedHost else { return }
         let available = profiles.map(\.profile_id)
         let hadAgents = !(host.enabledProfileIds ?? []).isEmpty
+        // Not listed now, but possibly back soon (the instance lists only Default while Hermes can't route to
+        // the others): still the user's choice. Only deleting one on this phone takes it out.
+        let missing = (host.enabledProfileIds ?? []).filter { !available.contains($0) }
 
         if let chosen = host.enabledProfileIds {
             host.enabledProfileIds = available.filter { chosen.contains($0) }
@@ -1846,6 +1849,7 @@ public final class GatewayClient: ObservableObject {
         let enabled = host.enabledProfileIds ?? []
         let remembered = host.activeProfileId.flatMap { enabled.contains($0) ? $0 : nil } ?? enabled.first
         host.activeProfileId = remembered  // never a group
+        if host.enabledProfileIds != nil { host.enabledProfileIds = enabled + missing }
         if !GroupData.isKey(activeProfileId) { activeProfileId = remembered ?? available.first ?? "default" }
         persistProfileChoice(host)
     }
@@ -1861,7 +1865,8 @@ public final class GatewayClient: ObservableObject {
         guard var host = savedHost else { return }
         let chosen = profiles.map(\.profile_id).filter { ids.contains($0) }
         guard !chosen.isEmpty else { return }
-        host.enabledProfileIds = chosen
+        let missing = (host.enabledProfileIds ?? []).filter { id in !profiles.contains { $0.profile_id == id } }
+        host.enabledProfileIds = chosen + missing
         if GroupData.isKey(activeProfileId) {
             // An open group stays open; the agent to come back to must still be on.
             if !chosen.contains(host.activeProfileId ?? "") { host.activeProfileId = chosen[0] }
@@ -2039,6 +2044,10 @@ public final class GatewayClient: ObservableObject {
             happened: { !profiles.contains { $0.profile_id == profileId } })
         deleteUnsent(in: profileId)
         applyProfiles(profiles.filter { $0.profile_id != profileId })
+        if var host = savedHost, host.enabledProfileIds?.contains(profileId) == true {
+            host.enabledProfileIds?.removeAll { $0 == profileId }
+            persistProfileChoice(host)
+        }
         return DeletedAgent(backup: ack?.backup, turnedOn: wasOnlyOne ? enabledProfiles.first : nil)
     }
 

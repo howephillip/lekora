@@ -539,6 +539,7 @@ final class MessageDeliveryTests: XCTestCase {
         let sent = await waitUntil { self.host.sentFiles.count == 1 && gateway.queuedCount == 0 }
         XCTAssertTrue(sent)
         XCTAssertNotNil(entry("For Coder", in: gateway)?.seq, "back in its chat")
+        XCTAssertTrue(gateway.enabledProfiles.contains { $0.profile_id == "coder" }, "and still on")
     }
 
     func testDeletingAnAgentHereDeletesWhatWasWaitingForIt() async throws {
@@ -548,6 +549,7 @@ final class MessageDeliveryTests: XCTestCase {
         XCTAssertEqual(gateway.queuedCount, 1)
         _ = try await gateway.deleteProfile("coder")
         XCTAssertEqual(gateway.queuedCount, 0)
+        XCTAssertFalse(gateway.savedHost?.enabledProfileIds?.contains("coder") ?? true)
     }
 
     func testAMessageThatBreaksTheConnectionStopsAfterThreeTries() async throws {
