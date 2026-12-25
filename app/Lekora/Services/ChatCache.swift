@@ -94,6 +94,16 @@ public struct OutgoingFile: Codable, Equatable, Sendable {
         self.stored = stored
     }
 
+    public init(from decoder: Decoder) throws {
+        let saved = try decoder.container(keyedBy: CodingKeys.self)
+        localId = try saved.decode(String.self, forKey: .localId)
+        name = try saved.decodeIfPresent(String.self, forKey: .name) ?? "file"
+        mime = try saved.decodeIfPresent(String.self, forKey: .mime) ?? "application/octet-stream"
+        size = try saved.decodeIfPresent(Int.self, forKey: .size) ?? 0
+        stored = try saved.decodeIfPresent(String.self, forKey: .stored)
+        uploaded = try saved.decodeIfPresent(ChatFile.self, forKey: .uploaded)
+    }
+
     public init(uploaded: ChatFile) {
         self.init(name: uploaded.name, mime: uploaded.mime, size: uploaded.size, stored: nil)
         self.uploaded = uploaded
@@ -136,9 +146,13 @@ public struct OutgoingMessage: Codable, Equatable, Identifiable, Sendable {
     /// An approval or an answer to a question: never sent later by itself, when it could answer something else.
     public var onlyByHand = false
     public var state: State = .waiting
-    /// Given to a connection at least once.
-    public var handedBefore = false
+    /// How often it was given to a connection.
+    public var handovers = 0
+    /// How often its files were cut off on the way.
+    public var cutUploads = 0
     public var reason: String?
+
+    var handedBefore: Bool { handovers > 0 }
 
     public init(id: String = UUID().uuidString, instanceId: String, profileId: String, createdAt: Date = Date(), text: String) {
         self.id = id
@@ -146,6 +160,27 @@ public struct OutgoingMessage: Codable, Equatable, Identifiable, Sendable {
         self.profileId = profileId
         self.createdAt = createdAt
         self.text = text
+    }
+
+    /// From any version of the app: what it doesn't know takes the careful value.
+    public init(from decoder: Decoder) throws {
+        let saved = try decoder.container(keyedBy: CodingKeys.self)
+        id = try saved.decode(String.self, forKey: .id)
+        instanceId = try saved.decode(String.self, forKey: .instanceId)
+        profileId = try saved.decode(String.self, forKey: .profileId)
+        createdAt = try saved.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        text = try saved.decodeIfPresent(String.self, forKey: .text) ?? ""
+        files = try saved.decodeIfPresent([OutgoingFile].self, forKey: .files) ?? []
+        voice = try saved.decodeIfPresent(VoiceDetails.self, forKey: .voice)
+        handsFree = try saved.decodeIfPresent(Bool.self, forKey: .handsFree) ?? false
+        heard = try saved.decodeIfPresent(String.self, forKey: .heard)
+        about = try saved.decodeIfPresent(ArtifactCard.self, forKey: .about)
+        review = try saved.decodeIfPresent([ReviewComment].self, forKey: .review)
+        onlyByHand = try saved.decodeIfPresent(Bool.self, forKey: .onlyByHand) ?? false
+        state = try saved.decodeIfPresent(String.self, forKey: .state).flatMap(State.init(rawValue:)) ?? .unsure
+        handovers = try saved.decodeIfPresent(Int.self, forKey: .handovers) ?? 0
+        cutUploads = try saved.decodeIfPresent(Int.self, forKey: .cutUploads) ?? 0
+        reason = try saved.decodeIfPresent(String.self, forKey: .reason)
     }
 
     /// How its bubble looks.
@@ -195,10 +230,23 @@ public struct DeliveryStore: Sendable {
 
     // MARK: Messages
 
-    func messages(instanceId: String) -> [OutgoingMessage] {
-        guard let data = try? Data(contentsOf: outboxURL(instanceId)),
-              let saved = try? JSONDecoder().decode([OutgoingMessage].self, from: data) else { return [] }
-        return saved.filter { $0.instanceId == instanceId }
+    private struct Saved: Decodable {
+        let message: OutgoingMessage?
+        init(from decoder: Decoder) throws { message = try? OutgoingMessage(from: decoder) }
+    }
+
+    /// Nil: there are some, but they can't be read right now (the phone hasn't been unlocked since it started), so
+    /// nothing may be written over them. What can't be understood is set aside, never thrown away.
+    func messages(instanceId: String) -> [OutgoingMessage]? {
+        let url = outboxURL(instanceId)
+        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        let saved = try? JSONDecoder().decode([Saved].self, from: data)
+        if saved == nil || saved?.contains(where: { $0.message == nil }) == true {
+            let aside = directory.appendingPathComponent("outbox-\(Self.safe(instanceId)).unreadable-\(UUID().uuidString).json")
+            guard (try? data.write(to: aside, options: Self.writing)) != nil else { return nil }
+        }
+        return (saved ?? []).compactMap(\.message).filter { $0.instanceId == instanceId }
     }
 
     /// False: it couldn't be written.
@@ -240,9 +288,12 @@ public struct DeliveryStore: Sendable {
 
     // MARK: Unsent text
 
-    func drafts(instanceId: String) -> [String: String] {
-        guard let data = try? Data(contentsOf: draftsURL(instanceId)),
-              let saved = try? JSONDecoder().decode([DraftText].self, from: data) else { return [:] }
+    /// Nil: they can't be read right now (see `messages`).
+    func drafts(instanceId: String) -> [String: String]? {
+        let url = draftsURL(instanceId)
+        guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        let saved = (try? JSONDecoder().decode([DraftText].self, from: data)) ?? []
         return Dictionary(saved.filter { $0.instanceId == instanceId }.map { ($0.profileId, $0.text) }, uniquingKeysWith: { _, b in b })
     }
 
@@ -257,6 +308,9 @@ public struct DeliveryStore: Sendable {
     func deleteEverything(instanceId: String) {
         try? FileManager.default.removeItem(at: outboxURL(instanceId))
         try? FileManager.default.removeItem(at: draftsURL(instanceId))
+        let aside = "outbox-\(Self.safe(instanceId)).unreadable-"
+        for file in (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        where file.lastPathComponent.hasPrefix(aside) { try? FileManager.default.removeItem(at: file) }
         try? FileManager.default.removeItem(at: filesRoot.appendingPathComponent(Self.safe(instanceId), isDirectory: true))
     }
 

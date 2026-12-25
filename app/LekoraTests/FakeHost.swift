@@ -898,6 +898,8 @@ final class FakeHost: @unchecked Sendable {
     var resendSafe = true
     /// Messages get lost on the way: the host never sees them.
     var losesMessages = false
+    /// A message with these words breaks the connection, every time.
+    var breaksOn: String?
     /// Messages arrive, but the answers get lost.
     var losesAnswers = false
     /// Nothing gets through any more, and nobody says so (needs `answersPings: false`).
@@ -1707,6 +1709,10 @@ final class FakeHost: @unchecked Sendable {
                 return
             }
             if losesMessages { return }
+            if let breaksOn, data["text"] as? String == breaksOn {
+                connection.cancel()
+                return
+            }
             if resendSafe, let known = clientIds.first(where: { $0.value == id })?.key,
                let event = history.first(where: { $0.seq == known }) {
                 // Had it already: only the answer again.
@@ -1780,9 +1786,9 @@ private final class OnceFlag: @unchecked Sendable {
 extension GatewayClient {
     /// After a dropped connection: waits until it's noticed, then connects again.
     @MainActor
-    func comesBack() async -> Bool {
+    func comesBack(within timeout: TimeInterval = 5) async -> Bool {
         minimumRetryInterval = 0
-        _ = await waitUntil { !isOnline }
+        _ = await waitUntil(timeout: timeout) { !isOnline }
         await resumeSavedSession()
         return isOnline
     }

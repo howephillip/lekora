@@ -518,6 +518,124 @@ final class MessageDeliveryTests: XCTestCase {
         XCTAssertEqual(gateway.queuedCount, 1)
     }
 
+    /// The plugin lists only the default agent for a moment when Hermes' routing isn't usable.
+    func testAnAgentMissingForAMomentKeepsItsMessages() async throws {
+        let gateway = await connected()
+        gateway.disconnect()
+        let photo = try tempFile("a photo", name: "a.jpg")
+        try gateway.sendFiles([LKPendingAttachment(url: photo, name: "a.jpg", mime: "image/jpeg", size: 7)], text: "For Coder", to: "coder")
+        let all = host.profiles
+        host.profiles = [all[0]]
+        await gateway.resumeSavedSession()
+        let listed = await waitUntil { gateway.profiles.count == 1 }
+        XCTAssertTrue(listed)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(gateway.queuedCount, 1, "kept")
+        XCTAssertTrue(host.received(type: "chat.send").isEmpty, "but not sent")
+        XCTAssertNil(entry("For Coder", in: gateway))
+
+        host.profiles = all
+        host.broadcastProfiles()
+        let sent = await waitUntil { self.host.sentFiles.count == 1 && gateway.queuedCount == 0 }
+        XCTAssertTrue(sent)
+        XCTAssertNotNil(entry("For Coder", in: gateway)?.seq, "back in its chat")
+    }
+
+    func testDeletingAnAgentHereDeletesWhatWasWaitingForIt() async throws {
+        let gateway = await connected()
+        host.losesMessages = true
+        await gateway.sendMessage("For Coder", to: "coder")
+        XCTAssertEqual(gateway.queuedCount, 1)
+        _ = try await gateway.deleteProfile("coder")
+        XCTAssertEqual(gateway.queuedCount, 0)
+    }
+
+    func testAMessageThatBreaksTheConnectionStopsAfterThreeTries() async throws {
+        let gateway = await connected()
+        host.breaksOn = "Trouble"
+        await gateway.sendMessage("Trouble")
+        for _ in 1...4 { _ = await gateway.comesBack(within: 1) }
+        let asked = await waitUntil { self.entry("Trouble", in: gateway)?.status == .unconfirmed }
+        XCTAssertTrue(asked, "the user decides now")
+        XCTAssertEqual(host.received(type: "chat.send").count, 3)
+        XCTAssertTrue(gateway.isOnline, "and the connection holds")
+        XCTAssertTrue(gateway.canDeleteUnsent(try XCTUnwrap(entry("Trouble", in: gateway)).id))
+    }
+
+    func testAnUploadCutOffThreeTimesSaysSo() async throws {
+        let gateway = await connected()
+        let notes = try tempFile("sixteen letters.", name: "notes.txt")
+        host.cutsUploadAfter = 1
+        try gateway.sendFiles([LKPendingAttachment(url: notes, name: "notes.txt", mime: "text/plain", size: 16)], text: "Notes", to: "atlas")
+        for _ in 1...2 {
+            _ = await waitUntil { !gateway.isOnline }
+            host.cutsUploadAfter = 1
+            await gateway.resumeSavedSession()
+        }
+        let failed = await waitUntil { self.entry("Notes", in: gateway)?.status == .failed("the connection is too weak") }
+        XCTAssertTrue(failed)
+    }
+
+    func testAMessageIsNeverTakenAsTheAnswerToALaterQuestion() async throws {
+        let gateway = await connected()
+        gateway.disconnect()
+        await gateway.sendMessage("Yes, do it")
+        let seq = host.ask(profile: "atlas", card: ["kind": "question", "id": "q_1", "status": "pending", "question": "Delete everything?"],
+                           role: "question", text: "Asks: Delete everything?")
+        await gateway.resumeSavedSession()
+        let held = await waitUntil { if case .failed = self.entry("Yes, do it", in: gateway)?.status { return true } else { return false } }
+        XCTAssertTrue(held)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertTrue(host.received(type: "chat.send").isEmpty)
+
+        host.updateCard(seq: seq, ["status": "answered"])
+        let answered = await waitUntil { gateway.timeline.entries.last { $0.card != nil }?.card?.isOpen() == false }
+        XCTAssertTrue(answered)
+        await gateway.sendAgain(try XCTUnwrap(entry("Yes, do it", in: gateway)).id)
+        let sent = await waitUntil { gateway.queuedCount == 0 }
+        XCTAssertTrue(sent)
+    }
+
+    func testMessagesFromAnotherVersionAreReadOrSetAside() throws {
+        let instance = host.instanceId
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("outbox-\(instance).json")
+        // One with less in it than this version writes, and one that makes no sense.
+        try Data(#"[{"id":"m1","instanceId":"\#(instance)","profileId":"atlas","text":"Older"},{"what":1}]"#.utf8).write(to: file)
+        let first = launch()
+        XCTAssertEqual(first.outbox.map(\.text), ["Older"])
+        XCTAssertEqual(first.outbox.first?.state, .unsure, "it may have gone out: the user decides")
+        func setAside() throws -> [String] {
+            try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.contains("unreadable") }
+        }
+        XCTAssertEqual(try setAside().count, 1, "nothing is thrown away")
+        first.shutDown()
+
+        try Data("not json".utf8).write(to: file)
+        XCTAssertEqual(launch().queuedCount, 0)
+        XCTAssertEqual(try setAside().count, 2)
+        DeliveryStore(directory: folder).deleteEverything(instanceId: instance)
+        XCTAssertTrue(try setAside().isEmpty, "forgetting the instance deletes them too")
+    }
+
+    func testTheOldOfflineQueueIsTakenOverOnce() async throws {
+        let key = "lekora.queued.\(host.instanceId)"
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+        UserDefaults.standard.set(Data("not json".utf8), forKey: key)
+        launch().shutDown()
+        XCTAssertNotNil(UserDefaults.standard.data(forKey: key), "kept while it can't be read")
+
+        let old = GatewayClient.makeChatSendEnvelope(text: "From before", instanceId: host.instanceId, profileId: "atlas")
+        UserDefaults.standard.set(try JSONEncoder().encode([old]), forKey: key)
+        let gateway = launch()
+        XCTAssertEqual(gateway.outbox.map(\.id), [old.id])
+        XCTAssertNil(UserDefaults.standard.data(forKey: key))
+        await gateway.resumeSavedSession()
+        let sent = await waitUntil { gateway.queuedCount == 0 }
+        XCTAssertTrue(sent)
+        XCTAssertEqual(arrived("From before"), 1)
+    }
+
     func testPairingAgainSendsWhatWasWaitingAndForgettingDeletesIt() async throws {
         let first = await connected()
         first.disconnect()
@@ -532,10 +650,11 @@ final class MessageDeliveryTests: XCTestCase {
 
         second.disconnect()
         await second.sendMessage("Never mind", to: "atlas")
-        XCTAssertGreaterThan(second.queuedCount, 0)
+        XCTAssertEqual(second.queuedCount, 1)
+        XCTAssertTrue(second.forgetWarning.contains("1 message hasn't been sent yet"))
         await second.forgetHost()
         XCTAssertEqual(second.queuedCount, 0)
-        XCTAssertTrue(DeliveryStore(directory: folder).messages(instanceId: host.instanceId).isEmpty)
+        XCTAssertEqual(DeliveryStore(directory: folder).messages(instanceId: host.instanceId)?.isEmpty, true)
     }
 
     func testDraftsSurviveAQuit() async throws {

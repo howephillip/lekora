@@ -1040,15 +1040,15 @@ public struct WalkingSkeletonPingView: View {
     /// Under a message that wasn't delivered, or may not have arrived (docs/message-delivery.md): what the user can do.
     @ViewBuilder
     private func undeliveredActions(for entry: ChatEntry) -> some View {
-        switch entry.status {
-        case .failed, .unconfirmed:
+        let undelivered = Self.isUndelivered(entry)
+        if undelivered || gateway.canDeleteUnsent(entry.id) {
             VStack(alignment: .trailing, spacing: 0) {
                 if entry.status == .unconfirmed {
                     Label("May not have arrived", systemImage: "questionmark.circle")
                         .foregroundStyle(LK.Palette.warning)
                 }
                 HStack(spacing: LK.Spacing.lg) {
-                    if gateway.isOnlyHere(entry.id) {
+                    if gateway.canDeleteUnsent(entry.id) {
                         Button("Delete") { deletingUnsent = entry.id }
                             .foregroundStyle(.secondary)
                             .confirmationDialog("Delete this message?", isPresented: Binding(
@@ -1057,20 +1057,27 @@ public struct WalkingSkeletonPingView: View {
                                 Button("Delete", role: .destructive) { gateway.deleteUnsent(entry.id) }
                                 Button("Cancel", role: .cancel) {}
                             } message: {
-                                Text("It's removed from this iPhone and won't be sent again.")
+                                Text("It's removed from this iPhone, and Lekora won't send it.")
                             }
                     }
-                    Button("Try Again") { Task { await gateway.sendAgain(entry.id) } }
-                        .foregroundStyle(gateway.canSendAgain(entry.id) ? LK.Palette.accent : Color.secondary)
-                        .disabled(!gateway.canSendAgain(entry.id))
+                    if undelivered {
+                        Button("Try Again") { Task { await gateway.sendAgain(entry.id) } }
+                            .foregroundStyle(gateway.canSendAgain(entry.id) ? LK.Palette.accent : Color.secondary)
+                            .disabled(!gateway.canSendAgain(entry.id))
+                    }
                 }
                 .fontWeight(.semibold)
                 .buttonStyle(LKUnsentButtonStyle())
             }
             .font(LK.Typography.caption)
             .frame(maxWidth: .infinity, alignment: .trailing)
-        default:
-            EmptyView()
+        }
+    }
+
+    private static func isUndelivered(_ entry: ChatEntry) -> Bool {
+        switch entry.status {
+        case .failed, .unconfirmed: return true
+        default: return false
         }
     }
 

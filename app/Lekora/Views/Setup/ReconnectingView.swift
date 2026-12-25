@@ -77,7 +77,7 @@ public struct ReconnectingView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("This phone will stop connecting to it and ask it to remove this phone from its device list. To connect again you'll need a new pairing code from that Hermes instance.")
+                Text("This phone will stop connecting to it and ask it to remove this phone from its device list. To connect again you'll need a new pairing code from that Hermes instance." + gateway.forgetWarning)
             }
             .padding(.top, LK.Spacing.xl)
     }
