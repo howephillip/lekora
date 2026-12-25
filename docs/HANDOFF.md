@@ -2,15 +2,13 @@
 
 For the next session picking up Lekora. Read `AGENTS.md` and `STATUS.md` first. This file holds what they don't.
 
-## Where things stand (2026-12-24, late evening)
-- **`main` is pushed** (latest: `4d38b9d`). It has the Board, Cron Jobs, Skills, MCP, Analytics, Chat Settings, the chat's top bar and All Chats in the new look.
-- **The rest of today's rebuild is on the branch `next-look`**: built and tested together, not yet in `main`, on GitHub, on the phone or on the owner's Hermes instance. It holds choosing a model, Artifacts, groups and agents, Hermes Instances, setup, Reconnecting and the call screen (`docs/look-rollout.md`, the items marked **Built**).
-- **It changes the plugin too.** After it's pushed, the instance needs the plugin update and a restart (below), not only a new app.
-- **Still being built:** sending that never loses or repeats a message (`docs/message-delivery.md`). The plugin's half is in `next-look`; the app's half is on the branch `worktree-agent-ae3c4c805955972f5`.
+## Where things stand (2026-12-24, 22:35)
+- **`main` is pushed at `eda3d3d`** and holds all of today's rebuild: the new look on every screen, sending that never loses or repeats a message (`docs/message-delivery.md`), and the safety fixes. It's on the owner's iPhone, and their Hermes instance runs the plugin from the same commit.
+- **On the branch `next-look`, for the next app update:** small fixes to reconnecting and to the order of waiting messages on screen (`fix-delivery`). App only.
 - **Test counts, and what's installed where:** `STATUS.md`, in each section's **Checked** and **Installed** lines.
 
 ### Waiting for the owner's phone check
-The list is `STATUS.md`, every section called "Built, waiting for your phone check", newest first. Today's rebuild joins it once it's on the phone.
+The list is `STATUS.md`, every section called "Built, waiting for your phone check", newest first.
 
 GPT-Live needs an OpenAI key, and the owner said they won't use it: don't ask for that check.
 
@@ -24,7 +22,7 @@ GPT-Live needs an OpenAI key, and the owner said they won't use it: don't ask fo
 
 ### Unfinished or uncommitted
 - `docs/designs/icon/` and `tools/icon/` are **uncommitted on purpose**. They hold the rejected icon concepts and the drawing scripts. The owner said to keep them out of the repo. Keep them locally; don't commit them.
-- Agents' copies of the repo are in `.claude/worktrees/agent-*` (about 20). All but the message-sending one above were fully in `next-look` with nothing uncommitted on 2026-12-24. Once `next-look` is in `main` they can go (`git worktree remove …`); check each first, and leave the ones marked `locked` in `git worktree list`: an agent may still be in them.
+- Agents' copies of the repo are in `.claude/worktrees/agent-*` (about 20). The ones from 2026-12-24 are in `main`, so they can go (`git worktree remove …`); check each first, and leave the ones marked `locked` in `git worktree list`: an agent may still be in them.
 - `LKChatLine` / `LKSourceTag` / `LKHomeChats` in `DesignSystem/LKAgents.swift` are no longer used by the app, only by one test (`PastChatsTests`). Remove them in a later tidy-up if wanted.
 - Rename limits:
   - It doesn't rename a Telegram forum topic (Hermes' own `/title` does).
