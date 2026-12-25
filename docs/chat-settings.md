@@ -5,7 +5,7 @@ Tap the agent (avatar and name) at the top of a chat to open **Chat Settings**. 
 ## What's on the screen (2026-12-24, in Home's look; mockup OK'd by the owner)
 - **Top:** the agent, big; the chat's name with a pencil (tap to rename); the amber **Auto-approve** badge when it applies.
 - **Four big buttons:** New Chat, Past Chats, Artifacts, Cron Jobs. Two by two at large text sizes.
-  - New Chat is one tap, with no question (owner, 2026-12-24); the old chat stays in Past Chats. If the agent is working, Hermes' own question shows in the chat, because a new chat would cut the work off.
+  - New Chat is one tap, with no question (owner, 2026-12-24); the old chat stays in Past Chats. If the agent is working or waiting for your answer, Lekora asks first ("Stop and Start New" / "Keep Working"): Hermes itself would stop the work at once without asking.
 - **Model:** its name, whether it's the default or for this chat only, **Change** (the model list), a bar with "This chat is 18% full" and the cost so far. What Hermes can't report shows "—", with no bar.
 - **This Chat:** Reasoning (Off … Extra High), Fast Mode, **Auto-Approve**, Status Updates (Minimal or All, `status-updates.md`; saved on the Hermes instance, Lekora's own setting). A note says what Minimal and All mean, and that Reasoning and Fast Mode go back to the default when Hermes restarts.
 - **All of <agent>'s Chats:** Personality, Approvals (Ask Me / Smart / Never Ask), Show Reasoning, Tools. Saved for that agent only.
@@ -33,5 +33,5 @@ Tap the agent (avatar and name) at the top of a chat to open **Chat Settings**. 
 
 ## Tests
 - **Plugin** (`tests/test_chat_settings.py`): every change → command, YOLO only toggled on a real change, bad values refused (incl. unsafe personality names), gateway requests, reading every setting from stand-ins for Hermes, and one broken part reading as unknown while the rest still read.
-- **App** (`ChatSettingsTests`): load from the fake host, Auto-Approve shows at once (and Approvals off also counts), a refused change keeps the old value, actions reach the host, New Chat answers Hermes' question itself (but not while the agent works), all-unknown settings decode, and what the page says: how full, cost, model, choices the app doesn't know, which voice is heard and where its row leads, Status Updates saved the same way here and in a group.
+- **App** (`ChatSettingsTests`): load from the fake host, Auto-Approve shows at once (and Approvals off also counts), a refused change keeps the old value, actions reach the host, New Chat answers Hermes' question itself and never stops a working agent unasked, Undo asks once, all-unknown settings decode, and what the page says: how full, cost, model, choices the app doesn't know, which voice is heard and where its row leads, Status Updates saved the same way here and in a group.
 - **Simulator** against the real plugin with a stand-in Hermes: header model line, sheet contents, Auto-Approve warning, amber badges appear and disappear, reasoning/fast changes, compress.

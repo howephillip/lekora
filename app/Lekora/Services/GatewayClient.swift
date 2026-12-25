@@ -401,6 +401,7 @@ public final class GatewayClient: ObservableObject {
                                   reply: SettingCommandResult.self, timeout: 20)
         } catch {
             chatSettings[profileId] = before  // refused or no answer: back to what Hermes had
+            refreshSettingsSoon(profileId)  // an answer that got lost may still have worked
             throw error
         }
         refreshSettingsSoon(profileId)
@@ -415,17 +416,17 @@ public final class GatewayClient: ObservableObject {
 
     /// New Chat: Hermes' own `/new`. The user already chose it in the app, so Hermes' "Confirm /new"
     /// card is answered for them, this once (nothing in Hermes' settings changes, and a typed /new still
-    /// asks). The old chat stays in All Chats. While the agent is working the card is left for the user:
-    /// a new chat would cut that work off. Returns once the chat has moved on, or after a few seconds.
-    public func startNewChat(in profileId: String) async throws {
-        let working = agentActivity[profileId] != nil
+    /// asks). The old chat stays in All Chats. While the agent is working, Hermes doesn't ask: it stops the
+    /// work at once. So then this throws `NewChatWouldStopWork`, with nothing sent, until the user has said
+    /// `stoppingWork`. Returns once the chat has moved on, or after a few seconds.
+    public func startNewChat(in profileId: String, stoppingWork: Bool = false) async throws {
+        guard stoppingWork || !isBusy(profileId) else { throw NewChatWouldStopWork() }
         var session = currentChat[profileId]
-        let earlier = Set(newChatQuestions(in: profileId).map(\.id))
+        let earlier = Set(questions(about: "/new", in: profileId).map(\.id))
         try await runChatAction("new", in: profileId)
-        guard !working else { return }
         var answered = false
         for _ in 0..<60 {
-            if !answered, let card = newChatQuestions(in: profileId).first(where: { !earlier.contains($0.id) }) {
+            if !answered, let card = questions(about: "/new", in: profileId).first(where: { !earlier.contains($0.id) }) {
                 answered = true
                 session = currentChat[profileId]
                 _ = try await answerApproval(card, in: profileId, choice: "once")
@@ -435,11 +436,37 @@ public final class GatewayClient: ObservableObject {
         }
     }
 
-    /// Hermes' open "Confirm /new" cards in an agent's chat.
-    private func newChatQuestions(in profileId: String) -> [PromptCard] {
+    /// Undo Last Turn: Hermes' own `/undo`. The app has asked already, so Hermes' "Confirm /undo" card is
+    /// answered for the user, this once. Hermes may also be set not to ask.
+    public func undoLastTurn(in profileId: String) async throws {
+        let earlier = Set(questions(about: "/undo", in: profileId).map(\.id))
+        try await runChatAction("undo", in: profileId)
+        Task { [weak self] in
+            for _ in 0..<50 {
+                guard let self else { return }
+                if let card = self.questions(about: "/undo", in: profileId).first(where: { !earlier.contains($0.id) }) {
+                    _ = try? await self.answerApproval(card, in: profileId, choice: "once")
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+        }
+    }
+
+    /// Whether an agent is in the middle of something a new chat would stop: working, writing, or waiting
+    /// for the user's answer (Hermes sends no signs of life meanwhile).
+    public func isBusy(_ profileId: String) -> Bool {
+        agentActivity[profileId] != nil || timeline.entries(for: profileId).contains { entry in
+            entry.status == .streaming
+                || (entry.card.map { ($0.kind == .approval || $0.kind == .question) && $0.isOpen(now: Date()) } ?? false)
+        }
+    }
+
+    /// Hermes' open "Confirm /…" cards for a command in an agent's chat.
+    private func questions(about command: String, in profileId: String) -> [PromptCard] {
         timeline.entries(for: profileId).compactMap(\.card).filter { card in
             card.kind == .confirm && card.isOpen(now: Date())
-                && ((card.title ?? "") + " " + (card.description ?? "")).contains("/new")
+                && ((card.title ?? "") + " " + (card.description ?? "")).contains(command)
         }
     }
 
@@ -2459,4 +2486,10 @@ public struct AgentActivity: Equatable {
     /// When it started working (kept across pings).
     public let since: Date
     let token: UUID
+}
+
+/// A new chat would stop what the agent is doing: ask the user first (`GatewayClient.startNewChat`).
+public struct NewChatWouldStopWork: LocalizedError {
+    public init() {}
+    public var errorDescription: String? { "The agent is still working. A new chat stops what it's doing." }
 }

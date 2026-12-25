@@ -24,7 +24,10 @@ struct ChatSettingsView: View {
     @State private var askedSettings = false
     @State private var askedVoice = false
     /// Direct Voice's service, when Lekora talks to one itself (docs/voice.md §4).
+    /// The service Direct Voice really uses ("auto" for Hermes' own voice); nil until it has said.
     @State private var directSource: String?
+    @State private var askedDirect = false
+    @State private var confirmingStop = false
 
     private enum Page: String, Identifiable {
         case pastChats, artifacts, cronJobs, tools, directVoice, iphoneVoice, voiceOptions
@@ -94,6 +97,12 @@ struct ChatSettingsView: View {
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text("Removes your last message and \(agentName)'s reply from what it remembers.")
+            }
+            .alert("\(agentName) is still working", isPresented: $confirmingStop) {
+                Button("Stop and Start New", role: .destructive) { act("new", stoppingWork: true) }
+                Button("Keep Working", role: .cancel) {}
+            } message: {
+                Text("A new chat stops what it's doing. This chat stays in Past Chats.")
             }
             .alert("Rename this chat", isPresented: $renaming) {
                 TextField("Name", text: $newTitle)
@@ -301,7 +310,7 @@ struct ChatSettingsView: View {
             // The page says itself when it can't reach Hermes.
             LKFactRow("Tools", "wrench.and.screwdriver", value: "Choose") { page = .tools }
         }
-        LKSectionNote("Saved for \(agentName) only. Other agents keep their own.")
+        LKSectionNote("Saved for \(agentName) only. Tools are for its Lekora chats.")
     }
 
     // MARK: - Voice (docs/voice.md §2)
@@ -325,7 +334,7 @@ struct ChatSettingsView: View {
                         changeVoice { $0.speak = value }
                     }
                 }
-                LKFactRow("Voice", "person.wave.2", value: heard.name) {
+                LKFactRow("Voice", "person.wave.2", value: heard.name ?? waiting(askedDirect)) {
                     page = heard.isHermes ? .directVoice : .iphoneVoice
                 }
             } else {
@@ -401,9 +410,11 @@ struct ChatSettingsView: View {
     }
 
     private func loadDirectVoice() async {
-        guard isConnected, hermesVoice?.available == true,
-              let info = try? await gateway.directVoice(for: profileId) else { return }
-        directSource = info.settings.source
+        guard isConnected, hermesVoice?.available == true else { return }
+        let info = try? await gateway.directVoice(for: profileId)
+        if !Task.isCancelled { askedDirect = true }
+        guard let info else { return }
+        directSource = ChatSettingsWords.directSource(info)
     }
 
     private func say(_ text: String) { toast = LKToast(text: text) }
@@ -430,18 +441,21 @@ struct ChatSettingsView: View {
         }
     }
 
-    private func act(_ action: String) {
+    private func act(_ action: String, stoppingWork: Bool = false) {
         guard busy == nil else { return }
         busy = action
         Task {
             defer { busy = nil }
             do {
-                if action == "new" {
-                    try await gateway.startNewChat(in: profileId)
-                } else {
-                    try await gateway.runChatAction(action, in: profileId)
+                switch action {
+                case "new": try await gateway.startNewChat(in: profileId, stoppingWork: stoppingWork)
+                case "undo": try await gateway.undoLastTurn(in: profileId)
+                default: try await gateway.runChatAction(action, in: profileId)
                 }
-                dismiss()  // Hermes answers in the chat
+                // Hermes answers in the chat. Not under something opened meanwhile.
+                if page == nil, !choosingModel { dismiss() }
+            } catch is NewChatWouldStopWork {
+                confirmingStop = true
             } catch {
                 say("Couldn't do that: \(error.localizedDescription)")
             }
@@ -608,32 +622,44 @@ enum ChatSettingsWords {
         LKUsageText.cost(usage?.cost_usd).map { "\($0) so far" } ?? "Cost: —"
     }
 
+    /// The service Direct Voice speaks with: without a key the plugin uses the agent's Hermes voice instead.
+    static func directSource(_ info: DirectVoiceInfo) -> String {
+        let source = info.settings.source
+        return source == "openai" || !(info.keys[source] ?? "").isEmpty ? source : "auto"
+    }
+
     static func couldNotChange(_ error: Error) -> String { "Couldn't change that: \(error.localizedDescription)" }
 
     /// The voice an agent is heard in. Voice replies always use its Hermes voice when it has one (or the
     /// service Direct Voice talks to), whatever the speaker under a text reply is set to; without one,
     /// the iPhone voice reads everything.
     struct Heard: Equatable {
-        let name: String
+        /// nil until Direct Voice has said which service it uses.
+        let name: String?
         /// Tapping goes to Direct Voice; otherwise to the iPhone voices.
         let isHermes: Bool
         /// What the speaker under a text reply uses, when that's another voice.
         let listen: String?
+        let speaks: Bool
 
         init(hermes: HermesVoiceInfo, direct: String?, settings: AgentVoiceSettings, iphoneVoice: String) {
             isHermes = hermes.available
+            speaks = settings.speak != "off"
             guard hermes.available else { name = iphoneVoice; listen = nil; return }
             let own = LKVoiceNames.provider(hermes.provider)
-            name = ["fish", "elevenlabs", "openai"].contains(direct) ? LKVoiceNames.provider(direct) : own
+            // Another service is another voice, even when it has the same name.
+            let service = ["fish": "Fish Audio", "elevenlabs": "ElevenLabs", "openai": "OpenAI-compatible"][direct ?? ""]
+            name = direct == nil ? nil : service ?? own
             let phone = settings.voice == nil ? "the iPhone voice" : "the iPhone voice (\(iphoneVoice))"
-            let listens = settings.engine == "hermes" ? own : phone
-            listen = listens == name ? nil : listens
+            listen = settings.engine != "hermes" ? phone : service == nil ? nil : "its Hermes voice (\(own))"
         }
 
         func note(agentName: String) -> String {
             guard isHermes else {
-                return "\(agentName) has no voice set up in Hermes, so the iPhone voice reads replies aloud."
+                return speaks ? "\(agentName) has no voice set up in Hermes, so the iPhone voice reads replies aloud."
+                    : "Tap the speaker under a reply to hear it in the iPhone voice."
             }
+            guard let name else { return "Tap the speaker under a text reply to hear it." }
             guard let listen else { return "Tap the speaker under a text reply to hear it in the same voice." }
             return "Voice replies use \(name). The speaker under a text reply uses \(listen)."
         }

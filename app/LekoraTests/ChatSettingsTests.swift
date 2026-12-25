@@ -88,17 +88,52 @@ final class ChatSettingsTests: XCTestCase {
         XCTAssertEqual(replies, ["once"], "this once: Hermes' own setting stays as it is")
     }
 
-    func testNewChatLeavesTheQuestionWhileTheAgentIsWorking() async throws {
+    /// Hermes stops a working agent for `/new` without asking (gateway/run_busy.py), so the app must ask.
+    func testNewChatStopsWorkOnlyWhenTheUserSaysSo() async throws {
+        let host = try FakeHost()
+        try await host.start()
+        defer { host.stop() }
+        let gateway = try await connected(host)
+        XCTAssertFalse(gateway.isBusy("assistant"))
+        host.streamReply(profile: "assistant", words: ["Hm"], status: "Searching the web", seal: false)
+        await eventually { gateway.isBusy("assistant") }
+        do {
+            try await gateway.startNewChat(in: "assistant")
+            XCTFail("must ask first")
+        } catch is NewChatWouldStopWork {}
+        XCTAssertTrue(host.received(type: "settings.action").isEmpty, "nothing sent: the work goes on")
+        let start = Task { try await gateway.startNewChat(in: "assistant", stoppingWork: true) }
+        await eventually { !host.received(type: "settings.action").isEmpty }
+        host.pushMessage(["seq": 900, "role": "system", "text": "New session started.", "rev": 9000, "session": "s_fresh"],
+                         profile: "assistant")
+        try await start.value
+    }
+
+    /// Waiting for an approval is work too, though Hermes sends no signs of life meanwhile.
+    func testAnOpenQuestionCountsAsWork() async throws {
+        let host = try FakeHost()
+        try await host.start()
+        defer { host.stop() }
+        let gateway = try await connected(host)
+        host.pushMessage(["seq": 901, "role": "approval", "text": "Run it?", "rev": 9001,
+                          "card": ["kind": "approval", "id": "a1", "status": "pending", "title": "Run it?",
+                                   "choices": ["once", "deny"]]], profile: "assistant")
+        await eventually { gateway.openPrompt(for: "assistant") != nil }
+        XCTAssertNil(gateway.agentActivity["assistant"])
+        XCTAssertTrue(gateway.isBusy("assistant"))
+    }
+
+    /// The app has asked: Hermes' own "Confirm /undo" doesn't ask a second time.
+    func testUndoAnswersHermesQuestionItself() async throws {
         let host = try FakeHost()
         host.asksBeforeNewChat = true
         try await host.start()
         defer { host.stop() }
         let gateway = try await connected(host)
-        host.streamReply(profile: "assistant", words: ["Hm"], status: "Searching the web", seal: false)
-        await eventually { gateway.agentActivity["assistant"] != nil }
-        try await gateway.startNewChat(in: "assistant")
-        await eventually { gateway.openPrompt(for: "assistant")?.kind == .confirm }
-        XCTAssertTrue(host.received(type: "prompt.respond").isEmpty, "a new chat would cut its work off: the user decides")
+        try await gateway.undoLastTurn(in: "assistant")
+        await eventually { !host.received(type: "prompt.respond").isEmpty }
+        let replies = host.received(type: "prompt.respond").compactMap { ($0["data"] as? [String: Any])?["choice"] as? String }
+        XCTAssertEqual(replies, ["once"])
     }
 
     // MARK: - Status Updates (docs/status-updates.md)
@@ -232,20 +267,25 @@ final class ChatSettingsTests: XCTestCase {
         XCTAssertTrue(quiet.isHermes)
         XCTAssertEqual(quiet.note(agentName: "Juniper"),
                        "Voice replies use ElevenLabs. The speaker under a text reply uses the iPhone voice.")
-        let chosen = Heard(hermes: hermes, direct: nil, settings: .init(voice: "com.apple.samantha"), iphoneVoice: "Samantha")
+        let chosen = Heard(hermes: hermes, direct: "auto", settings: .init(voice: "com.apple.samantha"), iphoneVoice: "Samantha")
         XCTAssertEqual(chosen.listen, "the iPhone voice (Samantha)")
 
-        let same = Heard(hermes: hermes, direct: nil, settings: .init(engine: "hermes"), iphoneVoice: "Samantha")
+        let same = Heard(hermes: hermes, direct: "auto", settings: .init(engine: "hermes"), iphoneVoice: "Samantha")
         XCTAssertNil(same.listen)
 
         let direct = Heard(hermes: hermes, direct: "fish", settings: .init(engine: "hermes"), iphoneVoice: "Samantha")
         XCTAssertEqual(direct.name, "Fish Audio", "the service Direct Voice talks to")
-        XCTAssertEqual(direct.listen, "ElevenLabs", "the speaker still uses Hermes' own")
+        XCTAssertEqual(direct.listen, "its Hermes voice (ElevenLabs)", "the speaker still uses Hermes' own")
+        let twin = Heard(hermes: hermes, direct: "elevenlabs", settings: .init(engine: "hermes"), iphoneVoice: "Samantha")
+        XCTAssertNotNil(twin.listen, "the same service can still be another voice")
+        XCTAssertNil(Heard(hermes: hermes, direct: nil, settings: .init(), iphoneVoice: "Samantha").name, "not known yet")
 
         let none = Heard(hermes: .init(available: false, provider: nil), direct: "fish", settings: .init(engine: "hermes"),
                          iphoneVoice: "Samantha")
         XCTAssertEqual(none.name, "Samantha")
         XCTAssertFalse(none.isHermes, "leads to the iPhone voices")
+        let off = Heard(hermes: .init(available: false, provider: nil), direct: nil, settings: .init(speak: "off"), iphoneVoice: "Samantha")
+        XCTAssertEqual(off.note(agentName: "Juniper"), "Tap the speaker under a reply to hear it in the iPhone voice.")
     }
 
     /// Chat Settings and a group's settings save it the same way, and say when it didn't work.

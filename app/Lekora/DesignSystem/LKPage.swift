@@ -510,7 +510,7 @@ struct LKToastView: View {
 
     var body: some View {
         HStack(spacing: LK.Spacing.md) {
-            Text(toast.text).font(LK.Typography.subheadline.weight(.medium)).lineLimit(3)
+            Text(toast.text).font(LK.Typography.subheadline.weight(.medium)).lineLimit(6)
             if let undo = toast.undo {
                 Button(action: undo) {
                     Text("Undo").font(LK.Typography.subheadline.weight(.bold)).foregroundStyle(LK.Palette.accent)
@@ -521,9 +521,10 @@ struct LKToastView: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 13)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         // Solid enough to read over cards.
-        .background(LK.Canvas.card.opacity(0.92), in: Capsule())
-        .overlay { Capsule().strokeBorder(.quaternary, lineWidth: 0.5) }
+        .background(LK.Canvas.card.opacity(0.92), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(.quaternary, lineWidth: 0.5) }
         .shadow(color: .black.opacity(0.18), radius: 14, y: 5)
         .padding(.horizontal, LK.Spacing.lg)
         .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -549,7 +550,8 @@ private struct LKToastModifier: ViewModifier {
             }
             .animation(LK.Motion.respecting(reduceMotion, LK.Motion.snap), value: toast)
             .task(id: toast) {
-                guard toast != nil else { return }
+                guard let shown = toast else { return }
+                AccessibilityNotification.Announcement(shown.text).post()
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 guard !Task.isCancelled else { return }
                 toast = nil

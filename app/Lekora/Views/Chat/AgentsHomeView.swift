@@ -69,6 +69,9 @@ public struct AgentsHomeView: View {
     @State private var choosingNewChat = false
     @State private var startingNewChat: String?
     @State private var newChatFailure: String?
+    @State private var newChatStops: NewChatStop?
+
+    private struct NewChatStop { let key: AgentKey; let name: String }
     /// Haptics: a new chat started, a chat deleted.
     @State private var newChats = 0
     @State private var deletedChats = 0
@@ -235,6 +238,15 @@ public struct AgentsHomeView: View {
                 Button("OK", role: .cancel) {}
             } message: {
                 Text(deleteFailure ?? "")
+            }
+            // Hermes stops a working agent for a new chat without asking: so Lekora asks.
+            .alert("\(newChatStops?.name ?? "") is still working",
+                   isPresented: Binding(get: { newChatStops != nil }, set: { if !$0 { newChatStops = nil } }),
+                   presenting: newChatStops) { stop in
+                Button("Stop and Start New", role: .destructive) { startNewChat(stop.key, stoppingWork: true) }
+                Button("Keep Working", role: .cancel) {}
+            } message: { _ in
+                Text("A new chat stops what it's doing. The chat stays in All Chats.")
             }
             .alert("Couldn't start a new chat", isPresented: Binding(get: { newChatFailure != nil },
                                                                      set: { if !$0 { newChatFailure = nil } })) {
@@ -575,13 +587,13 @@ public struct AgentsHomeView: View {
 
     /// Hermes' own New Chat (`/new`), then that agent's chat, fresh. Choosing it is the go-ahead.
     /// From an agent's page, Back returns to the page.
-    private func startNewChat(_ key: AgentKey) {
+    private func startNewChat(_ key: AgentKey, stoppingWork: Bool = false) {
         guard let client = hosts.client(for: key.instanceId) else { return }
         startingNewChat = agentName(key.profileId, on: client)
         Task {
             defer { startingNewChat = nil }
             do {
-                try await client.startNewChat(in: key.profileId)
+                try await client.startNewChat(in: key.profileId, stoppingWork: stoppingWork)
                 newChats += 1
                 client.switchToProfile(key.profileId)
                 if path.last == .agent(key) {
@@ -589,6 +601,8 @@ public struct AgentsHomeView: View {
                 } else {
                     path = [.chat(key)]
                 }
+            } catch is NewChatWouldStopWork {
+                newChatStops = NewChatStop(key: key, name: agentName(key.profileId, on: client))
             } catch {
                 newChatFailure = error.localizedDescription
             }
