@@ -1,7 +1,7 @@
 """OpenRouter's public model catalog and each model's hosts (spec: docs/model-picker.md).
 
 Hermes' own picker shows a hand-picked OpenRouter list; this reads the whole public
-catalog (only models that can call tools, which Hermes agents need) and, per model, the
+catalog (only models that can chat and call tools, which Hermes agents need) and, per model, the
 companies that host it with their prices, uptime and quantization. Public, anonymous
 endpoints: nothing about the user is sent. Cached: the catalog for an hour on disk next
 to lekora.db, a model's hosts for ten minutes in memory.
@@ -24,6 +24,8 @@ API = "https://openrouter.ai/api/v1"
 CATALOG_TTL = 3600
 PROVIDERS_TTL = 86400  # where hosts are based and their policies change rarely
 HOSTS_TTL = 600
+# OpenRouter's endings that aren't models of their own, only ways of choosing a host.
+SHORTCUTS = ("nitro", "floor", "exacto", "online")
 Fetch = Callable[[str], Any]   # url -> parsed JSON
 
 
@@ -59,13 +61,27 @@ def maker_of(model_id: str, name: str = "") -> tuple[str, str]:
     return slug, label or slug
 
 
+def can_chat(model_id: str, endpoints: Any = None) -> bool:
+    """False for models OpenRouter only runs in batches (its batch API), which can't answer a chat."""
+    if model_id.endswith(":batch"):
+        return False
+    return not isinstance(endpoints, list) or any("/api/v1/chat/completions" in str(e) for e in endpoints)
+
+
+def hosts_page(model_id: str) -> str:
+    """The id whose hosts to ask for. ``:free`` and ``:tee`` are models of their own, with their own
+    hosts; ``:nitro`` and the like only say how to choose among the plain model's hosts."""
+    base, _, ending = model_id.partition(":")
+    return base if ending in SHORTCUTS else model_id
+
+
 def parse_model(raw: dict) -> Optional[dict]:
-    """One catalog entry, or None when it can't call tools (Hermes agents need tools)."""
+    """One catalog entry, or None when it can't chat or call tools (Hermes agents need tools)."""
     params = raw.get("supported_parameters") or []
     if not isinstance(params, list) or "tools" not in params:
         return None
     model_id = str(raw.get("id") or "")
-    if not model_id:
+    if not model_id or not can_chat(model_id, raw.get("endpoints")):
         return None
     pricing = raw.get("pricing") or {}
     name = str(raw.get("name") or model_id)
@@ -156,8 +172,7 @@ class OpenRouterCatalog:
                 return cached[1]
         if "/" not in model_id:
             return {"model": model_id, "hosts": []}
-        slug = model_id.split(":", 1)[0]
-        raw = self._fetch(f"{API}/models/{slug}/endpoints")
+        raw = self._fetch(f"{API}/models/{hosts_page(model_id)}/endpoints")
         data = (raw or {}).get("data") or {}
         hosts = [h for h in (parse_host(e) for e in data.get("endpoints") or []) if h]
         companies = self.companies()
@@ -193,7 +208,9 @@ class OpenRouterCatalog:
             return
         try:
             saved = json.loads(self._cache_file.read_text(encoding="utf-8"))
-            self._models, self._fetched_at = list(saved["models"]), float(saved["fetched_at"])
+            # A list saved by an earlier version may still have the batch-only models.
+            self._models = [m for m in saved["models"] if can_chat(str(m["id"]))]
+            self._fetched_at = float(saved["fetched_at"])
         except Exception:
             self._models = None
 

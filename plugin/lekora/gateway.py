@@ -650,7 +650,12 @@ class Gateway:
         elif type_ == "delegation.stop":
             await self._delegation_stop(conn, msg_id, env.get("profile_id"), data)
         elif type_ == "prompt.respond":
-            await self._prompt_respond(conn, msg_id, env.get("profile_id"), data)
+            if data.get("model") is not None or data.get("cancel") is True:
+                # Switching a model waits for Hermes (up to half a minute): in the background, so this
+                # phone's messages and approvals keep flowing. Prompts keeps a chat's switches in order.
+                self._spawn(self._prompt_respond_later(conn, msg_id, env.get("profile_id"), data))
+            else:
+                await self._prompt_respond(conn, msg_id, env.get("profile_id"), data)
         elif type_ == "model.picker":
             await self._model_picker(conn, msg_id, env.get("profile_id"))
         elif type_ in ("profile.create", "profile.delete"):
@@ -982,6 +987,14 @@ class Gateway:
         if status == "needs_confirmation" and self.prompts.last_warning:
             ack["message"] = self.prompts.last_warning  # e.g. why a model is flagged as expensive
         await self._send(conn, self._envelope("prompt.respond.ack", ack, msg_id=msg_id, profile_id=profile_id))
+
+    async def _prompt_respond_later(self, conn: _Conn, msg_id: Optional[str], profile_id: Any, data: dict) -> None:
+        with contextlib.suppress(ConnectionClosed):
+            try:
+                await self._prompt_respond(conn, msg_id, profile_id, data)
+            except _Reject as r:
+                await self._send(conn, self._envelope(
+                    "error", {"code": r.code, "reason": r.reason, "recoverable": r.recoverable}, msg_id=r.msg_id))
 
     async def _model_picker(self, conn: _Conn, msg_id: Optional[str], profile_id: Any) -> None:
         """The Model button (docs/model-picker.md): Hermes' own model list, for this phone only;

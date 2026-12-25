@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from lekora.prompts import Prompts, Resolvers
+from lekora.prompts import Prompts, Resolvers, hermes_switched
 from tests.test_gateway import PROFILES, env, gw, hello, recv  # noqa: F401  (gw fixture)
 from tests.test_history import drain, hello_rev
 
@@ -524,29 +524,254 @@ async def test_failing_picker_callback(gw, store, prompts):
 
 
 
-async def test_model_for_this_chat_or_as_the_default_uses_hermes_own_flags(gw, store, prompts):
-    sent = []
+WARNING = ("⚠️ **Expensive Model Warning**\n\n!!! EXPENSIVE MODEL WARNING !!!\n\nx/fast-1 costs $75.\n\n"
+           "Confirm only if you intend to use this model.\n\n"
+           "_Text fallback: reply `/approve` to switch or `/cancel` to keep the current model._")
 
-    async def send_command(chat_id, text):
-        sent.append((chat_id, text))
-    prompts.send_command = send_command
-    prompts.resolvers.model_warning = lambda model, provider: "pricey"   # Hermes checks it itself on this path
+
+class HermesModelCommand:
+    """Stands in for Hermes handling "/model … --session/--global": it switches, refuses in words, asks
+    first (``asks``), or says nothing for now."""
+
+    def __init__(self, prompts, answer="Model switched to `{}`\nProvider: X", asks=None):
+        self.prompts, self.answer, self.asks = prompts, answer, asks
+        self.sent, self.confirmed, self.switched = [], [], []
+        self.waiting = None
+        prompts.send_command_as = self.send
+        prompts.resolvers.confirm = self.confirm
+
+    async def send(self, chat_id, text, message_id):
+        self.sent.append((chat_id, text))
+        self.message_id = message_id
+        model = text.split()[1]
+        if self.asks:
+            self.waiting = (f"c{len(self.sent)}", model)
+            await self.prompts.ask_confirm(chat_id, "sess-1", "Expensive Model Warning", self.asks, self.waiting[0])
+        elif self.answer is not None:
+            if self.answer.startswith("Model switched"):
+                self.switched.append(model)
+            assert self.prompts.silent_reply(message_id, self.answer.format(model)), "not shown in the chat"
+
+    async def confirm(self, session_key, confirm_id, choice):
+        self.confirmed.append((confirm_id, choice))
+        if self.waiting is None or self.waiting[0] != confirm_id:
+            return False, None
+        model, self.waiting = self.waiting[1], None
+        if choice == "cancel":
+            return True, "Model switch cancelled"
+        self.switched.append(model)
+        return True, f"Model switched to `{model}`\nProvider: X"
+
+
+def ack_of(messages):
+    return next(m for m in messages if m["type"] == "prompt.respond.ack")["data"]
+
+
+async def test_model_for_this_chat_or_as_the_default_uses_hermes_own_flags(gw, store, prompts):
+    hermes = HermesModelCommand(prompts)
     picked = []
     ws = await phone(gw, store)
     card_id = await ask_model(prompts, picked)
     await recv(ws)
     await ws.send(respond(store, card_id, model="claude-sonnet-5-5", provider="anthropic", scope="global"))
     got = await drain(ws)
-    assert next(m for m in got if m["type"] == "prompt.respond.ack")["data"]["status"] == "chosen"
-    card = next(m for m in got if m["type"] == "chat.message")["data"]["card"]
-    assert card["chosen"]["scope"] == "global"
-    assert sent == [("assistant", "/model claude-sonnet-5-5 --provider anthropic --global")]
+    assert ack_of(got)["status"] == "chosen"
+    messages = [m["data"] for m in got if m["type"] == "chat.message"]
+    assert messages[0]["card"]["chosen"]["scope"] == "global"
+    assert messages[1]["role"] == "system" and messages[1]["text"].startswith("Model switched to")
+    assert hermes.sent == [("assistant", "/model claude-sonnet-5-5 --provider anthropic --global")]
     assert picked == [], "not through the picker callback"
     second = await ask_model(prompts, picked)
     await drain(ws)
     await ws.send(respond(store, second, msg_id="r2", model="x/fast-1", provider="openrouter", scope="session"))
     await drain(ws)
-    assert sent[-1] == ("assistant", "/model x/fast-1 --provider openrouter --session")
+    assert hermes.sent[-1] == ("assistant", "/model x/fast-1 --provider openrouter --session")
+    await ws.close()
+
+
+async def test_hermes_question_about_a_model_is_asked_once_in_the_picker(gw, store, prompts):
+    hermes = HermesModelCommand(prompts, asks=WARNING)
+    ws = await phone(gw, store)
+    card_id = await ask_model(prompts, [])
+    await recv(ws)
+    pick = {"model": "x/fast-1", "provider": "openrouter", "scope": "session"}
+    await ws.send(respond(store, card_id, **pick))
+    got = await drain(ws)
+    assert ack_of(got) == {"card_id": card_id, "status": "needs_confirmation",
+                           "message": "!!! EXPENSIVE MODEL WARNING !!!\n\nx/fast-1 costs $75.\n\n"
+                                      "Confirm only if you intend to use this model."}
+    assert not [m for m in got if m["type"] == "chat.message"], "no second question in the chat"
+    assert hermes.confirmed == [] and hermes.switched == [], "nothing without the user's tap"
+    await ws.send(respond(store, card_id, msg_id="r2", confirmed=True, **pick))
+    got = await drain(ws)
+    assert ack_of(got)["status"] == "chosen"
+    assert hermes.confirmed == [("c1", "once")] and hermes.switched == ["x/fast-1"]
+    assert len(hermes.sent) == 1, "the switch goes on where Hermes left it"
+    await ws.close()
+
+
+async def test_a_yes_is_only_for_the_model_hermes_asked_about(gw, store, prompts):
+    hermes = HermesModelCommand(prompts, asks=WARNING)
+    ws = await phone(gw, store)
+    card_id = await ask_model(prompts, [])
+    await recv(ws)
+    # "Confirmed" without a question from Hermes is no answer: Hermes asks.
+    await ws.send(respond(store, card_id, model="x/fast-1", provider="openrouter", scope="session", confirmed=True))
+    assert ack_of(await drain(ws))["status"] == "needs_confirmation"
+    # Another scope, or another model: the first question is answered no, and Hermes asks again.
+    await ws.send(respond(store, card_id, msg_id="r2", model="x/fast-1", provider="openrouter", scope="global", confirmed=True))
+    assert ack_of(await drain(ws))["status"] == "needs_confirmation"
+    assert hermes.confirmed == [("c1", "cancel")] and hermes.switched == []
+    # Put away: answered no, so a typed "yes" can't switch it later.
+    await ws.send(respond(store, card_id, msg_id="r3", cancel=True))
+    await drain(ws)
+    assert hermes.confirmed[-1] == ("c2", "cancel") and hermes.switched == []
+    await ws.close()
+
+
+async def test_typing_drops_the_question_about_a_model(gw, store, prompts):
+    hermes = HermesModelCommand(prompts, asks=WARNING)
+    ws = await phone(gw, store)
+    card_id = await ask_model(prompts, [])
+    await recv(ws)
+    pick = {"model": "x/fast-1", "provider": "openrouter", "scope": "session"}
+    await ws.send(respond(store, card_id, **pick))
+    await drain(ws)
+    await ws.send(env(store, "chat.send", {"text": "yes"}, profile_id="assistant"))
+    await drain(ws)
+    assert hermes.confirmed == [("c1", "cancel")]
+    await ws.send(respond(store, card_id, msg_id="r2", confirmed=True, **pick))
+    assert ack_of(await drain(ws))["status"] == "needs_confirmation", "asked again"
+    assert hermes.switched == []
+    await ws.close()
+
+
+async def test_a_switch_hermes_refuses_says_why_and_can_be_tried_again(gw, store, prompts):
+    hermes = HermesModelCommand(prompts, answer="Error: no key for this provider")
+    ws = await phone(gw, store)
+    card_id = await ask_model(prompts, [])
+    await recv(ws)
+    pick = {"model": "x/fast-1", "provider": "openrouter", "scope": "session"}
+    await ws.send(respond(store, card_id, **pick))
+    got = await drain(ws)
+    assert [m["type"] for m in got] == ["error"] and got[0]["data"]["reason"] == "Error: no key for this provider"
+    hermes.answer = "Model switched to `{}`"
+    await ws.send(respond(store, card_id, msg_id="r2", **pick))
+    assert ack_of(await drain(ws))["status"] == "chosen"
+    await ws.close()
+
+
+async def test_a_switch_hermes_is_slow_to_confirm_is_only_asked(gw, store, prompts):
+    hermes = HermesModelCommand(prompts, answer=None)
+    prompts.switch_timeout = 0.05
+    ws = await phone(gw, store)
+    card_id = await ask_model(prompts, [])
+    await recv(ws)
+    await ws.send(respond(store, card_id, model="x/fast-1", provider="openrouter", scope="session"))
+    assert ack_of(await drain(ws))["status"] == "asked"
+    assert not prompts.silent_reply(hermes.message_id, "Model switched to `x/fast-1`"), "its late reply shows in the chat"
+    late = await prompts.ask_confirm("assistant", "sess-1", "Expensive Model Warning", WARNING, "9")
+    assert any(m["data"].get("card", {}).get("id") == late[len("card-"):] for m in await drain(ws)), "and a late question"
+    await ws.close()
+
+
+async def test_other_requests_are_answered_while_a_switch_waits(gw, store, prompts, hermes):
+    """The phone's messages and approvals aren't held up by a slow switch; a second tap waits its turn."""
+    sent = []
+
+    async def send(chat_id, text, message_id):
+        sent.append((text, message_id))
+    prompts.send_command_as = send
+    ws = await phone(gw, store)
+    approval = await ask_approval(prompts)
+    card_id = await ask_model(prompts, [])
+    await drain(ws)
+    pick = {"model": "x/fast-1", "provider": "openrouter", "scope": "session"}
+    await ws.send(respond(store, card_id, msg_id="slow", **pick))
+    await ws.send(respond(store, card_id, msg_id="again", **pick))
+    await ws.send(env(store, "commands.list", {}, profile_id="assistant", msg_id="other"))
+    await ws.send(respond(store, approval, msg_id="ok", choice="once"))
+    got = await drain(ws, timeout=0.5)
+    answered = [m["id"] for m in got if m["type"] in ("commands.list.result", "prompt.respond.ack", "error")]
+    assert answered == ["other", "ok"], "at once, with Hermes still silent about the switch"
+    assert len(sent) == 1, "the second tap waits"
+    assert prompts.silent_reply(sent[0][1], "Model switched to `x/fast-1`")
+    got = await drain(ws, timeout=0.5)
+    acks = [(m["id"], m["data"]["status"]) for m in got if m["type"] == "prompt.respond.ack"]
+    assert acks == [("slow", "chosen"), ("again", "chosen")], "in order; the second only hears how it is"
+    assert len(sent) == 1, "switched once"
+    await ws.close()
+
+
+async def test_cancel_and_a_newer_picker_during_a_switch(gw, store, prompts):
+    sent = []
+
+    async def send(chat_id, text, message_id):
+        sent.append(message_id)
+    answers = []
+
+    async def confirm(session_key, confirm_id, choice):
+        answers.append((confirm_id, choice))
+        return True, "Model switch cancelled"
+    prompts.send_command_as, prompts.resolvers.confirm = send, confirm
+    ws = await phone(gw, store)
+    pick = {"model": "x/fast-1", "provider": "openrouter", "scope": "session"}
+    # Put away while Hermes is still at it: its question is then answered no.
+    first = await ask_model(prompts, [])
+    await drain(ws)
+    await ws.send(respond(store, first, msg_id="a", **pick))
+    await ws.send(respond(store, first, msg_id="b", cancel=True))
+    await drain(ws, timeout=0.3)
+    await prompts.ask_confirm("assistant", "sess-1", "Expensive Model Warning", WARNING, "1")
+    got = await drain(ws, timeout=0.5)
+    acks = [(m["id"], m["data"]["status"]) for m in got if m["type"] == "prompt.respond.ack"]
+    assert acks == [("a", "needs_confirmation"), ("b", "closed")] and answers == [("1", "cancel")]
+    # A newer picker replaced it: the same.
+    second = await ask_model(prompts, [])
+    await drain(ws)
+    await ws.send(respond(store, second, msg_id="c", **pick))
+    await drain(ws, timeout=0.3)
+    await ask_model(prompts, [])
+    await prompts.ask_confirm("assistant", "sess-1", "Expensive Model Warning", WARNING, "2")
+    got = await drain(ws, timeout=0.5)
+    assert ack_of(got)["status"] == "closed" and answers[-1] == ("2", "cancel")
+    await ws.close()
+
+
+async def test_other_confirmations_stay_cards_while_switching(gw, store, prompts):
+    prompts.switch_timeout = 0.3
+    sent = asyncio.Event()
+
+    async def send(chat_id, text, message_id):
+        sent.set()
+    prompts.send_command_as = send
+    ws = await phone(gw, store)
+    card_id = await ask_model(prompts, [])
+    await recv(ws)
+    await ws.send(respond(store, card_id, model="x/fast-1", provider="openrouter", scope="session"))
+    await sent.wait()
+    await prompts.ask_confirm("assistant", "sess-1", "⚠️ **Confirm /new**", "⚠️ **Confirm /new**\n\nStarts over.", "3")
+    got = await drain(ws, timeout=0.8)
+    assert any(m["data"].get("card", {}).get("kind") == "confirm" for m in got)
+    assert ack_of(got)["status"] == "asked"
+    await ws.close()
+
+
+def test_only_hermes_own_words_mean_switched():
+    assert hermes_switched("Model switched to `x/fast-1`\nProvider: OpenRouter")
+    for text in ("", "Error: nope", "Model switch to x failed (boom); staying on y.",
+                 "Agent is running — wait or /stop first, then switch models."):
+        assert not hermes_switched(text)
+
+
+async def test_batch_only_models_are_not_offered(gw, store, prompts):
+    providers = [{"slug": "openrouter", "name": "OpenRouter", "models": ["x/fast-1", "x/fast-1:batch"], "total_models": 10},
+                 {"slug": "mine", "name": "Mine", "models": ["local:batch"]}]
+    ws = await phone(gw, store)
+    await prompts.ask_model("assistant", "s", providers, "x/fast-1", "openrouter", None)
+    rows = (await recv(ws))["data"]["card"]["providers"]
+    assert rows[0]["models"] == ["x/fast-1"] and rows[0]["total_models"] == 9
+    assert rows[1]["models"] == ["local:batch"], "only OpenRouter's ending"
     await ws.close()
 
 
@@ -584,7 +809,7 @@ async def test_model_button_opens_the_picker_with_nothing_in_the_chat(gw, store,
     # Choosing still goes through Hermes' own callback; only its confirmation reaches the chat.
     await a.send(respond(store, card["id"], model="claude-sonnet-5-5", provider="anthropic"))
     got = await drain(a)
-    assert next(m for m in got if m["type"] == "prompt.respond.ack")["data"]["status"] == "chosen"
+    assert next(m for m in got if m["type"] == "prompt.respond.ack")["data"]["status"] == "switched"
     assert picked == [("assistant", "claude-sonnet-5-5", "anthropic")]
     lines = [m["data"] for m in got if m["type"] == "chat.message"]
     assert len(lines) == 1 and lines[0]["role"] == "system" and "card" not in lines[0]
@@ -596,20 +821,17 @@ async def test_model_button_opens_the_picker_with_nothing_in_the_chat(gw, store,
 
 
 async def test_model_button_picker_for_this_chat_or_as_default(gw, store, prompts):
-    sent_typed = []
-
-    async def send_command(chat_id, text):
-        sent_typed.append(text)
-    prompts.send_command = send_command
     model_button(prompts, [])
     ws = await phone(gw, store)
     await ws.send(env(store, "model.picker", {}, profile_id="assistant", msg_id="m1"))
     card = (await recv(ws))["data"]["card"]
+    hermes = HermesModelCommand(prompts)
     await ws.send(respond(store, card["id"], model="x/fast-1", provider="openrouter", scope="global"))
     got = await drain(ws)
-    assert next(m for m in got if m["type"] == "prompt.respond.ack")["data"]["status"] == "chosen"
-    assert not [m for m in got if m["type"] == "chat.message"]
-    assert sent_typed == ["/model x/fast-1 --provider openrouter --global"]
+    assert ack_of(got)["status"] == "switched", "Hermes confirmed it"
+    lines = [m["data"] for m in got if m["type"] == "chat.message"]
+    assert len(lines) == 1 and lines[0]["role"] == "system" and "card" not in lines[0]
+    assert hermes.sent == [("assistant", "/model x/fast-1 --provider openrouter --global")]
     await ws.close()
 
 

@@ -326,6 +326,8 @@ Answers use `prompt.respond`:
 - model: `{card_id, model, provider, confirmed?}`. The ack may be `needs_confirmation` with `message` (why Hermes wants you to confirm); answer again with `confirmed: true`.
 - choice: `{card_id, choice: value}`.
 
+Several answers to model cards in one chat are handled one at a time, in order; the phone's other requests don't wait for them.
+
 Statuses: `pending`, `chosen` (model cards add `chosen: {model, provider, provider_name}`, choice cards add `answer`), `failed`, `closed`, `expired`.
 
 ### The Model button: `model.picker` (Client -> Host) / `model.picker.result` (Host -> Client)
@@ -349,12 +351,18 @@ Plain requests, each answered with `<type>.result` (same `id`):
   - Sent: `{model}`.
   - Answer: `{model, hosts: [{name, tag, input?, output?, cache_read?, discount?, context?, max_output?, quantization?, uptime?}], routing: {mode, hosts}}`.
 - `models.routing.set`
-  - Sent: `{model, mode: balanced|cheapest|fastest|one|prefer|only, hosts?: [tag…], no_training?: bool}`.
+  - Sent: `{model, mode: balanced|cheapest|fastest|one|prefer|only|custom, hosts?: [tag…], no_training?: bool}`.
   - Answer: `{mode, hosts, no_training, backup}`, where `backup` is null when nothing changed.
   - `models.hosts` routing also carries `no_training`, and hosts carry `country`, `privacy_url` and `terms_url`.
-  - Errors: `INVALID_ROUTING` (no hosts for prefer/only, or a host not serving the model) and `UNKNOWN_MODEL`.
+  - `custom` keeps a setting made by hand and changes only its `data_collection` (`no_training`).
+  - Errors: `INVALID_ROUTING` (no hosts for prefer/only, a new host not serving the model, or `custom` with nothing made by hand) and `UNKNOWN_MODEL`.
 
-`prompt.respond` for a model card also accepts any model from OpenRouter's catalog when the provider is `openrouter`, and `scope`: `session` | `global`. With a scope, the host sends Hermes `/model <id> --provider <slug> --<scope>` as if typed, and `chosen` carries the `scope`.
+`prompt.respond` for a model card also accepts any model from OpenRouter's catalog when the provider is `openrouter`, and `scope`: `session` | `global`. With a scope, the host sends Hermes `/model <id> --provider <slug> --<scope>` under its own message id, waits for Hermes' reply (up to 25 seconds), and `chosen` carries the `scope`. The ack's `status` (since 2026-12-24):
+- `needs_confirmation` with `message`: Hermes' own question (price, training on your data, a long chat). `confirmed: true` for the same model, provider and scope answers it; another choice or `cancel` answers it no.
+- `switched`: Hermes said it switched (the Model button's list). A card in the chat gets `chosen`.
+- `asked`: Hermes hasn't said anything in time. What it says later shows in the chat, a question as a `confirm` card.
+- An `error` `UNAVAILABLE` with Hermes' words when it refuses; the list stays open for another choice.
+- Older plugins answer `chosen` as soon as the command was passed on, so with a scope it only means Hermes was asked.
 
 ## 9. Per-chat settings (Phase 2; spec: `chat-settings.md`)
 Plain requests with `profile_id` set, each answered with `<type>.result` (same `id`):

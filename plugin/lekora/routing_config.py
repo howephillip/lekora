@@ -97,6 +97,23 @@ class RoutingConfig:
         models = ((data.get("provider_routing") or {}).get("models") or {})
         return describe(models.get(model_id))
 
+    def saved_hosts(self, config_path: Path, model_id: str) -> list[str]:
+        """The hosts in the model's saved choice, whether or not they still run it."""
+        return self.current(config_path, model_id)["hosts"]
+
+    def custom(self, config_path: Path, model_id: str, no_training: bool) -> dict:
+        """A setting made by hand, with only "no training" (``data_collection``) changed."""
+        data = self._read(config_path) or {}
+        saved = ((data.get("provider_routing") or {}).get("models") or {}).get(model_id)
+        if describe(saved)["mode"] != "custom":
+            raise RoutingError("INVALID_ROUTING", "This model has no settings made by hand any more")
+        setting = dict(saved)
+        if no_training:
+            setting["data_collection"] = "deny"
+        elif setting.get("data_collection") == "deny":
+            del setting["data_collection"]
+        return setting
+
     def save(self, profile_id: str, config_path: Path, model_id: str, routing: Optional[dict]) -> dict:
         """Write (or remove) the model's routing; returns {mode, hosts, backup}."""
         data = self._read(config_path) or {}
