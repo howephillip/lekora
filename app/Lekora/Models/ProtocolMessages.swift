@@ -149,6 +149,9 @@ public struct HelloAckData: Codable, Equatable {
     public var status_updates: [String: String]? = nil
     /// Lekora may continue chats from other apps (docs/continuity.md; absent from older plugins).
     public var continuity_allowed: Bool? = nil
+    /// An agent is being created or deleted right now, so the list is about to change; `profiles.changed`
+    /// follows when it's over (docs/agent-lifecycle.md; absent from older plugins).
+    public var profile_op_running: Bool? = nil
 
     public init(
         status: String = "ok",
@@ -1462,6 +1465,8 @@ struct UserNameData: Codable { let user_name: String }
 
 public struct ProfilesChangedData: Codable, Equatable {
     public let profiles: [ProfileData]
+    /// As in `hello.ack`: another agent is still being created or deleted (absent from older plugins).
+    public var profile_op_running: Bool? = nil
 }
 
 /// Mirrors the host's rule ('Research Assistant' -> 'research-assistant'), so the phone can

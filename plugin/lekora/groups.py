@@ -23,7 +23,7 @@ log = logging.getLogger(__name__)
 KEY_PREFIX = "group:"
 CHAT_PREFIX = "g."
 MIN_MEMBERS = 2
-MAX_NAME = 60
+MAX_NAME = 60          # the app's field stops here too (GroupWords.maxName)
 CATCH_UP = 30            # messages given at most, newest last
 CONTEXT_MESSAGES = 5     # a one-to-one chat's messages a group started from it begins with (owner, 2026-11-20)
 LINE_LIMIT = 2000        # characters of one message in a catch-up
@@ -125,9 +125,16 @@ class Groups:
         return {p["profile_id"]: p.get("name") or p["profile_id"] for p in self._profiles()}
 
     def _clean(self, name: Any, members: Any) -> tuple[str, list[str]]:
+        return self._clean_name(name), self._clean_members(members)
+
+    @staticmethod
+    def _clean_name(name: Any) -> str:
         name = " ".join(str(name or "").split())[:MAX_NAME]
         if not name:
             raise GroupError("INVALID_GROUP", "Give the group a name")
+        return name
+
+    def _clean_members(self, members: Any) -> list[str]:
         if not isinstance(members, list) or not all(isinstance(m, str) for m in members):
             raise GroupError("INVALID_GROUP", "Members must be agents")
         known = self._names()
@@ -137,7 +144,7 @@ class Groups:
             raise GroupError("INVALID_GROUP", f"Unknown agent: {', '.join(unknown)}")
         if len(members) < MIN_MEMBERS:
             raise GroupError("INVALID_GROUP", "A group needs at least two agents")
-        return name, members
+        return members
 
     @staticmethod
     def wire(group: dict) -> dict:
@@ -161,8 +168,9 @@ class Groups:
 
     async def update(self, group_id: Any, name: Any = None, members: Any = None) -> dict:
         group = self._require(group_id)
-        name, members = self._clean(group["name"] if name is None else name,
-                                    group["members"] if members is None else members)
+        # Only what the phone sent changes (and is checked): a rename never touches the members.
+        name = group["name"] if name is None else self._clean_name(name)
+        members = group["members"] if members is None else self._clean_members(members)
         seen = {p: s for p, s in group["seen"].items() if p in members}
         # A newcomer starts from now: it gets the conversation from its next turn on.
         await asyncio.to_thread(self.store.update_group, group["group_id"], name=name, members=members, seen=seen)

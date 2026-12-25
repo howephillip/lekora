@@ -42,6 +42,8 @@ public final class GatewayClient: ObservableObject {
     @Published public private(set) var loadingOlder: Set<String> = []
     /// True while the chat is on screen with the app in front: new messages count as read.
     private var chatVisible = false
+    /// True while a chat is open, also with the app in the background.
+    private var chatOpen = false
     @Published public private(set) var profiles: [ProfileData] = []
     /// The paired host, if any. While set, the app reconnects instead of showing the setup wizard.
     @Published public private(set) var savedHost: SavedHost?
@@ -64,6 +66,18 @@ public final class GatewayClient: ObservableObject {
     public var activeProfile: ProfileData? {
         profiles.first { $0.profile_id == activeProfileId }
     }
+
+    /// Something that happened by itself and the user should know (an open group was deleted elsewhere, an agent
+    /// was switched on because none was left): shown for a few seconds over whatever is open, then cleared.
+    @Published public var news: String?
+
+    /// Choose Your Agents as filled in so far, kept here so a dropped connection doesn't lose it.
+    public struct SetupDraft: Equatable, Sendable {
+        public var name: String
+        public var selected: Set<String>
+    }
+    /// Set while setup is asking; cleared once Continue has gone through.
+    @Published public var setupDraft: SetupDraft?
 
     /// True when connected but no usable agent has been chosen yet: show "Choose Agents".
     public var needsProfileChoice: Bool {
@@ -325,8 +339,10 @@ public final class GatewayClient: ObservableObject {
     }
 
     /// The chat screen tells the client when it's on screen with the app in front.
-    public func setChatVisible(_ visible: Bool) {
+    public func setChatVisible(_ visible: Bool, open: Bool? = nil) {
         chatVisible = visible
+        chatOpen = open ?? visible
+        if !chatOpen { leaveDeletedGroup() }
         if visible { markActiveChatRead() }
     }
 
@@ -614,8 +630,29 @@ public final class GatewayClient: ObservableObject {
         applyGroups(result.groups)
     }
 
+    /// The open chat is a group that has since been deleted: nothing can be sent there, and it never turns
+    /// into another chat by itself (the chat closes; docs/group-chats.md).
+    public var activeGroupIsGone: Bool { GroupData.isKey(activeProfileId) && group(for: activeProfileId) == nil }
+
+    /// Groups this phone is deleting itself: no news about those.
+    private var deletingGroups: Set<String> = []
+
+    /// Back to the remembered agent, once no chat shows the deleted group any more.
+    private func leaveDeletedGroup() {
+        guard activeGroupIsGone else { return }
+        activeProfileId = savedHost?.activeProfileId ?? enabledProfiles.first?.profile_id ?? profiles.first?.profile_id ?? "default"
+    }
+
     private func applyGroups(_ list: [GroupData]) {
+        let open = group(for: activeProfileId)
         if groups != list { groups = list }
+        if activeGroupIsGone {
+            if !chatOpen {
+                leaveDeletedGroup()
+            } else if let open, !deletingGroups.contains(open.group_id) {
+                news = "“\(open.name)” was deleted, so its chat closed."
+            }
+        }
         // Deleted groups: their chats go.
         let keys = Set(list.map(\.key))
         for gone in Set(timeline.entries.map(\.profileId)) where GroupData.isKey(gone) && !keys.contains(gone) {
@@ -658,6 +695,8 @@ public final class GatewayClient: ObservableObject {
     }
 
     public func deleteGroup(_ groupId: String) async throws {
+        deletingGroups.insert(groupId)
+        defer { deletingGroups.remove(groupId) }
         _ = try await request(type: "group.delete", data: GroupDeleteRequest(group_id: groupId),
                               reply: GroupIdResult.self, timeout: 15)
         applyGroups(groups.filter { $0.group_id != groupId })
@@ -1007,6 +1046,9 @@ public final class GatewayClient: ObservableObject {
     /// When this connection was first lost (cleared once connected).
     private var offlineSince: Date?
 
+    /// Reconnecting was tried since the connection was lost, and didn't work.
+    public var lastTryFailed: Bool { offlineSince != nil }
+
     /// Time to try again: every 5 s for the first two minutes offline (a gateway restart takes
     /// seconds), then every 30 s.
     public var retryDue: Bool {
@@ -1074,6 +1116,7 @@ public final class GatewayClient: ObservableObject {
             }
 
             self.profiles = ack.profiles
+            agentListArrived(changing: ack.profile_op_running)
             applyInstanceName(ack.instance_name)
             applyEndpoints(ack.endpoints)
             connectedVia = activeURL?.absoluteString
@@ -1238,32 +1281,49 @@ public final class GatewayClient: ObservableObject {
         hostTracksRead = false
         statusUpdates = [:]
         activeProfileId = "default"
+        setupDraft = nil
+        lateAgents = []
     }
 
     // MARK: - Agents (profiles)
 
     /// Keeps the saved choice in step with the host's current profiles: drops agents that
-    /// no longer exist, picks the only agent automatically, and keeps a valid active agent.
+    /// no longer exist, picks the only agent automatically, and keeps a valid active agent. An open group
+    /// stays open: whether it still exists is for the list of groups to say (`applyGroups`), and that arrives
+    /// after the agents on a reconnect.
     private func reconcileProfileChoice() {
         guard var host = savedHost else { return }
         let available = profiles.map(\.profile_id)
+        let hadAgents = !(host.enabledProfileIds ?? []).isEmpty
 
         if let chosen = host.enabledProfileIds {
             host.enabledProfileIds = available.filter { chosen.contains($0) }
         } else if available.count == 1 {
             host.enabledProfileIds = available  // nothing to choose
         }
-        let enabled = host.enabledProfileIds ?? []
-        if let active = host.activeProfileId, enabled.contains(active) {
-            activeProfileId = active
-        } else if let first = enabled.first {
-            activeProfileId = first
-        } else {
-            activeProfileId = available.first ?? "default"
+        // An agent whose Create lost its answer turned up after all: on, as any agent made here.
+        for late in lateAgents where available.contains(late) {
+            lateAgents.remove(late)
+            setupDraft?.selected.insert(late)
+            news = "\(agentName(late)) is ready."
+            if let on = host.enabledProfileIds, !on.isEmpty { host.enabledProfileIds = available.filter { on.contains($0) || $0 == late } }
         }
-        host.activeProfileId = enabled.isEmpty ? nil : activeProfileId
+        // The last agent that was on is gone: another takes its place, rather than back to setup.
+        if hadAgents, host.enabledProfileIds?.isEmpty == true, let next = Self.standIn(among: available) {
+            host.enabledProfileIds = [next]
+            if !deletingQuietly { news = Self.standInWords(agentName(next)) }
+        }
+        let enabled = host.enabledProfileIds ?? []
+        let remembered = host.activeProfileId.flatMap { enabled.contains($0) ? $0 : nil } ?? enabled.first
+        host.activeProfileId = remembered  // never a group
+        if !GroupData.isKey(activeProfileId) { activeProfileId = remembered ?? available.first ?? "default" }
         persistProfileChoice(host)
     }
+
+    /// The agent switched on when none is left: Hermes' default one, else the first.
+    nonisolated static func standIn(among ids: [String]) -> String? { ids.contains("default") ? "default" : ids.first }
+
+    nonisolated static func standInWords(_ name: String) -> String { "\(name) is on now, so this iPhone still has an agent." }
 
     /// Sets which agents this phone uses (host order is kept). Ignores unknown ids;
     /// an empty choice is not allowed.
@@ -1272,10 +1332,14 @@ public final class GatewayClient: ObservableObject {
         let chosen = profiles.map(\.profile_id).filter { ids.contains($0) }
         guard !chosen.isEmpty else { return }
         host.enabledProfileIds = chosen
-        if !chosen.contains(activeProfileId) {
-            activeProfileId = chosen[0]
+        if GroupData.isKey(activeProfileId) {
+            // An open group stays open; the agent to come back to must still be on.
+            if !chosen.contains(host.activeProfileId ?? "") { host.activeProfileId = chosen[0] }
+        } else {
+            if !chosen.contains(activeProfileId) { activeProfileId = chosen[0] }
+            host.activeProfileId = activeProfileId
         }
-        host.activeProfileId = activeProfileId
+        setupDraft = nil
         persistProfileChoice(host)
     }
 
@@ -1306,16 +1370,108 @@ public final class GatewayClient: ObservableObject {
         reconcileProfileChoice()
     }
 
+    // MARK: Creating and deleting agents (docs/agent-lifecycle.md)
+
+    /// How long the instance may take: each hermes command gets 180 s there (`CLI_TIMEOUT_SECONDS`), one to
+    /// create, two to delete (the backup, then the delete). The phone waits a little longer than that.
+    nonisolated static let createWait: Double = 200
+    nonisolated static let deleteWait: Double = 400
+    /// After a lost answer: how long to wait for the agent list to settle it, when the instance can't say
+    /// whether it's still working on it.
+    var agentCheckWait: TimeInterval = 60
+
+    /// A create or delete lost its answer (the connection dropped, or time ran out); the agent list will tell.
+    @Published public private(set) var checkingAgents = false
+    /// Counts the agent lists the instance sent, and whether it was still creating or deleting one then
+    /// (nil: an older plugin, which doesn't say).
+    private var agentLists = 0
+    private var agentsChanging: Bool?
+    /// Agents whose Create lost its answer and that weren't there yet when Lekora stopped waiting.
+    private var lateAgents: Set<String> = []
+    private var deletingQuietly = false
+
+    /// Why a create or delete isn't confirmed: it didn't happen, or the phone can't tell yet.
+    public nonisolated static let agentNotDone = "AGENT_NOT_DONE"
+    public nonisolated static let agentUnsure = "AGENT_UNSURE"
+
+    private func agentListArrived(changing: Bool?) {
+        agentLists += 1
+        agentsChanging = changing
+    }
+
+    private enum ListAnswer { case yes, no, unsure }
+
+    /// Waits for the instance's agent list to say whether a change went through.
+    private func agentListSays(until deadline: Date, _ happened: () -> Bool) async -> ListAnswer {
+        let before = agentLists
+        var seen = agentLists, wasConnected = false, quietSince = Date()
+        while savedHost != nil, !Task.isCancelled {
+            var connected = false
+            if case .connected = state { connected = true }
+            if connected, agentsChanging != true {
+                if happened() { return .yes }
+                if agentLists > before, agentsChanging == false { return .no }
+            }
+            if seen != agentLists || wasConnected != connected {
+                (seen, wasConnected, quietSince) = (agentLists, connected, Date())
+            }
+            let limit = connected && agentsChanging == true ? deadline : quietSince.addingTimeInterval(agentCheckWait)
+            if Date() >= limit { return .unsure }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        return .unsure
+    }
+
+    /// Asks for an agent to be created or deleted. nil: the answer was lost, but the agent list shows it's done.
+    private func changeAgents<T: Codable, R: Codable>(type: String, data: T, reply: R.Type, wait: Double, name: String,
+                                                      verb: String, happened: () -> Bool) async throws -> R? {
+        guard case .connected = state else {
+            throw HostError(code: "DISCONNECTED", reason: "Not connected to the Hermes instance.")
+        }
+        let deadline = Date().addingTimeInterval(wait)
+        do {
+            return try await request(type: type, data: data, reply: reply, timeout: wait)
+        } catch let refusal as HostError where refusal.code != "DISCONNECTED" && refusal.code != "TIMEOUT" {
+            throw refusal
+        } catch {
+            checkingAgents = true
+            defer { checkingAgents = false }
+            let instance = savedHost?.instanceName ?? "your Hermes instance"
+            switch await agentListSays(until: deadline, happened) {
+            case .yes: return nil
+            case .no:
+                throw HostError(code: Self.agentNotDone,
+                                reason: "The connection was lost for a moment, and \(name) wasn't \(verb). You can try again.")
+            case .unsure:
+                throw HostError(code: Self.agentUnsure,
+                                reason: "The connection was lost before \(instance) could say whether \(name) was \(verb). It may still be working on it: look at your agents again in a few minutes.")
+            }
+        }
+    }
+
     /// Creates an agent on the host (a clone of the default agent's settings). If this phone
     /// already has a choice, the new agent is switched on and becomes the current chat.
     @discardableResult
     public func createProfile(name: String, description: String? = nil) async throws -> ProfileData {
         let trimmed = description?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let ack = try await request(
-            type: "profile.create",
-            data: ProfileCreateData(name: name, description: (trimmed?.isEmpty ?? true) ? nil : trimmed),
-            reply: ProfileCreateAckData.self, timeout: 200)
-        let created = ack.profile
+        let id = ProfileNaming.id(for: name)
+        let had = profiles.contains { $0.profile_id == id }
+        let shown = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let created: ProfileData
+        do {
+            let ack = try await changeAgents(
+                type: "profile.create",
+                data: ProfileCreateData(name: name, description: (trimmed?.isEmpty ?? true) ? nil : trimmed),
+                reply: ProfileCreateAckData.self, wait: Self.createWait, name: shown, verb: "created",
+                happened: { !had && profiles.contains { $0.profile_id == id } })
+            guard let made = ack?.profile ?? profiles.first(where: { $0.profile_id == id }) else {
+                throw HostError(code: Self.agentUnsure, reason: "\(shown) was created, but isn't in the list yet.")
+            }
+            created = made
+        } catch let unsure as HostError where unsure.code == Self.agentUnsure {
+            if !had { lateAgents.insert(id) }  // switched on if it turns up after all
+            throw unsure
+        }
         if !profiles.contains(where: { $0.profile_id == created.profile_id }) {
             profiles.append(created)
         }
@@ -1327,15 +1483,26 @@ public final class GatewayClient: ObservableObject {
     }
 
     /// Deletes an agent on the host. The host backs it up first and refuses `default`.
-    /// Returns the backup's location on the host.
+    /// `quietly`: the caller says itself which agent was switched on when none was left (else it's `news`).
     @discardableResult
-    public func deleteProfile(_ profileId: String) async throws -> String {
-        let ack = try await request(
+    public func deleteProfile(_ profileId: String, quietly: Bool = false) async throws -> DeletedAgent {
+        deletingQuietly = quietly
+        defer { deletingQuietly = false }
+        let wasOnlyOne = enabledProfiles.map(\.profile_id) == [profileId]
+        let ack = try await changeAgents(
             type: "profile.delete",
             data: ProfileDeleteData(profile_id: profileId, confirm: profileId),
-            reply: ProfileDeleteAckData.self, timeout: 200)
+            reply: ProfileDeleteAckData.self, wait: Self.deleteWait, name: agentName(profileId), verb: "deleted",
+            happened: { !profiles.contains { $0.profile_id == profileId } })
         applyProfiles(profiles.filter { $0.profile_id != profileId })
-        return ack.backup
+        return DeletedAgent(backup: ack?.backup, turnedOn: wasOnlyOne ? enabledProfiles.first : nil)
+    }
+
+    /// An agent that was deleted: where its backup is on the instance (nil when that answer was lost; without
+    /// a backup nothing is deleted), and the agent switched on because it was the only one.
+    public struct DeletedAgent: Equatable, Sendable {
+        public let backup: String?
+        public let turnedOn: ProfileData?
     }
 
     private func request<T: Codable, R: Codable>(type: String, profileId: String? = nil, data: T,
@@ -1418,11 +1585,14 @@ public final class GatewayClient: ObservableObject {
         )
     }
 
-    /// Sends `text` to the active profile. The message appears in the timeline straight
+    /// Sends `text` to `chat` (the open one when not given). The message appears in the timeline straight
     /// away; a failed send is marked on that bubble instead of dropping the connection.
     public func sendMessage(_ text: String, files: [ChatFile] = [], voice: VoiceDetails? = nil,
                             handsFree: Bool = false, about: ArtifactCard? = nil,
-                            review: [ReviewComment]? = nil, heard: String? = nil) async {
+                            review: [ReviewComment]? = nil, heard: String? = nil, to chat: String? = nil) async {
+        let chat = chat ?? activeProfileId
+        // Nothing goes to a deleted group.
+        if GroupData.isKey(chat), group(for: chat) == nil { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !files.isEmpty || review?.isEmpty == false,
               let instanceId = savedHost?.instanceId else {
@@ -1432,18 +1602,18 @@ public final class GatewayClient: ObservableObject {
             // Offline: kept on the phone and sent once connected (voice notes and files need the
             // connection to upload, so they aren't queued).
             guard files.isEmpty, voice == nil, !handsFree else { return }
-            let envelope = Self.makeChatSendEnvelope(text: trimmed, instanceId: instanceId, profileId: activeProfileId,
+            let envelope = Self.makeChatSendEnvelope(text: trimmed, instanceId: instanceId, profileId: chat,
                                                      about: about?.artifact_id, review: review)
-            timeline.addOutgoing(id: envelope.id, profileId: activeProfileId, text: trimmed, about: about, review: review)
+            timeline.addOutgoing(id: envelope.id, profileId: chat, text: trimmed, about: about, review: review)
             queuedSends.append(envelope)
             return
         }
 
-        let envelope = Self.makeChatSendEnvelope(text: trimmed, instanceId: instanceId, profileId: activeProfileId,
+        let envelope = Self.makeChatSendEnvelope(text: trimmed, instanceId: instanceId, profileId: chat,
                                                  files: files.isEmpty ? nil : files.map(\.file_id), voice: voice,
                                                  handsFree: handsFree, about: about?.artifact_id, review: review,
                                                  heard: heard)
-        timeline.addOutgoing(id: envelope.id, profileId: activeProfileId, text: trimmed,
+        timeline.addOutgoing(id: envelope.id, profileId: chat, text: trimmed,
                              files: files.isEmpty ? nil : files, voice: voice, about: about, review: review)
 
         do {
@@ -1568,12 +1738,13 @@ public final class GatewayClient: ObservableObject {
     /// Sends a recording as a voice note: uploaded, then sent with its length and waveform;
     /// Hermes transcribes it (docs/voice.md). Throws if the upload fails.
     public func sendVoiceNote(at recording: URL, duration: Double, waveform: [Double],
-                              handsFree: Bool = false) async throws {
-        let profileId = activeProfileId
+                              handsFree: Bool = false, to chat: String? = nil) async throws {
+        let profileId = chat ?? activeProfileId
         let file = try await uploadFile(at: recording, name: recording.lastPathComponent, mime: "audio/mp4", to: profileId)
-        guard profileId == activeProfileId else { return }
+        // A call's words are only for the chat it's in; a voice note goes where it was recorded.
+        guard !handsFree || profileId == activeProfileId else { return }
         await sendMessage("", files: [file], voice: VoiceDetails(duration: duration, waveform: waveform),
-                          handsFree: handsFree)
+                          handsFree: handsFree, to: profileId)
     }
 
     // MARK: - Hearing replies (docs/voice.md §2)
@@ -2316,6 +2487,7 @@ public final class GatewayClient: ObservableObject {
             applyGroups(envelope.data.groups)
         case "profiles.changed":
             guard let envelope = try? decoder.decode(Envelope<ProfilesChangedData>.self, from: data) else { return }
+            agentListArrived(changing: envelope.data.profile_op_running)
             applyProfiles(envelope.data.profiles)
         case "chat.deleted":
             // Deleted on another phone (docs/continuity.md).

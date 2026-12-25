@@ -27,6 +27,8 @@ from typing import Awaitable, Callable, Optional, Sequence
 from .profiles import DEFAULT_PROFILE_ID, discover_profiles
 from .store import Store
 
+# Each hermes command's limit. Creating runs one, deleting two (the backup, then the delete): the app waits
+# longer than that (GatewayClient.createWait / deleteWait), so change them together.
 CLI_TIMEOUT_SECONDS = 180.0
 MAX_NAME_LENGTH = 64
 BACKUP_DIR = Path("lekora-backups") / "profiles"

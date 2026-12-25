@@ -640,6 +640,8 @@ final class FakeHost: @unchecked Sendable {
 
     /// Group chats (docs/group-chats.md), as the host lists them.
     var groups: [[String: Any]] = []
+    /// `group.details`: Writer has said something, on a model whose price Hermes doesn't know.
+    var partialCost = false
 
     /// Another phone changed the groups.
     func announceGroups() {
@@ -801,6 +803,21 @@ final class FakeHost: @unchecked Sendable {
     var failNextDelete = false
     /// Set to stop answering profile.create (to test the phone's timeout and disconnect handling).
     var ignoreCreates = false
+    /// The same for profile.delete.
+    var ignoreDeletes = false
+    /// What the instance says about an agent being created or deleted right now; nil acts like an older plugin.
+    var agentsChanging: Bool? = false
+    /// Refuses to save the user's name.
+    var failUserName = false
+
+    /// The connection drops; the host keeps running, so the app can come straight back.
+    func dropConnections() {
+        lock.lock()
+        let open = connections
+        connections.removeAll()
+        lock.unlock()
+        open.forEach { $0.cancel() }
+    }
 
     /// Streams a reply like the plugin does: typing, growing drafts, then the saved message
     /// linked to the draft. `seal: false` leaves it as a draft (a turn that ends unsealed).
@@ -849,7 +866,9 @@ final class FakeHost: @unchecked Sendable {
     func broadcastProfiles() {
         lock.lock(); let open = connections; lock.unlock()
         for connection in open where connection.state == .ready {
-            send(type: "profiles.changed", data: ["profiles": profiles], on: connection)
+            var data: [String: Any] = ["profiles": profiles]
+            if let agentsChanging { data["profile_op_running"] = agentsChanging }
+            send(type: "profiles.changed", data: data, on: connection)
         }
     }
 
@@ -969,6 +988,7 @@ final class FakeHost: @unchecked Sendable {
             if let helloEndpoints { ack["endpoints"] = helloEndpoints }
             if let statusUpdates { ack["status_updates"] = statusUpdates }
             if let continuityAllowed { ack["continuity_allowed"] = continuityAllowed }
+            if let agentsChanging { ack["profile_op_running"] = agentsChanging }
             send(type: "hello.ack", id: id, data: ack, on: connection)
             for event in replay {
                 send(type: "chat.message", data: legacyHello ? ["seq": event.seq, "role": event.role, "text": event.text] : messageData(event),
@@ -1009,6 +1029,10 @@ final class FakeHost: @unchecked Sendable {
                  profileId: message["profile_id"] as? String, on: connection)
 
         case "user.name.set":
+            if failUserName {
+                send(error: "UNAVAILABLE", reason: "The disk is full.", id: id, on: connection, close: false)
+                return
+            }
             userName = data["name"] as? String ?? ""
             send(type: "user.name.set.result", id: id, data: ["user_name": userName ?? ""], on: connection)
 
@@ -1210,7 +1234,7 @@ final class FakeHost: @unchecked Sendable {
                 "members": [["profile_id": "coder", "model": "openrouter/fast-model", "title": "Launch plan",
                              "usage": ["input_tokens": 12000, "output_tokens": 2100, "context_tokens": 6000,
                                        "context_length": 200000, "cost_usd": 0.12]],
-                            ["profile_id": "writer", "usage": [:]]],
+                            ["profile_id": "writer", "usage": partialCost ? ["input_tokens": 300, "output_tokens": 40] : [:]]],
                 "totals": ["cost_usd": 0.12, "input_tokens": 12000, "output_tokens": 2100]], on: connection)
         case "group.start":
             let members = [data["from"] as? String ?? ""] + (data["members"] as? [String] ?? [])
@@ -1280,6 +1304,7 @@ final class FakeHost: @unchecked Sendable {
             broadcastProfiles()
 
         case "profile.delete":
+            if ignoreDeletes { return }
             let profileId = data["profile_id"] as? String ?? ""
             if profileId == "default" {
                 send(error: "CANNOT_DELETE_DEFAULT", reason: "The default agent can't be deleted", id: id, on: connection, close: false)

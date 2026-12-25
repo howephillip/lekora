@@ -14,26 +14,36 @@ public struct ChooseProfilesView: View {
     public let mode: Mode
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Setup's choice until Continue. Manage Agents shows what the phone has now.
-    @State private var selected: Set<String>
     @State private var addingAgent = false
     /// The agent whose delete question is up.
     @State private var pendingDelete: String?
     @State private var deleting: ProfileData?
-    @State private var failure: String?
+    @State private var failure: AgentChoice.Failure?
     @State private var explainingDefault: ProfileData?
     @State private var toast: LKToast?
     @State private var switched = 0
-    /// What the agents call you (setup only; later from Your Name in the side menu).
-    @State private var userName: String
+    /// Continue is saving your name, or why it couldn't.
+    @State private var savingName = false
+    @State private var nameProblem: String?
 
     public init(gateway: GatewayClient, mode: Mode) {
         self.gateway = gateway
         self.mode = mode
-        _userName = State(initialValue: gateway.userName ?? "")
-        // Setup starts with everything on.
+    }
+
+    /// Setup's choice and name until Continue, kept by the gateway so a dropped connection doesn't lose them.
+    /// Starts with everything on. (Manage Agents shows what the phone has now.)
+    private var draft: GatewayClient.SetupDraft {
+        if let kept = gateway.setupDraft { return kept }
         let current = gateway.enabledProfiles.map(\.profile_id)
-        _selected = State(initialValue: Set(current.isEmpty ? gateway.profiles.map(\.profile_id) : current))
+        return .init(name: gateway.userName ?? "", selected: Set(current.isEmpty ? gateway.profiles.map(\.profile_id) : current))
+    }
+
+    private func changeDraft(_ change: (inout GatewayClient.SetupDraft) -> Void) {
+        guard mode == .setup else { return }
+        var now = draft
+        change(&now)
+        gateway.setupDraft = now
     }
 
     private var instanceName: String { gateway.savedHost?.instanceName ?? "Hermes" }
@@ -45,7 +55,7 @@ public struct ChooseProfilesView: View {
 
     /// The agents that are on; only ones that still exist count.
     private var chosen: Set<String> {
-        mode == .setup ? selected.intersection(gateway.profiles.map(\.profile_id)) : Set(gateway.enabledProfiles.map(\.profile_id))
+        mode == .setup ? draft.selected.intersection(gateway.profiles.map(\.profile_id)) : Set(gateway.enabledProfiles.map(\.profile_id))
     }
 
     public var body: some View {
@@ -60,14 +70,20 @@ public struct ChooseProfilesView: View {
             .sensoryFeedback(.selection, trigger: switched)
             .sheet(isPresented: $addingAgent) {
                 AddAgentView(gateway: gateway, instanceName: instanceName) { created in
-                    selected.insert(created.profile_id)
+                    changeDraft { $0.selected.insert(created.profile_id) }
                     toast = LKToast(text: "\(created.name) is ready")
                 }
             }
-            .alert("Couldn't Delete the Agent", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+            .alert(failure?.title ?? "", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: {
-                Text(failure ?? "")
+                Text(failure?.words ?? "")
+            }
+            .alert("Couldn't Save Your Name", isPresented: Binding(get: { nameProblem != nil }, set: { if !$0 { nameProblem = nil } })) {
+                Button("Try Again") { finishSetup() }
+                Button("Continue Without It", role: .cancel) { gateway.chooseProfiles(Array(chosen)) }
+            } message: {
+                Text("\(nameProblem ?? "") You can also set it later with Your Name in the side menu.")
             }
             .alert("\(explainingDefault?.name ?? "It") Can't Be Deleted",
                    isPresented: Binding(get: { explainingDefault != nil }, set: { if !$0 { explainingDefault = nil } })) {
@@ -76,11 +92,16 @@ public struct ChooseProfilesView: View {
                 Text(AgentChoice.whyDefaultStays)
             }
             .overlay {
-                if let deleting { LKBlockingProgress("Backing up and deleting \(deleting.name)…") }
+                if let deleting { LKBlockingProgress(gateway.checkingAgents ? AgentChoice.checking : "Backing up and deleting \(deleting.name)…") }
             }
             .interactiveDismissDisabled(deleting != nil)
         }
         .tint(LK.Palette.accent)
+        .onAppear { if gateway.setupDraft == nil { changeDraft { _ in } } }
+        // The connection blinked during setup: straight back, with everything as it was.
+        .task(id: gateway.state == .disconnected) {
+            if mode == .setup, gateway.state == .disconnected { await gateway.resumeSavedSession() }
+        }
     }
 
     // MARK: - The two pages
@@ -88,6 +109,9 @@ public struct ChooseProfilesView: View {
     private var setupPage: some View {
         LKPage {
             hero
+            if !isConnected {
+                LKNotice(.info, "Not connected to \(instanceName). Lekora is trying again; what you choose here is kept.")
+            }
             // Asked once here; an instance that already knows you fills it in.
             if gateway.userName != nil { nameCard }
             agentsHeading
@@ -101,11 +125,8 @@ public struct ChooseProfilesView: View {
         }
         .animation(LK.Motion.respecting(reduceMotion, LK.Motion.appear), value: gateway.profiles.map(\.profile_id))
         .lkBottomBar {
-            LKPrimaryButton(chosen.isEmpty ? "Turn On at Least One" : "Continue") {
-                gateway.chooseProfiles(Array(chosen))
-                saveUserName()
-            }
-            .disabled(chosen.isEmpty)
+            LKPrimaryButton(savingName ? "Saving…" : chosen.isEmpty ? "Turn On at Least One" : "Continue") { finishSetup() }
+                .disabled(chosen.isEmpty || savingName || deleting != nil)
         }
     }
 
@@ -156,7 +177,7 @@ public struct ChooseProfilesView: View {
     private var nameCard: some View {
         VStack(alignment: .leading, spacing: LK.Spacing.sm) {
             Text("What should your agents call you?").font(LK.Typography.headline)
-            TextField("Your name", text: $userName)
+            TextField("Your name", text: Binding(get: { draft.name }, set: { name in changeDraft { $0.name = name } }))
                 .font(LK.Typography.title)
                 #if os(iOS)
                 .textContentType(.givenName)
@@ -225,7 +246,7 @@ public struct ChooseProfilesView: View {
 
     /// Setup waits for Continue; Manage Agents counts straight away, and one agent always stays.
     private func apply(_ now: Set<String>) {
-        guard mode == .edit else { selected = now; switched += 1; return }
+        guard mode == .edit else { changeDraft { $0.selected = now }; switched += 1; return }
         guard !now.isEmpty else {
             toast = LKToast(text: "At least one agent stays on this iPhone")
             return
@@ -234,10 +255,21 @@ public struct ChooseProfilesView: View {
         switched += 1
     }
 
-    private func saveUserName() {
-        let name = userName.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        guard mode == .setup, let current = gateway.userName, name != current else { return }
-        Task { try? await gateway.setUserName(name) }
+    /// Continue: your name first (if it changed), then on to the chats. Stays here if the name wasn't saved.
+    private func finishSetup() {
+        LKKeyboard.dismiss()
+        let name = draft.name.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard let current = gateway.userName, name != current else { return gateway.chooseProfiles(Array(chosen)) }
+        savingName = true
+        Task {
+            defer { savingName = false }
+            do {
+                try await gateway.setUserName(name)
+                gateway.chooseProfiles(Array(chosen))
+            } catch {
+                nameProblem = error.localizedDescription
+            }
+        }
     }
 
     private func delete(_ profile: ProfileData) {
@@ -245,11 +277,15 @@ public struct ChooseProfilesView: View {
         Task {
             defer { deleting = nil }
             do {
-                try await gateway.deleteProfile(profile.profile_id)
-                selected.remove(profile.profile_id)
-                toast = LKToast(text: "\(profile.name) is deleted. A backup is on \(instanceName).")
+                let deleted = try await gateway.deleteProfile(profile.profile_id, quietly: true)
+                var turnedOn = deleted.turnedOn
+                if mode == .setup, chosen.isEmpty, let next = GatewayClient.standIn(among: gateway.profiles.map(\.profile_id)) {
+                    changeDraft { $0.selected = [next] }
+                    turnedOn = gateway.profiles.first { $0.profile_id == next }
+                }
+                toast = LKToast(text: AgentChoice.deleted(profile.name, on: instanceName, turnedOn: turnedOn?.name))
             } catch {
-                failure = error.localizedDescription
+                failure = AgentChoice.Failure("Couldn't Delete the Agent", error)
             }
         }
     }
@@ -343,6 +379,25 @@ enum AgentChoice {
         "This deletes the \(name) agent on \(instance), including its settings, memory and chats. A backup is saved on the Hermes instance first."
     }
 
+    /// While the agent list settles what became of a create or delete whose answer was lost.
+    static let checking = "Lost the connection; checking…"
+
+    /// What went wrong, in an alert (at large text a note on the page would be off screen).
+    struct Failure: Equatable {
+        let title: String
+        let words: String
+
+        init(_ title: String, _ error: Error) {
+            self.title = (error as? HostError)?.code == GatewayClient.agentUnsure ? "Can't Tell Yet" : title
+            words = error.localizedDescription
+        }
+    }
+
+    /// Nothing is ever deleted without its backup, so there is one.
+    static func deleted(_ name: String, on instance: String, turnedOn: String?) -> String {
+        "\(name) is deleted. A backup is on \(instance)." + (turnedOn.map { " " + GatewayClient.standInWords($0) } ?? "")
+    }
+
     static func heading(on: Int, of all: Int) -> String {
         all > 1 && on == all ? "All \(all) on This iPhone" : all > 1 ? "\(on) of \(all) on This iPhone" : "On This iPhone"
     }
@@ -356,7 +411,7 @@ enum AgentChoice {
     static func addButton(name: String, taken: [String]) -> (title: String, ready: Bool) {
         let id = ProfileNaming.id(for: name)
         if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return ("Give It a Name", false) }
-        if id.isEmpty { return ("Use Letters or Numbers", false) }
+        if id.isEmpty { return ("Use A–Z or Numbers", false) }
         if taken.contains(id) { return ("That Name Is Taken", false) }
         return ("Create Agent", true)
     }
@@ -374,7 +429,7 @@ struct AddAgentView: View {
     @State private var name = ""
     @State private var purpose = ""
     @State private var creating = false
-    @State private var failure: String?
+    @State private var failure: AgentChoice.Failure?
 
     private var profileId: String { ProfileNaming.id(for: name) }
     private var ids: [String] { gateway.profiles.map(\.profile_id) }
@@ -420,8 +475,6 @@ struct AddAgentView: View {
 
                 if !isConnected {
                     LKNotice(.info, "Not connected to \(instanceName). You can add an agent once Lekora can reach it.")
-                } else if let failure {
-                    LKNotice(.warning, failure)
                 }
                 LKSectionNote("It starts with the same model, keys, personality and skills as your default agent, so it works straight away. You can change them later.")
             }
@@ -442,8 +495,13 @@ struct AddAgentView: View {
             }
             .overlay {
                 if creating {
-                    LKBlockingProgress("Creating \(name.trimmingCharacters(in: .whitespaces))…")
+                    LKBlockingProgress(gateway.checkingAgents ? AgentChoice.checking : "Creating \(name.trimmingCharacters(in: .whitespaces))…")
                 }
+            }
+            .alert(failure?.title ?? "", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(failure?.words ?? "")
             }
             .interactiveDismissDisabled(creating)
         }
@@ -476,7 +534,7 @@ struct AddAgentView: View {
                 onCreated(created)
                 dismiss()
             } catch {
-                failure = error.localizedDescription
+                failure = AgentChoice.Failure("Couldn't Create the Agent", error)
             }
         }
     }

@@ -22,10 +22,15 @@ public struct WalkingSkeletonPingView: View {
 
     /// A group chat (docs/group-chats.md): one-to-one controls (voice, calls, model) don't apply.
     private var group: GroupData? {
-        gateway.group(for: gateway.activeProfileId)
+        // Just deleted: as it was, until this chat has closed (it never looks like a one-to-one chat).
+        gateway.group(for: gateway.activeProfileId) ?? (gateway.activeGroupIsGone ? lastGroup : nil)
     }
 
-    @State private var editingGroup = false
+    @State private var lastGroup: GroupData?
+    /// The group whose page is open. As it was when opened, so the page never goes blank under your edits.
+    @State private var editingGroup: GroupData?
+    /// The chat the text in the message bar was written for: it's only ever sent there.
+    @State private var draftChat: String?
     /// Agents @mentioned in a one-to-one chat: offered a group with them (owner, 2026-11-20).
     @State private var groupOffer: [String]?
     @State private var startingGroup = false
@@ -208,6 +213,7 @@ public struct WalkingSkeletonPingView: View {
     }
 
     private var canSend: Bool {
+        guard !gateway.activeGroupIsGone else { return false }
         // Offline, text still goes: it waits on the phone and is sent once connected.
         if !isConnected { return gateway.canWorkOffline && attachments.isEmpty && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         return !uploading
@@ -334,7 +340,7 @@ public struct WalkingSkeletonPingView: View {
                         // other agents have unread replies (docs/agents-home.md). In here, not a bar item of
                         // its own: on a small iPhone that left the agent no room, and iOS hid it.
                         if unreadOthers > 0 { unreadBadge }
-                        Button { if group != nil { editingGroup = true } else { showingSettings = true } } label: {
+                        Button { if let group { editingGroup = group } else { showingSettings = true } } label: {
                             ChatHeaderTitle(gateway: gateway, profileName: profileName, computer: computerName, connection: subtitle,
                                             working: activity != nil, unread: unreadOthers)
                         }
@@ -360,11 +366,19 @@ public struct WalkingSkeletonPingView: View {
                 updateVisibility()
                 if !restoredDraft {  // once: a later onAppear must not bring back sent text
                     restoredDraft = true
+                    draftChat = gateway.activeProfileId
                     draft = gateway.drafts[gateway.activeProfileId] ?? ""
                 }
             }
             .onChange(of: draft) { _, text in
-                gateway.drafts[gateway.activeProfileId] = text.isEmpty ? nil : text
+                gateway.drafts[draftChat ?? gateway.activeProfileId] = text.isEmpty ? nil : text
+            }
+            .onChange(of: gateway.activeProfileId) { _, _ in swapDraft() }
+            .onChange(of: gateway.group(for: gateway.activeProfileId), initial: true) { _, now in
+                if let now { lastGroup = now }
+            }
+            .onChange(of: gateway.activeGroupIsGone) { _, gone in
+                if gone { editingGroup = nil }
             }
             // This agent's commands; again once connected, if the chat opened offline.
             .task(id: "\(gateway.activeProfileId)|\(isConnected)") {
@@ -386,8 +400,8 @@ public struct WalkingSkeletonPingView: View {
             } message: {
                 Text("A group chat with them that starts with your recent messages here (up to 5). This chat stays as it is.")
             }
-            .sheet(isPresented: $editingGroup) {
-                if let group { GroupEditorView(gateway: gateway, group: group) }
+            .sheet(item: $editingGroup) { opened in
+                GroupEditorView(gateway: gateway, group: gateway.group(for: opened.key) ?? opened)
             }
             .sheet(isPresented: $showingSettings) {
                 ChatSettingsView(gateway: gateway, profileId: gateway.activeProfileId, agentName: profileName)
@@ -879,9 +893,10 @@ public struct WalkingSkeletonPingView: View {
         guard let note = recorder.takeDraft() else { return }
         isAtBottom = true
         scrollToBottom(animated: true)
+        let chat = gateway.activeProfileId
         Task {
             do {
-                try await gateway.sendVoiceNote(at: note.url, duration: note.duration, waveform: note.waveform)
+                try await gateway.sendVoiceNote(at: note.url, duration: note.duration, waveform: note.waveform, to: chat)
             } catch {
                 attachmentProblem = "The voice note didn't send: \(error.localizedDescription)"
             }
@@ -1030,6 +1045,7 @@ public struct WalkingSkeletonPingView: View {
                         attachments[i].progress = nil
                     }
                     attachmentProblem = "\(item.name) didn't upload: \(error.localizedDescription). Tap send to try again."
+                    if profileId != gateway.activeProfileId { attachments = [] }  // not for this chat
                     return
                 }
             }
@@ -1037,17 +1053,17 @@ public struct WalkingSkeletonPingView: View {
             attachments = []
             if draft == text {
                 draft = ""
-                gateway.drafts[profileId] = nil
                 composerID += 1
             }
+            if gateway.drafts[profileId] == text { gateway.drafts[profileId] = nil }
             isAtBottom = true
             scrollToBottom(animated: true)
-            await gateway.sendMessage(text, files: sent)
+            await gateway.sendMessage(text, files: sent, to: profileId)
         }
     }
 
     private func updateVisibility() {
-        gateway.setChatVisible(isOnScreen && scenePhase == .active)
+        gateway.setChatVisible(isOnScreen && scenePhase == .active, open: isOnScreen)
     }
 
     private var unreadBadge: some View {
@@ -1321,7 +1337,7 @@ public struct WalkingSkeletonPingView: View {
                 draft = ""
                 gateway.drafts[from] = nil
                 gateway.switchToProfile(started.key)
-                await gateway.sendMessage(text)
+                await gateway.sendMessage(text, to: started.key)
                 openChat(started.key)
             } catch {
                 attachmentProblem = error.localizedDescription
@@ -1329,22 +1345,36 @@ public struct WalkingSkeletonPingView: View {
         }
     }
 
+    /// The view shows another chat now: what was written stays with the chat it was written for.
+    private func swapDraft() {
+        let now = gateway.activeProfileId
+        guard let was = draftChat, was != now else { return }
+        gateway.drafts[was] = draft.isEmpty ? nil : draft
+        draftChat = now
+        draft = gateway.drafts[now] ?? ""
+        composerID += 1
+        if !uploading { attachments = [] }  // on their way: they go where they were meant to
+        recorder.discard()
+    }
+
     private func sendNow() {
         guard canSend else { return }
+        let chat = gateway.activeProfileId
+        guard draftChat == nil || draftChat == chat else { return swapDraft() }
         if !attachments.isEmpty {
             sendWithAttachments(draft)
             return
         }
         let text = draft
         draft = ""
-        gateway.drafts[gateway.activeProfileId] = nil
+        gateway.drafts[chat] = nil
         // A fresh text box (see composerID), keeping the keyboard up.
         composerID += 1
         DispatchQueue.main.async { inputFocused = true; focusRequests += 1 }
         isAtBottom = true          // you just sent something: show it, and the reply
         scrollToBottom(animated: true)
         Task {
-            await gateway.sendMessage(text)
+            await gateway.sendMessage(text, to: chat)
         }
     }
 }
