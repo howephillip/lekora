@@ -98,7 +98,7 @@ def _even(chunks: Iterator[bytes]) -> Iterator[bytes]:
 def _problem(provider: str, status: int, body: str) -> DirectVoiceError:
     name = LABELS[provider]
     if status in (401, 403):
-        return DirectVoiceError("VOICE_KEY_REFUSED", f"{name} refused the key. Check it in Chat Settings › Voice › Direct Voice.")
+        return DirectVoiceError("VOICE_KEY_REFUSED", f"{name} refused the key. Check it in Chat Settings › Voice.")
     if status == 402:
         return DirectVoiceError("VOICE_NO_CREDIT", f"{name} says the account is out of credit.")
     if status == 404:
@@ -151,7 +151,7 @@ def elevenlabs_speaker(section: dict, key: str, post=post_stream) -> Speak:
     def speak(text: str) -> tuple[int, Iterator[bytes]]:
         voice = section.get("voice_id")
         if not voice:
-            raise DirectVoiceError("VOICE_NOT_CHOSEN", "Choose an ElevenLabs voice in Chat Settings › Voice › Direct Voice.")
+            raise DirectVoiceError("VOICE_NOT_CHOSEN", "Choose an ElevenLabs voice in Chat Settings › Voice.")
         url = f"https://api.elevenlabs.io/v1/text-to-speech/{urllib.request.quote(voice)}/stream?output_format=pcm_{SAMPLE_RATE}"
         _, chunks = post("elevenlabs", url, {"xi-api-key": key},
                          {"text": text, "model_id": section.get("model_id") or DEFAULTS["elevenlabs"]["model_id"]})
