@@ -143,6 +143,39 @@ final class HearingRepliesTests: XCTestCase {
         XCTAssertEqual(tools.toolsets.first { $0.key == "kanban" }?.enabled, true)
     }
 
+    /// Tools in plain words, by what they're for (docs/agent-tools.md).
+    func testToolsInPlainWords() {
+        func set(_ key: String, _ label: String, _ on: Bool, _ words: String? = "") -> AgentToolset {
+            AgentToolset(key: key, label: label, description: words, enabled: on)
+        }
+        let sets = [set("web", "🔍 Web Search & Scraping", true, "web_search, web_extract"), set("terminal", "💻 Terminal & Processes", false),
+                    set("file", "📁 File Operations", true), set("weather", "🔌 Weather", false, "Forecasts")]
+        let groups = AgentToolsList.groups(sets, pending: ["terminal": true])
+        XCTAssertEqual(groups.map(\.group.rawValue), ["Find Things Out", "Use Your Hermes Instance", "More"], "no empty parts")
+        XCTAssertEqual(groups[0].tools.first?.words, "Looks things up online")
+        XCTAssertEqual(groups[1].tools.map(\.title), ["Terminal", "Files"], "Hermes' order")
+        XCTAssertEqual(groups[1].tools.map(\.on), [true, true], "switched just now: shown straight away")
+        XCTAssertEqual(groups[2].tools.first?.title, "Weather", "a plugin's own tools keep Hermes' words")
+        XCTAssertEqual(groups[2].tools.first?.words, "Forecasts")
+        XCTAssertEqual(AgentToolsList.withoutEmoji("X (Twitter) Search"), "X (Twitter) Search")
+        XCTAssertEqual(AgentToolsList.withoutEmoji("🖱️  Computer Use"), "Computer Use")
+    }
+
+    /// "Same as Telegram", and Undo.
+    func testCopyingAnotherAppsTools() {
+        let sets = [("web", true), ("file", false), ("kanban", false), ("tts", true)].map {
+            AgentToolset(key: $0.0, label: $0.0, description: nil, enabled: $0.1)
+        }
+        let changes = AgentToolsList.changes(toMatch: ["file", "kanban", "web", "not_here"], from: sets)
+        XCTAssertEqual(changes, ["file": true, "kanban": true, "tts": false], "only what differs, only tools it has")
+        let after = sets.map { AgentToolset(key: $0.key, label: $0.label, description: nil, enabled: changes[$0.key] ?? $0.enabled) }
+        XCTAssertTrue(AgentToolsList.changes(toMatch: ["file", "kanban", "web"], from: after).isEmpty)
+        let undo = changes.mapValues { !$0 }
+        XCTAssertEqual(after.map { undo[$0.key] ?? $0.enabled }, sets.map(\.enabled), "Undo puts it back")
+        XCTAssertEqual(["telegram", "cli", "api_server", "whatsapp", "home_assistant"].map(AgentToolsList.appName),
+                       ["Telegram", "Terminal", "Other Hermes Apps", "WhatsApp", "Home Assistant"])
+    }
+
     /// Direct voice (docs/voice.md §4): settings, a sample, and streamed sound.
     @MainActor
     func testDirectVoiceSettingsSampleAndStream() async throws {

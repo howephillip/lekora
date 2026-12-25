@@ -1037,11 +1037,11 @@ final class FakeHost: @unchecked Sendable {
             let action = data["action"] as? String ?? ""
             send(type: "settings.action.result", id: id, data: ["action": action, "command": "/\(action)"],
                  profileId: message["profile_id"] as? String, on: connection)
-            if action == "new", asksBeforeNewChat {  // Hermes' "Confirm /new" card
+            if ["new", "undo"].contains(action), asksBeforeNewChat {  // Hermes' "Confirm /…" card
                 let seq = (history.map(\.seq).max() ?? 0) + 1
-                cards[seq] = ["kind": "confirm", "id": "c_new\(seq)", "status": "pending", "title": "/new",
+                cards[seq] = ["kind": "confirm", "id": "c_new\(seq)", "status": "pending", "title": "/\(action)",
                               "description": "This starts a fresh session.", "choices": ["once", "always", "cancel"]]
-                history.append((seq: seq, role: "confirm", text: "/new", profile: message["profile_id"] as? String ?? "default"))
+                history.append((seq: seq, role: "confirm", text: "/\(action)", profile: message["profile_id"] as? String ?? "default"))
                 broadcast(seq: seq)
             }
 

@@ -6,9 +6,15 @@ Owner's report (2026-11-12): agents in Lekora chats said they lacked tools they 
 Lekora chats are their own Hermes platform, `lekora`. Hermes resolves each platform's tools from `platform_toolsets.<platform>` in the agent's `config.yaml`; with nothing saved for `lekora`, it uses the plugin-platform default bundle (Hermes' core tools), which leaves out **default-off** toolsets such as `kanban` and `x_search`. An agent's choices for Telegram, the CLI or the API server don't carry over to a new platform.
 
 ## What the app does
-- Chat Settings › **Tools in Lekora Chats**: every Hermes toolset (built in and plugin ones), on or off for this agent's Lekora chats, as Hermes resolves them (read back from Hermes, not guessed). **Same as Telegram** (or any other platform with a saved list) copies that list.
+- Chat Settings › **Tools**: every Hermes toolset (built in and plugin ones), on or off for this agent's Lekora chats, as Hermes resolves them (read back from Hermes, not guessed). **Same as Telegram** (or any other platform with a saved list) copies that list.
 - A change runs Hermes' own command, `hermes -p <agent> tools enable|disable <toolsets> --platform lekora`, which writes only Lekora's own platform entry (`platform_toolsets.lekora` and Hermes' bookkeeping for it). The agent's `config.yaml` is backed up first to `<Hermes>/lekora-backups/config/<agent>/` (rule 8); no backup, no change. Afterwards the tools are read back from Hermes and anything that didn't apply is reported.
 - Nothing else is written; no other platform's tools are touched.
+
+## The page (2026-12-24)
+- **At the top:** how many are on ("15 of 27 on"), and a button for each other app with its own set: Same as Telegram. A tick means it's the same already. Copying doesn't ask; **Undo** puts back what was on.
+- **Artifacts and Files:** Lekora's own tools (artifact cards, sending you files), through its lekora-tools skill, so they work for every agent; off turns that skill off. If the agent doesn't have it yet, it says when it comes.
+- **The switches,** in plain words with a line each, by what they're for: Find Things Out, Stay on Top of Things, Make and Speak, Use Your Hermes Instance, More. Tools Lekora doesn't know (from a plugin) are under More with Hermes' own name.
+- A switch moves straight away. If Hermes couldn't do it, it goes back and says why.
 
 ## About the "api_server toolset provisioning" brief (2026-11-12)
 That brief attributes `platform_toolsets.api_server` / `known_builtin_toolsets.api_server` writes on the owner's Pi to Lekora. Lekora's code never writes those keys:
@@ -21,7 +27,7 @@ That brief attributes `platform_toolsets.api_server` / `known_builtin_toolsets.a
 `protocol.md` §14.
 
 ## Tests
-`plugin/tests/test_agent_tools.py`: changes go through Hermes after a backup and only for the `lekora` platform; nothing to change writes nothing; a change that didn't stick is reported; unknown toolsets and failed backups change nothing; the requests over the connection. App: `HearingRepliesTests` (tools get and set).
+`plugin/tests/test_agent_tools.py`: changes go through Hermes after a backup and only for the `lekora` platform; nothing to change writes nothing; a change that didn't stick is reported; unknown toolsets and failed backups change nothing; the requests over the connection. App: `HearingRepliesTests` (tools get and set; plain words and parts; copying another app's set and undoing it).
 
 ## Fix (owner, 2026-11-13): tools for every agent
 Tools couldn't be turned on for any agent but the default one. Hermes' `hermes -p <agent> tools …` command only knows the "lekora" platform in profiles where the Lekora plugin is switched on, which is only the default profile (it answered "Unknown platform 'lekora'"). The plugin now saves with Hermes' own tools code instead (the same save that command makes: `platform_toolsets.lekora` in that agent's `config.yaml`, after the same backup), which works for every agent (rule 5). Checked on the owner's Pi against a copy of Carl's settings.

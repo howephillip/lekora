@@ -447,6 +447,7 @@ private struct LKFactLabel: View {
             }
             Image(systemName: glyph).font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
         }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // words stay whole
         .foregroundStyle(.primary)
         .frame(minHeight: 48)
         .contentShape(Rectangle())
@@ -464,27 +465,31 @@ struct LKToggleRow: View {
     let title: String
     let symbol: String
     var words: String?
+    /// Its icon and switch (amber for something risky that's on).
+    var tint: Color
     @Binding var isOn: Bool
     @ScaledMetric(relativeTo: .body) private var iconWidth: CGFloat = 24
 
-    init(_ title: String, _ symbol: String, words: String? = nil, isOn: Binding<Bool>) {
+    init(_ title: String, _ symbol: String, words: String? = nil, tint: Color = LK.Palette.accent, isOn: Binding<Bool>) {
         self.title = title
         self.symbol = symbol
         self.words = words
+        self.tint = tint
         self._isOn = isOn
     }
 
     var body: some View {
         Toggle(isOn: $isOn) {
             HStack(spacing: LK.Spacing.md) {
-                Image(systemName: symbol).foregroundStyle(LK.Palette.accent).frame(width: iconWidth)
+                Image(systemName: symbol).foregroundStyle(tint).frame(width: iconWidth)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                     if let words { Text(words).font(LK.Typography.caption).foregroundStyle(.secondary) }
                 }
             }
         }
-        .tint(LK.Palette.accent)
+        .tint(tint)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // words stay whole
         .padding(.vertical, 8)
         .frame(minHeight: 48)
     }
@@ -505,7 +510,7 @@ struct LKToastView: View {
 
     var body: some View {
         HStack(spacing: LK.Spacing.md) {
-            Text(toast.text).font(LK.Typography.subheadline.weight(.medium)).lineLimit(3)
+            Text(toast.text).font(LK.Typography.subheadline.weight(.medium)).lineLimit(6)
             if let undo = toast.undo {
                 Button(action: undo) {
                     Text("Undo").font(LK.Typography.subheadline.weight(.bold)).foregroundStyle(LK.Palette.accent)
@@ -516,9 +521,10 @@ struct LKToastView: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 13)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         // Solid enough to read over cards.
-        .background(LK.Canvas.card.opacity(0.92), in: Capsule())
-        .overlay { Capsule().strokeBorder(.quaternary, lineWidth: 0.5) }
+        .background(LK.Canvas.card.opacity(0.92), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(.quaternary, lineWidth: 0.5) }
         .shadow(color: .black.opacity(0.18), radius: 14, y: 5)
         .padding(.horizontal, LK.Spacing.lg)
         .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -544,7 +550,8 @@ private struct LKToastModifier: ViewModifier {
             }
             .animation(LK.Motion.respecting(reduceMotion, LK.Motion.snap), value: toast)
             .task(id: toast) {
-                guard toast != nil else { return }
+                guard let shown = toast else { return }
+                AccessibilityNotification.Announcement(shown.text).post()
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 guard !Task.isCancelled else { return }
                 toast = nil

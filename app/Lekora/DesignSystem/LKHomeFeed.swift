@@ -89,12 +89,28 @@ public struct LKFeedCard: View {
         public var working: String?
         /// What it needs from you ("Needs your approval").
         public var attention: String?
+        /// What the list is sorted by, at the end of the title instead of the time (which moves under it).
+        public var measure: Measure?
+
+        /// "$0.42", or a speech bubble and "42".
+        public struct Measure: Equatable {
+            public var symbol: String?
+            public var text: String
+            /// For VoiceOver: "42 messages".
+            public var spoken: String
+
+            public init(symbol: String? = nil, text: String, spoken: String) {
+                self.symbol = symbol
+                self.text = text
+                self.spoken = spoken
+            }
+        }
 
         public init(id: String, agentId: String, palette: Int? = nil, members: [String]? = nil,
                     memberPalettes: [String: Int] = [:], agentName: String, title: String, preview: String? = nil,
                     match: AttributedString? = nil, app: String? = nil, source: String? = nil, date: Date? = nil,
                     current: Bool = false, active: Bool = false, unread: Bool = false, working: String? = nil,
-                    attention: String? = nil) {
+                    attention: String? = nil, measure: Measure? = nil) {
             self.id = id
             self.agentId = agentId
             self.palette = palette
@@ -112,6 +128,7 @@ public struct LKFeedCard: View {
             self.unread = unread
             self.working = working
             self.attention = attention
+            self.measure = measure
         }
     }
 
@@ -201,7 +218,18 @@ public struct LKFeedCard: View {
                     .frame(width: 8, height: 8)
                     .accessibilityLabel("New messages")
             }
-            if let date = content.date {
+            if let measure = content.measure {
+                HStack(spacing: 4) {
+                    if let symbol = measure.symbol { Image(systemName: symbol).imageScale(.small).foregroundStyle(.secondary) }
+                    Text(measure.text).monospacedDigit()
+                }
+                .font(LK.Typography.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .fixedSize()
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(measure.spoken)
+            } else if let date = content.date {
                 Text(LKTime.listLabel(date))
                     .font(LK.Typography.footnote)
                     .foregroundStyle(content.unread ? AnyShapeStyle(LK.Palette.accent) : AnyShapeStyle(.secondary))
@@ -265,13 +293,28 @@ public struct LKFeedCard: View {
         }
     }
 
+    @ViewBuilder
     private var appAndTag: some View {
-        HStack(spacing: 5) {
+        if typeSize.isAccessibilitySize {
+            LKFlow(spacing: 8, lineSpacing: 2) { appAndTagPieces }  // whole words, on as many lines as it takes
+        } else {
+            HStack(spacing: 5) { appAndTagPieces }
+        }
+    }
+
+    @ViewBuilder
+    private var appAndTagPieces: some View {
+        Group {
             if let app = content.app {
-                Image(systemName: LKAppGlyph.symbol(for: content.source))
-                    .imageScale(.small)
-                    .accessibilityHidden(true)
-                Text(app).lineLimit(1)
+                HStack(spacing: 5) {
+                    Image(systemName: LKAppGlyph.symbol(for: content.source))
+                        .imageScale(.small)
+                        .accessibilityHidden(true)
+                    Text(app).lineLimit(1)
+                }
+            }
+            if content.measure != nil, let date = content.date {
+                Text((content.app == nil || typeSize.isAccessibilitySize ? "" : "· ") + LKTime.listLabel(date)).lineLimit(1)
             }
             if content.current {
                 currentTag
@@ -510,6 +553,7 @@ public struct LKSearchField: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.tertiary)
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)  // stays inside the field
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
