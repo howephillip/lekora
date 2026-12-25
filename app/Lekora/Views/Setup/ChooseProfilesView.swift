@@ -100,7 +100,8 @@ public struct ChooseProfilesView: View {
         .onAppear { if gateway.setupDraft == nil { changeDraft { _ in } } }
         // The connection blinked during setup: straight back, with everything as it was.
         .task(id: gateway.state == .disconnected) {
-            if mode == .setup, gateway.state == .disconnected { await gateway.resumeSavedSession() }
+            // In its own Task: connecting changes the state, which would cancel this one and the attempt with it.
+            if mode == .setup, gateway.state == .disconnected { Task { await gateway.resumeSavedSession() } }
         }
     }
 

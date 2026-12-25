@@ -83,7 +83,7 @@ struct HandsFreeView: View {
     }
 
     private func findPrompt() {
-        let open = gateway.openPrompt(for: profileId)
+        let open = gateway.callPrompt(for: profileId, keeping: prompt?.id)
         if open != prompt { prompt = open }
     }
 

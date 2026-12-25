@@ -184,7 +184,7 @@ public final class LiveCallSession: ObservableObject {
         self.room = room
         self.roomEvents = events
         try await room.connect(url: url, token: token)
-        try await room.localParticipant.setMicrophone(enabled: true)
+        try await room.localParticipant.setMicrophone(enabled: !muted)
         phase = .listening
     }
 

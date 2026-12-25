@@ -117,6 +117,8 @@ struct ScheduleEditorView: View {
             }
             .sheet(isPresented: $choosingModel) {
                 TaskModelSheet(gateway: gateway, title: "Model for This Job", takesIDs: true, current: form.model.isEmpty ? nil : form.model) {
+                    // The one already chosen, listed by its ID only: its provider stays.
+                    if let choice = $0, choice.provider.isEmpty, choice.model == form.model { return }
                     form.model = $0?.model ?? ""
                     form.provider = $0?.provider ?? ""
                 }

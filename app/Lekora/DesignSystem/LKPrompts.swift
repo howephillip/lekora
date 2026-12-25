@@ -147,8 +147,8 @@ private struct LKApprovalCard: View {
     private var buttons: some View {
         // Side by side, or one under the other when they don't fit (large text).
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: LK.Spacing.sm) { choices }
-            VStack(alignment: .leading, spacing: LK.Spacing.sm) { choices }
+            HStack(spacing: LK.Spacing.md) { choices }
+            VStack(alignment: .leading, spacing: LK.Spacing.lg) { choices }
         }
         .disabled(sending != nil)
         .controlSize(.regular)
@@ -350,8 +350,8 @@ private struct LKConfirmCard: View {
                 }
                 if open {
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: LK.Spacing.sm) { choices }
-                        VStack(alignment: .leading, spacing: LK.Spacing.sm) { choices }
+                        HStack(spacing: LK.Spacing.md) { choices }
+                        VStack(alignment: .leading, spacing: LK.Spacing.lg) { choices }
                     }
                     .disabled(sending != nil)
                 } else {

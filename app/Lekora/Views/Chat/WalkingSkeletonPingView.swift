@@ -358,7 +358,7 @@ public struct WalkingSkeletonPingView: View {
                 Button("Stop and Start New", role: .destructive) { newChat(in: profileId, stoppingWork: true) }
                 Button("Keep Working", role: .cancel) {}
             } message: { _ in
-                Text("A new chat stops what it's doing. This chat stays in Past Chats.")
+                Text("A new chat stops what it's doing. This chat stays in All Chats.")
             }
             // New messages count as read only while the chat is on screen with the app in front.
             .onAppear {
@@ -1089,7 +1089,7 @@ public struct WalkingSkeletonPingView: View {
                 if hasEarlierChats {
                     // Earlier conversations with this agent, folded away (docs/chats.md).
                     Button { showingPastChats = true } label: {
-                        Label("Earlier chats", systemImage: "clock.arrow.circlepath")
+                        Label("All Chats", systemImage: "clock.arrow.circlepath")
                             .font(LK.Typography.footnote.weight(.semibold))
                             .padding(.horizontal, LK.Spacing.md)
                             .padding(.vertical, 6)

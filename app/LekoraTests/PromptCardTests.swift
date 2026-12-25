@@ -70,6 +70,20 @@ final class PromptCardTests: XCTestCase {
         XCTAssertNil(gateway.openPrompt(for: "bruce"))
     }
 
+    /// Hermes gives an answer to the approval waiting longest, so a call shows that one, and keeps showing it.
+    func testCallShowsTheApprovalWaitingLongest() async throws {
+        let gateway = try await connected()
+        let first = host.ask(profile: "bruce", card: approvalCard(id: "c_a"), role: "approval", text: "x")
+        host.ask(profile: "bruce", card: approvalCard(id: "c_b"), role: "approval", text: "y")
+        let both = await waitUntil { gateway.openPrompt(for: "bruce")?.id == "c_b" }
+        XCTAssertTrue(both)
+        XCTAssertEqual(gateway.callPrompt(for: "bruce")?.id, "c_a")
+        XCTAssertEqual(gateway.callPrompt(for: "bruce", keeping: "c_b")?.id, "c_a")
+        host.updateCard(seq: first, ["status": "allowed_once"])
+        let next = await waitUntil { gateway.callPrompt(for: "bruce")?.id == "c_b" }
+        XCTAssertTrue(next)
+    }
+
     func testDenyCarriesTheReason() async throws {
         let gateway = try await connected()
         host.ask(profile: "bruce", card: approvalCard(), role: "approval", text: "x")

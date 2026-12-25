@@ -536,8 +536,17 @@ public final class GatewayClient: ObservableObject {
     // MARK: - Approval and question cards (docs/prompts.md)
 
     /// The newest card in an agent's chat that the agent is waiting on you to answer.
-    public func openPrompt(for profileId: String, now: Date = Date()) -> PromptCard? {
-        timeline.entries(for: profileId).last { $0.card?.isOpen(now: now) == true && $0.card?.needsAttention == true }?.card
+    public func openPrompt(for profileId: String, now: Date = Date()) -> PromptCard? { openPrompts(for: profileId, now: now).last }
+
+    /// The one card a call shows: the approval waiting longest (Hermes gives an answer to that one, so a newer
+    /// one on screen would let another command run), else the one being read (`keeping`), else the newest.
+    public func callPrompt(for profileId: String, keeping id: String? = nil, now: Date = Date()) -> PromptCard? {
+        let open = openPrompts(for: profileId, now: now)
+        return open.first { $0.kind == .approval } ?? open.first { $0.id == id } ?? open.last
+    }
+
+    private func openPrompts(for profileId: String, now: Date) -> [PromptCard] {
+        timeline.entries(for: profileId).compactMap(\.card).filter { $0.isOpen(now: now) && $0.needsAttention }
     }
 
     /// Switches the model from a model-picker card. `needs_confirmation` comes back with
@@ -1361,6 +1370,17 @@ public final class GatewayClient: ObservableObject {
         host.activeProfileId = id
         persistProfileChoice(host)
         markActiveChatRead()
+    }
+
+    /// Opens the chat the user picked. Search and All Chats show every agent on the instance, also one that's
+    /// off on this iPhone: it's switched on, and says so. Otherwise the chat would open on another agent.
+    public func openAgent(_ id: String) {
+        if !GroupData.isKey(id), savedHost != nil, profiles.contains(where: { $0.profile_id == id }),
+           !enabledProfiles.contains(where: { $0.profile_id == id }) {
+            chooseProfiles(enabledProfiles.map(\.profile_id) + [id])
+            news = "\(agentName(id)) was off on this iPhone. It's on now."
+        }
+        switchToProfile(id)
     }
 
     /// New agent list from the host (another phone created or deleted one).

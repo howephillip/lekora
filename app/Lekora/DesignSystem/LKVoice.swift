@@ -652,6 +652,8 @@ struct LKCallScreen<Controls: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .largeTitle) private var bigText: CGFloat = 44
+    /// The card that takes taps: one that just appeared doesn't yet, so a tap meant for what was there can't allow it.
+    @State private var armedCard: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -660,6 +662,7 @@ struct LKCallScreen<Controls: View>: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { wash }
+        .sensoryFeedback(.warning, trigger: prompt?.id) { _, now in now != nil }
     }
 
     /// The agent's colour from the top, gone while you're muted or something's wrong.
@@ -769,6 +772,7 @@ struct LKCallScreen<Controls: View>: View {
             ScrollView {
                 VStack(spacing: LK.Spacing.lg) {
                     LKPromptCard(card, agentName: agentName, actions: promptActions)
+                        .allowsHitTesting(armedCard == card.id)
                         .id(card.id)
                         .padding(.trailing, -LK.Spacing.xl)  // without the chat's side margin
                         .padding(.horizontal, LK.Spacing.lg)
@@ -778,6 +782,10 @@ struct LKCallScreen<Controls: View>: View {
             }
             .scrollBounceBehavior(.basedOnSize)
             .scrollDismissesKeyboard(.interactively)
+            .task(id: card.id) {
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                if !Task.isCancelled { armedCard = card.id }
+            }
         }
     }
 
