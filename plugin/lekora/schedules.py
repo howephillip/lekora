@@ -17,6 +17,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable, Optional
 
+from .once import Once
+
 log = logging.getLogger(__name__)
 
 NAME_CHARS = 200
@@ -73,7 +75,7 @@ def phone_job(job: dict, profile_id: str) -> dict:
         "last_error": (str(job.get("last_error") or job.get("last_delivery_error") or "")[:500] or None),
         "deliver": job.get("deliver") or "local",
         "repeat": {"times": repeat.get("times"), "completed": int(repeat.get("completed") or 0)},
-        "model": job.get("model") or None,
+        "model": job.get("model") or None, "provider": job.get("provider") or None,
         "skills": list(job.get("skills") or []),
         "script": bool(job.get("script")) or bool(job.get("no_agent")),
     }
@@ -266,6 +268,7 @@ class Schedules:
         self.llm = llm              # (instructions, text) -> parsed JSON: Hermes' model for plugins (ctx.llm)
         self.agent_name = agent_name
         self._stamps: dict[str, Optional[float]] = {}
+        self._once = Once()
 
     async def _run(self, fn: Callable, *args: Any) -> Any:
         return await asyncio.to_thread(fn, *args)
@@ -296,22 +299,8 @@ class Schedules:
         profile = self._profile(profile_id)
         if type_ == "schedule.draft":
             return await self.draft(profile, self._text(data.get("description"), 2000, "Describe what it should do and when"))
-        if type_ == "schedule.create":
-            fields: dict[str, Any] = {
-                "prompt": self._text(data.get("prompt"), PROMPT_CHARS, "What should the agent do?"),
-                "schedule": self._schedule(data.get("schedule")),
-                "name": self._text(data.get("name"), NAME_CHARS) or "",
-                "deliver": self._deliver(data.get("deliver", LEKORA), profile),
-            }
-            if data.get("repeat") is not None:
-                fields["repeat"] = self._repeat(data.get("repeat"))
-            if data.get("model"):
-                fields["model"] = self._text(data.get("model"), 200)
-            if data.get("skills"):
-                fields["skills"] = self._skills(data.get("skills"))
-            job = await self._run(self.hermes.create, profile, fields)
-            await self._changed(profile)
-            return {"job": phone_job(job, profile)}
+        if type_ == "schedule.create":  # sent again after a lost reply, it's still added once
+            return await self._once.do(type_, data.get("request_id"), lambda: self._create(profile, data))
 
         job_id = data.get("job_id")
         if not isinstance(job_id, str) or not job_id:
@@ -324,7 +313,11 @@ class Schedules:
                 raise ScheduleError("UNKNOWN_SCHEDULE", "Which run?")
             return {"text": await self._run(self.hermes.output, profile, job_id, run_id)}
         if type_ == "schedule.update":
-            job = await self._run(self.hermes.update, profile, job_id, self._changes(data.get("changes"), profile))
+            changes = self._changes(data.get("changes"), profile)
+            if "model" in changes and (changes["model"] is None or "provider" in data):
+                # Which provider runs that model. Beside `changes`, where an older plugin ignores it.
+                changes["provider"] = self._text(data.get("provider"), 100) if changes["model"] else None
+            job = await self._run(self.hermes.update, profile, job_id, changes)
         elif type_ == "schedule.pause":
             job = await self._run(self.hermes.pause, profile, job_id)
         elif type_ == "schedule.resume":
@@ -337,6 +330,25 @@ class Schedules:
             return {"job_id": job_id}
         else:
             raise ScheduleError("INVALID_SCHEDULE", f"Unknown schedule request: {type_}")
+        await self._changed(profile)
+        return {"job": phone_job(job, profile)}
+
+    async def _create(self, profile: str, data: dict) -> dict:
+        fields: dict[str, Any] = {
+            "prompt": self._text(data.get("prompt"), PROMPT_CHARS, "What should the agent do?"),
+            "schedule": self._schedule(data.get("schedule")),
+            "name": self._text(data.get("name"), NAME_CHARS) or "",
+            "deliver": self._deliver(data.get("deliver", LEKORA), profile),
+        }
+        if data.get("repeat") is not None:
+            fields["repeat"] = self._repeat(data.get("repeat"))
+        if data.get("model"):
+            fields["model"] = self._text(data.get("model"), 200)
+            if data.get("provider"):
+                fields["provider"] = self._text(data.get("provider"), 100)
+        if data.get("skills"):
+            fields["skills"] = self._skills(data.get("skills"))
+        job = await self._run(self.hermes.create, profile, fields)
         await self._changed(profile)
         return {"job": phone_job(job, profile)}
 

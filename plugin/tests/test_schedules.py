@@ -257,3 +257,29 @@ async def test_a_cron_job_is_drafted_from_words_and_checked_with_hermes(tmp_path
     with pytest.raises(ScheduleError) as err:
         await schedules.request("schedule.draft", "coder", {"description": "x"})
     assert err.value.code == "DRAFT_FAILED"
+
+
+async def test_a_cron_job_sent_again_after_a_lost_reply_is_added_once(tmp_path):
+    schedules, cron, published = service(tmp_path)
+    ask = {"prompt": "Check the news", "schedule": "every 2h", "request_id": "req-0001"}
+    first = await schedules.request("schedule.create", "coder", dict(ask))
+    again = await schedules.request("schedule.create", "coder", dict(ask))
+    assert first == again and len(cron.jobs["coder"]) == 1 and published == ["coder"]
+    await schedules.request("schedule.create", "coder", {**ask, "request_id": "req-0002"})
+    assert len(cron.jobs["coder"]) == 2
+
+
+async def test_a_chosen_model_keeps_its_provider(tmp_path):
+    schedules, cron, _ = service(tmp_path)
+    made = (await schedules.request("schedule.create", "coder", {
+        "prompt": "x", "schedule": "every 2h", "model": "gpt-x", "provider": "openai"}))["job"]
+    assert cron.created[0]["provider"] == "openai"
+
+    async def change(**data):
+        return (await schedules.request("schedule.update", "coder", {"job_id": made["id"], **data}))["job"]
+    assert (await change(changes={"model": "claude-x"}, provider="anthropic"))["provider"] == "anthropic"
+    assert (await change(changes={"model": "claude-y"}))["provider"] == "anthropic", "an older app: as before"
+    assert (await change(changes={"model": "typed-id"}, provider=""))["provider"] is None
+    await change(changes={"model": "claude-x"}, provider="anthropic")
+    got = await change(changes={"model": None})
+    assert got["model"] is None and got["provider"] is None

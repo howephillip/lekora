@@ -313,10 +313,34 @@ async def test_signing_in_on_the_phone_then_sharing_it(mcp, backend):
     assert backend.flow.delivered == ("c1", "s1", None)
     assert done["status"] == "approved" and done["tools"][0]["name"] == "list_issues"
     assert ("coder", "linear") in backend.tokens, "the same sign-in for the other agent"
-    with pytest.raises(McpError):
-        await mcp.sign_in_finish(started["flow_id"], "lekora://mcp-oauth?code=c1&state=s1")
+    backend.flow.delivered = None
+    again = await mcp.sign_in_finish(started["flow_id"], "lekora://mcp-oauth?code=c1&state=s1")
+    assert again == done and backend.flow.delivered is None, "sent again after a lost reply: the first outcome"
+    assert "c1" not in repr(mcp._finished), "no codes are kept"
+    with pytest.raises(McpError) as err:
+        await mcp.sign_in_finish("another", "lekora://mcp-oauth?code=c1&state=s1")
+    assert err.value.code == "UNKNOWN_FLOW"
     with pytest.raises(McpError):
         await mcp.sign_in_start("default", "ga4", "lekora://mcp-oauth")
+
+
+async def test_a_sign_in_finished_twice_at_once_reaches_hermes_once(mcp, backend):
+    backend.tokens.clear()
+    started = await mcp.sign_in_start("default", "linear", "lekora://mcp-oauth")
+    delivered = []
+
+    def deliver(code, state, error, iss):
+        delivered.append(state)
+
+    backend.flow.deliver = deliver
+    url = "lekora://mcp-oauth?code=c1&state=s1"
+    first = asyncio.ensure_future(mcp.sign_in_finish(started["flow_id"], url))
+    await asyncio.sleep(0.05)
+    first.cancel()  # the phone left; the sign-in goes on
+    second = asyncio.ensure_future(mcp.sign_in_finish(started["flow_id"], url))
+    await asyncio.sleep(0.05)
+    backend.flow.status = "approved"
+    assert (await second)["status"] == "approved" and delivered == ["s1"]
 
 
 async def test_the_phone_lists_adds_and_gets_errors(gw, store, mcp):
