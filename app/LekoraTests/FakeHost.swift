@@ -33,6 +33,8 @@ final class FakeHost: @unchecked Sendable {
     var legacyHello = false
     /// Every message carries this `at` time, like current hosts; nil = a host from before times.
     var messageTime: String? = "2026-11-08T12:00:00Z"
+    /// The conversation every message is in (`currentChat`, to see them in the chat); nil = not said.
+    var messageSession: String?
 
     /// The routing saved by models.routing.set (docs/model-picker.md).
     var routing: [String: Any] = ["mode": "balanced", "hosts": []]
@@ -699,6 +701,7 @@ final class FakeHost: @unchecked Sendable {
         if let transcript = transcripts[event.seq] { data["transcript"] = transcript }
         if let notice = notices[event.seq] { data["notice"] = notice }
         if let messageTime { data["at"] = messageTime }
+        if let messageSession { data["session"] = messageSession }
         return data
     }
 

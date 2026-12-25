@@ -72,7 +72,13 @@ public struct WalkingSkeletonPingView: View {
     /// Chat Settings sheet, opened by tapping the agent at the top.
     @State private var showingSettings = false
     @State private var showingPastChats = false
-    /// The Model button's list (docs/model-picker.md): straight to it, nothing in the chat.
+    /// New Chat in the "…" menu: being started, started (for the haptic), or why it didn't.
+    @State private var startingNewChat = false
+    @State private var newChats = 0
+    /// The agent whose work a new chat would stop: asked about first.
+    @State private var workInTheWay: String?
+    @State private var toast: LKToast?
+    /// Model in the "…" menu (docs/model-picker.md): straight to the list, nothing in the chat.
     @State private var choosingModel = false
     // Photos and files (docs/files.md).
     @State private var attachments: [LKPendingAttachment] = []
@@ -238,7 +244,8 @@ public struct WalkingSkeletonPingView: View {
                 }
             }
             .animation(.easeOut(duration: 0.2), value: isAtBottom)
-            .lkScreenBackground()
+            .lkToast($toast, above: isAtBottom ? 12 : 56)  // over the button back to the newest message
+            .background(LK.Canvas.page.ignoresSafeArea())
             .safeAreaBar(edge: .bottom) {
                 VStack(spacing: LK.Spacing.sm) {
                     // "@": a group's members; in a one-to-one chat, the other agents (to start a group).
@@ -291,13 +298,6 @@ public struct WalkingSkeletonPingView: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                // Next to the standard back button (which keeps the swipe-back gestures):
-                // how many other agents have unread replies — docs/agents-home.md.
-                if unreadOthers > 0 {
-                    ToolbarItem(placement: .topBarLeading) {
-                        unreadBadge
-                    }
-                }
                 if group == nil {
                 // Hands-free call (docs/voice.md §3).
                 ToolbarItem(placement: .primaryAction) {
@@ -306,56 +306,49 @@ public struct WalkingSkeletonPingView: View {
                         player.stop()
                         handsFree = true
                     } label: {
-                        Image(systemName: "phone")
+                        Image(systemName: "phone").opacity(isConnected ? 1 : 0.8)  // iOS alone hardly dims it
                     }
                     .disabled(!isConnected)
                     .accessibilityLabel("Call")
                     .accessibilityHint("Starts a hands-free call with \(profileName)")
                 }
-                // Voice mode, one tap away (docs/voice.md §2).
+                // Voice replies, one tap away (docs/voice.md §2).
                 ToolbarItem(placement: .primaryAction) {
-                    // Tap: voice replies on/off. Hold: choose plain voice or personality voice.
-                    Menu {
-                        Button("Voice Replies Off", systemImage: voiceMode ? "text.bubble" : "checkmark") { setVoiceMode(nil) }
-                        Button("Voice", systemImage: voiceMode && voiceSettings.style != "personality" ? "checkmark" : "waveform") {
-                            setVoiceMode("tts")
-                        }
-                        Button("Personality Voice", systemImage: voiceMode && voiceSettings.style == "personality" ? "checkmark" : "theatermasks") {
-                            setVoiceMode("personality")
-                        }
-                    } label: {
-                        Image(systemName: voiceMode ? "waveform.circle.fill" : "waveform.circle")
-                            .foregroundStyle(voiceMode ? (voiceSettings.style == "personality"
-                                                          ? LKVoiceBubble.personalityColor : LK.Palette.accent) : .primary)
-                            .contentTransition(.symbolEffect(.replace))
-                    } primaryAction: {
-                        toggleVoiceMode()
-                    }
-                    .sensoryFeedback(.selection, trigger: voiceMode)
-                    .disabled(!isConnected)
-                    .accessibilityLabel(voiceMode ? "Voice replies on" : "Voice replies off")
-                    .accessibilityHint("Replies come as voice notes")
+                    ChatVoiceButton(settings: voiceSettings, connected: isConnected, choose: setVoiceMode)
                 }
-                // Change this agent's model: straight to Hermes' own model list, nothing in the chat.
+                // Everything else (docs/chat-screen.md).
                 ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        choosingModel = true
-                    } label: {
-                        Label("Model", systemImage: "cpu")
-                    }
-                    .disabled(!isConnected)
+                    ChatMoreMenu(gateway: gateway, connected: isConnected, startingNewChat: startingNewChat,
+                                 chooseModel: { choosingModel = true }, chooseStyle: setVoiceStyle, newChat: { newChat(in: gateway.activeProfileId) },
+                                 pastChats: { showingPastChats = true }, settings: { showingSettings = true })
                 }
                 }
                 ToolbarItem(placement: .title) {
-                    Button { if group != nil { editingGroup = true } else { showingSettings = true } } label: {
-                        ChatHeaderTitle(gateway: gateway, profileName: profileName, computer: computerName, connection: subtitle,
-                                        working: activity != nil)
+                    HStack(spacing: 6) {
+                        // Next to the standard back button (which keeps the swipe-back gestures): how many
+                        // other agents have unread replies (docs/agents-home.md). In here, not a bar item of
+                        // its own: on a small iPhone that left the agent no room, and iOS hid it.
+                        if unreadOthers > 0 { unreadBadge }
+                        Button { if group != nil { editingGroup = true } else { showingSettings = true } } label: {
+                            ChatHeaderTitle(gateway: gateway, profileName: profileName, computer: computerName, connection: subtitle,
+                                            working: activity != nil, unread: unreadOthers)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint(group != nil ? "Opens the group's name and members" : "Opens chat settings")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityHint(group != nil ? "Opens the group's name and members" : "Opens chat settings")
+                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)  // the bar's height is fixed
                 }
             }
             #endif
+            .sensoryFeedback(.success, trigger: newChats)
+            .alert("\(workInTheWay.map(gateway.agentName) ?? profileName) is still working",
+                   isPresented: Binding(get: { workInTheWay != nil }, set: { if !$0 { workInTheWay = nil } }),
+                   presenting: workInTheWay) { profileId in
+                Button("Stop and Start New", role: .destructive) { newChat(in: profileId, stoppingWork: true) }
+                Button("Keep Working", role: .cancel) {}
+            } message: { _ in
+                Text("A new chat stops what it's doing. This chat stays in Past Chats.")
+            }
             // New messages count as read only while the chat is on screen with the app in front.
             .onAppear {
                 isOnScreen = true
@@ -698,21 +691,47 @@ public struct WalkingSkeletonPingView: View {
         entry.spoken == nil && voiceProblem(entry) == nil
     }
 
-    /// Voice mode is on for this agent (its replies come as voice notes).
-    private var voiceMode: Bool { voiceSettings.speak != "off" }
-
-    private func toggleVoiceMode() {
-        setVoiceMode(voiceMode ? nil : voiceSettings.style)
+    /// Voice replies off (nil), or on in this style (tts | personality).
+    private func setVoiceMode(_ style: String?) {
+        if style == nil { speaker.stop(); player.stop() }
+        saveVoice(voiceSettings.replying(in: style))
     }
 
-    /// nil = off; else on, with this style (tts | personality).
-    private func setVoiceMode(_ style: String?) {
+    /// Voice Style in the "…" menu: only the style, as in Chat Settings; voice replies stay as they are.
+    private func setVoiceStyle(_ style: String) {
+        let on = voiceSettings.repliesOn
+        saveVoice(voiceSettings.styled(style),
+                  done: on ? nil : "\(style == "personality" ? "Personality Voice" : "Voice") is set. Voice replies are still off.")
+    }
+
+    private func saveVoice(_ settings: AgentVoiceSettings, done: String? = nil) {
         let profileId = gateway.activeProfileId
-        var settings = voiceSettings
-        settings.speak = style == nil ? "off" : (settings.speak == "off" ? "always" : settings.speak)
-        if let style { settings.style = style }
-        if style == nil { speaker.stop(); player.stop() }
-        Task { try? await gateway.setVoiceSettings(settings, for: profileId) }
+        Task {
+            do {
+                try await gateway.setVoiceSettings(settings, for: profileId)
+                if let done { toast = LKToast(text: done) }
+            } catch {
+                toast = LKToast(text: "Couldn't change the voice: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Straight away, no question (owner's decision): the old chat stays in Past Chats. Only while the
+    /// agent is working it asks first, because Hermes stops that work at once.
+    private func newChat(in profileId: String, stoppingWork: Bool = false) {
+        guard !startingNewChat else { return }
+        startingNewChat = true
+        Task {
+            defer { startingNewChat = false }
+            do {
+                try await gateway.startNewChat(in: profileId, stoppingWork: stoppingWork)
+                newChats += 1
+            } catch is NewChatWouldStopWork {
+                workInTheWay = profileId
+            } catch {
+                toast = LKToast(text: "Couldn't start a new chat: \(error.localizedDescription)")
+            }
+        }
     }
 
     /// The newest voice reply's parts, to play each as it arrives.
@@ -1016,6 +1035,7 @@ public struct WalkingSkeletonPingView: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .background(LK.Palette.accent, in: Capsule())
+            .fixedSize()
             .accessibilityLabel(unreadOthers == 1
                                 ? "1 other agent with new messages"
                                 : "\(unreadOthers) other agents with new messages")
