@@ -35,7 +35,7 @@ log = logging.getLogger(__name__)
 PROTO_VERSION = 1
 AUTH_TIMEOUT_SECONDS = 5.0
 HEARTBEAT_SECONDS = 30.0
-SEEN_IDS_LIMIT = 512
+SENT_REVS_LIMIT = 512
 # Chat history (docs/chat-history.md)
 RECENT_PER_PROFILE = 50   # a phone with no cache gets each agent's newest 50 messages
 MAX_CHANGES_REPLAY = 1000  # more changes than this waiting: send the recent ones instead
@@ -59,11 +59,12 @@ MAX_USER_NAME = 80
 class _Conn:
     ws: ServerConnection
     device_id: Optional[str] = None
-    # Highest change number (rev) this phone already has; live messages at or below it
-    # were delivered by the replay and are not sent twice.
+    # Highest change number (rev) the replay covered; live messages at or below it aren't sent twice.
     sent_rev: int = 0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    seen_ids: "OrderedDict[str, None]" = field(default_factory=OrderedDict)
+    # The change number last sent of each recent message (seq). Two messages saved at the same
+    # moment may be sent in either order: both go out, but never an older version of one after a newer.
+    sent_revs: "OrderedDict[int, int]" = field(default_factory=OrderedDict)
 
     @property
     def authed(self) -> bool:
@@ -512,10 +513,13 @@ class Gateway:
                     await conn.ws.close(1008, "AUTH_FAILED")
                     continue
                 async with conn.lock:
-                    if ev.rev <= conn.sent_rev:
-                        continue  # already delivered by the replay
+                    if ev.rev <= max(conn.sent_rev, conn.sent_revs.get(ev.seq, 0)):
+                        continue  # already delivered, by the replay or as a newer version
                     await conn.ws.send(payload)
-                    conn.sent_rev = ev.rev
+                    conn.sent_revs[ev.seq] = ev.rev
+                    conn.sent_revs.move_to_end(ev.seq)
+                    while len(conn.sent_revs) > SENT_REVS_LIMIT:
+                        conn.sent_revs.popitem(last=False)
             except ConnectionClosed:
                 pass
 
@@ -750,6 +754,9 @@ class Gateway:
             except (TypeError, ValueError):
                 return 0
         last_seq, since_rev = number("last_seq") or 0, number("since_rev")
+        # The instance's addresses as they are now (home network, Tailscale): the phone keeps them, so a new
+        # address never needs pairing again (owner, 2026-11-22).
+        current = await self._current_endpoints()
         conn.device_id = device_id
         profiles = self._profiles()
         ack: dict[str, Any] = {
@@ -777,6 +784,9 @@ class Gateway:
                 ack["replay"] = "recent"
                 replay = self.store.recent_messages(RECENT_PER_PROFILE)
             ack["rev"] = rev_now
+            # Every message id is remembered for good, so the phone may send one again after a lost
+            # connection; and "replay.done" follows the messages below (docs/message-delivery.md).
+            ack["resend_safe"] = True
             ack["message_times"] = True  # messages carry "at" (docs/agents-home.md)
             ack["read"] = {p["profile_id"]: self.store.read_marker(p["profile_id"]) for p in profiles}
             if self.groups is not None:
@@ -786,9 +796,6 @@ class Gateway:
             # Each chat's Status Updates setting (docs/status-updates.md): the phone filters notices by it.
             from . import status_updates
             ack["status_updates"] = status_updates.for_chats(self.store, ack["read"].keys())
-        # The instance's addresses as they are now (home network, Tailscale): the phone keeps them, so a new
-        # address never needs pairing again (owner, 2026-11-22).
-        current = await self._current_endpoints()
         if current:
             ack["endpoints"] = current
         # Hold the connection lock so live broadcasts queue behind the replay.
@@ -797,9 +804,24 @@ class Gateway:
             await conn.ws.send(self._envelope("hello.ack", ack, msg_id=msg_id))
             for ev in replay:
                 await conn.ws.send(self._event_json(ev))
+            if since_rev is not None:
+                await conn.ws.send(self._envelope("replay.done", {"rev": conn.sent_rev}, msg_id=msg_id))
+
+    async def _already_received(self, conn: _Conn, client_id: Optional[str]) -> bool:
+        """A message sent again after a lost connection (docs/message-delivery.md): the agent doesn't get
+        it twice; the phone that asked gets the saved one, which tells it that it arrived."""
+        seq = self.store.received_seq(str(client_id)) if client_id else None
+        if seq is None:
+            return False
+        saved = self.store.get_event(seq)
+        await self._send(conn, self._event_json(saved) if saved is not None else
+                         self._envelope("chat.received", {"client_id": client_id}, msg_id=client_id))
+        return True
 
     async def _chat_send(self, conn: _Conn, msg_id: Optional[str],
                          profile_id: Any, data: dict) -> None:
+        if await self._already_received(conn, msg_id):
+            return
         profile_id = self._known_profile(profile_id, msg_id)
         group = self.groups.group_for_key(profile_id) if self.groups is not None else None
         if group is not None and data.get("voice"):
@@ -815,12 +837,6 @@ class Gateway:
                           True, False, msg_id)
         files = self._message_files(profile_id, file_ids, msg_id)
         voice = self._voice_details(data.get("voice"), files, msg_id)
-        if msg_id:  # commands are idempotent: ignore a repeated id
-            if msg_id in conn.seen_ids:
-                return
-            conn.seen_ids[msg_id] = None
-            while len(conn.seen_ids) > SEEN_IDS_LIMIT:
-                conn.seen_ids.popitem(last=False)
         payload: dict[str, Any] = {"role": "user", "text": text}
         if files:
             payload["files"] = [self.files.describe(row) for row in files]  # type: ignore[union-attr]

@@ -28,7 +28,7 @@ async def drain(ws, timeout=0.3):
     out = []
     while True:
         try:
-            out.append(json.loads(await asyncio.wait_for(ws.recv(), timeout)))
+            out.append(await recv(ws, timeout))
         except (asyncio.TimeoutError, ConnectionClosed):
             return out
 

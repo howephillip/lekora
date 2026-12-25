@@ -136,6 +136,9 @@ FIRST_STREAM_SECONDS = 0.1
 STREAM_SECONDS = 0.3
 
 
+CUT_OFF = "Hermes restarted before this reply was spoken."
+
+
 class VoiceReplies:
     def __init__(self, gateway: Any, settings: Any, synthesize: Optional[Synthesize],
                  persona: Optional[Callable[[str, Optional[str]], str]] = None,
@@ -153,6 +156,14 @@ class VoiceReplies:
         self._hands_free: dict[str, bool] = {}
         self._asked: dict[str, float] = {}
         self._timings: dict[str, dict] = {}   # profile -> the last reply's timing
+
+    def expire_leftovers(self) -> int:
+        """At startup, before any phone connects: a voice reply whose sound was still being made when
+        Hermes stopped never gets it. It shows its text and says why (docs/message-delivery.md)."""
+        left = self.gateway.store.unspoken_replies()
+        self.gateway.store.replace_payloads(
+            {event.seq: dict(event.payload, voice_problem=CUT_OFF) for event in left})
+        return len(left)
 
     # ---- when is it on ---------------------------------------------------------------
 

@@ -45,8 +45,12 @@ async def open_ws(gw):
     return await connect(f"ws://127.0.0.1:{gw.port}")
 
 
-async def recv(ws, timeout=2):
-    return json.loads(await asyncio.wait_for(ws.recv(), timeout))
+async def recv(ws, timeout=2, everything=False):
+    """The next frame; "replay.done" (test_delivery.py) only when asked for."""
+    while True:
+        frame = json.loads(await asyncio.wait_for(ws.recv(), timeout))
+        if everything or frame["type"] != "replay.done":
+            return frame
 
 
 async def recv_reply(ws, timeout=2):
