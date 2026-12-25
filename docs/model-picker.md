@@ -36,7 +36,7 @@ Change an agent's AI model from the phone. Tap the **Model** button (chip icon) 
   - then it runs Hermes' callback once, marks the card `chosen`, and posts Hermes' reply as a system line.
 - **An answer with a scope** (what the app always sends: this chat only, or always):
   - the host sends Hermes its own `/model … --session` or `--global` under a message id it knows, and waits for what Hermes says to it (up to 25 seconds);
-  - Hermes switched (its own "Model switched to …"): the card is `chosen`, and Hermes' line shows in the chat. The Model button's list is answered `switched`;
+  - Hermes switched (its own "Model switched to …"): the card is `chosen`, and Hermes' line shows in the chat. The Model button's list is answered `switched`; a card's answer is `chosen` with `switched: true`. Hermes' words count in every language it has, as an agent may speak another one than the default agent;
   - Hermes asks first: `needs_confirmation` with Hermes' own words. Nothing is answered until the user taps **Switch Anyway**; that tap (`confirmed`, for the same model and scope) answers Hermes' waiting question, so it isn't asked again. Choosing another model, putting the list away or typing in the chat answers it "cancel";
   - Hermes refuses (e.g. the agent is running, no key): an error with Hermes' words, and the list stays open;
   - nothing in time: `asked`. Whatever Hermes says later shows in the chat, a question as a card.

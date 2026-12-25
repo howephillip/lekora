@@ -361,7 +361,7 @@ Plain requests, each answered with `<type>.result` (same `id`):
 
 `prompt.respond` for a model card also accepts any model from OpenRouter's catalog when the provider is `openrouter`, and `scope`: `session` | `global`. With a scope, the host sends Hermes `/model <id> --provider <slug> --<scope>` under its own message id, waits for Hermes' reply (up to 25 seconds), and `chosen` carries the `scope`. The ack's `status` (since 2026-12-24):
 - `needs_confirmation` with `message`: Hermes' own question (price, training on your data, a long chat). `confirmed: true` for the same model, provider and scope answers it; another choice or `cancel` answers it no.
-- `switched`: Hermes said it switched (the Model button's list). A card in the chat gets `chosen`.
+- `switched`: Hermes said it switched (the Model button's list). A card in the chat gets `chosen`, and its ack also carries `switched: true`.
 - `asked`: Hermes hasn't said anything in time. What it says later shows in the chat, a question as a `confirm` card.
 - An `error` `UNAVAILABLE` with Hermes' words when it refuses; the list stays open for another choice.
 - Older plugins answer `chosen` as soon as the command was passed on, so with a scope it only means Hermes was asked.

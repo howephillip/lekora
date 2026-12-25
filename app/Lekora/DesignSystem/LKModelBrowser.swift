@@ -494,8 +494,8 @@ struct LKModelPickerSheet: View {
         }
     }
 
-    /// "switched" is Hermes' own confirmation. "chosen" (every plugin before 2026-12-24, and a card in the
-    /// chat) and "asked" (Hermes took too long) only mean Hermes was asked: it answers in the chat.
+    /// "switched" is Hermes' own confirmation, for a card in the chat too (`GatewayClient.pickModel`). "chosen"
+    /// (older plugins) and "asked" (Hermes took too long) only mean Hermes was asked: it answers in the chat.
     static func onlyAsked(_ status: String) -> Bool { status == "chosen" || status == "asked" }
 
     private func pick(_ model: String, _ provider: String, confirmed: Bool, scope: String? = nil) {
