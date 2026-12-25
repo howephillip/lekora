@@ -51,6 +51,34 @@ final class ArtifactPreviews: NSObject, WKNavigationDelegate {
         return image
     }
 
+    // MARK: First lines (the artifacts list; cards in the chat get theirs from the plugin)
+
+    private var excerpts: [String: String] = [:]
+
+    /// The first lines of code, a document or text, read from the artifact once per version and kept.
+    func excerpt(for card: ArtifactCard, gateway: GatewayClient, profileId: String) async -> String? {
+        if let sent = card.excerpt, !sent.isEmpty { return sent }
+        let key = "e1-\(gateway.savedHost?.instanceId ?? "x")-\(card.artifact_id)-v\(card.version)"
+        if let known = excerpts[key] { return known }
+        let file = folder.appendingPathComponent(key + ".txt")
+        if let known = try? String(contentsOf: file, encoding: .utf8) {
+            excerpts[key] = known
+            return known
+        }
+        guard let detail = try? await gateway.artifact(card.artifact_id, version: card.version, in: profileId) else { return nil }
+        let start = Self.firstLines(detail.content)
+        excerpts[key] = start
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? start.write(to: file, atomically: true, encoding: .utf8)
+        return start
+    }
+
+    /// Enough for a small picture: a dozen lines, long ones cut.
+    nonisolated static func firstLines(_ content: String) -> String {
+        content.prefix(4000).replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false)
+            .prefix(12).map { String($0.prefix(120)) }.joined(separator: "\n")
+    }
+
     /// One at a time, in a web view kept out of sight (it must be in a window to draw).
     private func draw(_ card: ArtifactCard, gateway: GatewayClient, profileId: String, to file: URL) async -> UIImage? {
         while busy { try? await Task.sleep(nanoseconds: 120_000_000) }
@@ -106,6 +134,46 @@ final class ArtifactPreviews: NSObject, WKNavigationDelegate {
     }
 }
 
+/// An artifact's small picture in the list. Asked for only once its card has been in sight for a moment, so
+/// scrolling past doesn't fetch or draw anything.
+struct ArtifactThumbnail: View {
+    let card: ArtifactCard
+    let gateway: GatewayClient
+    let profileId: String
+    @State private var excerpt: String?
+
+    private var drawn: Bool { ["html", "svg", "mermaid", "react"].contains(card.kind) }
+
+    var body: some View {
+        if drawn {
+            ArtifactPreviewImage(card: card) {
+                guard await Self.settled() else { return nil }
+                return await ArtifactPreviews.shared.image(for: card, gateway: gateway, profileId: profileId)
+            }
+        } else {
+            ZStack {
+                if let excerpt, !excerpt.isEmpty {
+                    ArtifactExcerpt(card: card, excerpt: excerpt).transition(.opacity)
+                } else {
+                    Rectangle().fill(LK.Surface.inset)
+                    Image(systemName: ArtifactRendering.symbol(card.kind)).font(.title).foregroundStyle(.tertiary)
+                }
+            }
+            .dynamicTypeSize(.large)
+            .task(id: "\(card.artifact_id)-\(card.version)") {
+                guard await Self.settled() else { return }
+                let got = await ArtifactPreviews.shared.excerpt(for: card, gateway: gateway, profileId: profileId)
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.2)) { excerpt = got }
+            }
+        }
+    }
+
+    private static func settled() async -> Bool {
+        (try? await Task.sleep(nanoseconds: 250_000_000)) != nil
+    }
+}
+
 /// The drawn preview, loaded when the card appears.
 struct ArtifactPreviewImage: View {
     let card: ArtifactCard
@@ -133,6 +201,7 @@ struct ArtifactPreviewImage: View {
             .clipped()
         .task(id: "\(card.artifact_id)-\(card.version)") {
             let got = await load()
+            guard !Task.isCancelled else { return }  // scrolled away: it asks again when it's back
             withAnimation(.easeOut(duration: 0.2)) { image = got }
             tried = true
         }
@@ -168,11 +237,11 @@ struct ArtifactExcerpt: View {
         for segment in CodeHighlighter.segments(text, language: language) {
             var piece = AttributedString(segment.text)
             switch segment.kind {
-            case .keyword, .tag: piece.foregroundColor = Color(red: 0.68, green: 0.24, blue: 0.64)
-            case .string: piece.foregroundColor = Color(red: 0.85, green: 0.25, blue: 0.2)
-            case .number: piece.foregroundColor = Color(red: 0.25, green: 0.35, blue: 0.85)
+            case .keyword, .tag: piece.foregroundColor = KanbanBoard.plum
+            case .string: piece.foregroundColor = KanbanBoard.sand
+            case .number: piece.foregroundColor = KanbanBoard.ocean
             case .comment, .meta: piece.foregroundColor = .secondary
-            case .type, .function, .key: piece.foregroundColor = Color(red: 0.15, green: 0.55, blue: 0.6)
+            case .type, .function, .key: piece.foregroundColor = LK.Palette.accent
             case .added: piece.foregroundColor = .green
             case .removed: piece.foregroundColor = .red
             case .variable, .attribute, .hunk: piece.foregroundColor = .orange
