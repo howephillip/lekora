@@ -24,15 +24,17 @@ For every call, with your own agent (docs/voice.md §3) or a live engine. Readab
 - **VoiceOver** goes to a new card's title, and says by itself only what's wrong with the call (reconnecting, the microphone
   is off, the call failed) and when that's over. Never Listening, Thinking or Speaking: the microphone is open.
 - **Mute and End** are big and always on screen, also with the largest text.
-- **The smaller controls** are one row above them: **Engine**, **Voice** (Plain or Personality, with a Hermes voice)
-  and **Call Model**. With a live engine only Engine is there: the others are your own agent's.
+- **A call that failed or ended** has **Call Again** and **Close** instead. Call Again starts it as opening the page does,
+  unmuted.
+- **The smaller controls** are one row above them: **Who Answers**, **Voice** (Plain or Personality, with a Hermes voice)
+  and **Call Model**. With a live engine only Who Answers is there: the others are your own agent's.
 - What was said isn't on this screen (owner, 2026-11-12): it's in the chat.
 - Portrait only, like the rest of the app on iPhone.
 - **Closed while it's still starting**, the call goes no further: the microphone is let go, voice notes play again,
   and a live engine that only got going afterwards is stopped on the instance.
 
 ## What the user sees
-- The call screen has an **Engine** menu: **Your agent** (the agent's own voice, docs/voice.md §3), **GPT-Live**
+- The call screen has a **Who Answers** menu: **Your agent** (the agent's own voice, docs/voice.md §3), **GPT-Live**
   or **Fish Live 3**.
   - The choice is kept per agent until changed. Switching during a call ends the current engine and starts the
     chosen one at once.

@@ -483,6 +483,9 @@ public final class HandsFreeSession: ObservableObject {
         run += 1
         let mine = run
         running = true
+        // Call Again, after one that failed or ended: as new.
+        phase = .starting
+        lastWordsUndelivered = false
         // From the first moment: everything else goes quiet (a voice note still loading too).
         AudioSessionOwner.handsFree = true
         let allowed = await AVAudioApplication.requestRecordPermission()

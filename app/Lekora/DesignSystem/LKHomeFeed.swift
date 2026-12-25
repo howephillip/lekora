@@ -371,6 +371,7 @@ public struct LKAgentCircle: View {
 
     private let content: Content
     private let size: CGFloat
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     public init(_ content: Content, size: CGFloat = 60) {
         self.content = content
@@ -412,7 +413,7 @@ public struct LKAgentCircle: View {
                 .foregroundStyle(lit ? .primary : .secondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
-                .frame(maxWidth: size + 20)
+                .frame(maxWidth: typeSize.isAccessibilitySize ? 180 : size + 20)  // large names stay whole
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
@@ -456,6 +457,7 @@ public struct LKComposeButton: View {
             Image(systemName: symbol)
                 .font(.title2.weight(.semibold))
                 .foregroundStyle(LK.Palette.onAccent)
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge)  // stays inside its circle
                 .frame(width: 60, height: 60)
                 .contentShape(Circle())
         }

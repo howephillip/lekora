@@ -22,6 +22,15 @@ public struct LKModelSource {
 // MARK: - Formatting
 
 public enum LKModelText {
+    /// Why something didn't load or save, in plain words: never "NSURLErrorDomain error -1001", nor "the host"
+    /// where hosts are the companies running a model.
+    static func problem(_ error: Error) -> String {
+        guard error is LocalizedError else {
+            return "Something went wrong between this iPhone and your Hermes instance. Try again in a moment."
+        }
+        return LKMcpText.problem(error)
+    }
+
     /// "$15" "$12.50" "$3.00" "$0.50" "$0.05" "$0.038" "$0.006" "Free"
     public static func price(_ value: Double?) -> String? {
         guard let value else { return nil }
@@ -412,6 +421,9 @@ struct LKModelPickerSheet: View {
             }
         }
         .background(LK.Canvas.page.ignoresSafeArea())
+        .onChange(of: query.isActive) { _, active in
+            if active { dropPricesMessage() }
+        }
         .task(id: shown) {
             let (providers, details, catalog, query) = (providers, details, openRouter ?? [], query)
             let (model, provider) = (card.currentModel, card.currentProvider)
@@ -451,6 +463,7 @@ struct LKModelPickerSheet: View {
 
     private func open(_ route: LKModelRoute) {
         LKKeyboard.dismiss()
+        dropPricesMessage()
         path.append(route)
     }
 
@@ -462,6 +475,13 @@ struct LKModelPickerSheet: View {
 
     // MARK: Asking and switching
 
+    private static let pricesMissing = "Some prices didn't load. You can still choose a model."
+
+    /// Where the failure itself shows (a search, OpenRouter's list), the message about it goes.
+    private func dropPricesMessage() {
+        if toast?.text == Self.pricesMissing { toast = nil }
+    }
+
     /// Prices and abilities for every listed model, and OpenRouter's full catalog; each shows as it comes.
     private func loadDetails() async {
         guard actions.models != nil else { return }
@@ -469,7 +489,7 @@ struct LKModelPickerSheet: View {
         var missing = false
         for load in loads where await !load.value { missing = true }
         loaded = true
-        if missing, !query.isActive { toast = LKToast(text: "Some prices didn't load. You can still choose a model.") }
+        if missing, !query.isActive, path.isEmpty { toast = LKToast(text: Self.pricesMissing) }
     }
 
     @discardableResult
@@ -489,7 +509,7 @@ struct LKModelPickerSheet: View {
             details[slug] = Dictionary(models.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             return true
         } catch {
-            if slug == "openrouter" { catalogProblem = error.localizedDescription }
+            if slug == "openrouter" { catalogProblem = LKModelText.problem(error) }
             return false
         }
     }
@@ -525,7 +545,7 @@ struct LKModelPickerSheet: View {
                 }
             } catch {
                 switching = nil
-                problem = error.localizedDescription
+                problem = LKModelText.problem(error)
             }
         }
     }
@@ -602,7 +622,7 @@ struct LKModelButtonSheet: View {
             }
             card = opened
         } catch {
-            if !Task.isCancelled { failure = error.localizedDescription }
+            if !Task.isCancelled { failure = LKModelText.problem(error) }
         }
     }
 
@@ -980,7 +1000,7 @@ struct LKRoutingDraft: Equatable {
             // Plugins before 2026-12-24 can't change part of a setting made by hand.
             return wanted.mode == "custom" && error.localizedDescription == "Unknown routing choice"
                 ? "This model's routing was set by hand in Hermes. The Lekora plugin on your Hermes instance needs an update to keep it and change only No Training on My Data."
-                : error.localizedDescription
+                : LKModelText.problem(error)
         }
     }
 
@@ -1205,7 +1225,7 @@ struct LKModelDetail: View {
             }
             if host.privacy_url != nil || host.terms_url != nil {
                 Menu { links(host) } label: {
-                    Image(systemName: "ellipsis").foregroundStyle(.secondary)
+                    Image(systemName: "ellipsis").foregroundStyle(LK.Palette.accent)
                         .dynamicTypeSize(...DynamicTypeSize.xxLarge)  // leaves the words room
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
@@ -1289,7 +1309,7 @@ struct LKModelDetail: View {
             paidList = LKRoutingDraft.isPaidList(result.hosts, for: model.id)
             hosts = paidList ? [] : result.hosts
         } catch {
-            if !Task.isCancelled { failure = error.localizedDescription }
+            if !Task.isCancelled { failure = LKModelText.problem(error) }
         }
     }
 

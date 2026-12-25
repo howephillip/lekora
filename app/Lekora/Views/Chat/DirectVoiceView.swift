@@ -305,8 +305,8 @@ enum DirectVoiceWords {
     static func key(_ provider: String, origin: String, agentName: String) -> String {
         switch origin {
         case "": return provider == "openai"
-            ? "Your own service may not need one. It's kept on the Hermes instance, never on this phone."
-            : "None found on the Hermes instance yet. It's kept there, never on this phone."
+            ? "Your own service may not need one. It's kept on the Hermes instance, never on this iPhone."
+            : "None found on the Hermes instance yet. It's kept there, never on this iPhone."
         case "app": return "The key you saved is in use. It's never shown again."
         default: return "Using \(origin) from \(agentName)'s Hermes settings. Type another to use that instead."
         }

@@ -23,7 +23,15 @@ struct HandsFreeView: View {
     private final class Presence { var open = true }
     @State private var presence = Presence()
 
-    private var phase: HandsFreeSession.Phase { _ = liveTick; return live?.phase ?? session.phase }
+    /// Goes up with Call Again: the call starts anew, as when the page opened.
+    @State private var calls = 0
+    /// From that tap until the new call takes over: "Connecting…", and no second one.
+    @State private var restarting = false
+
+    private var phase: HandsFreeSession.Phase {
+        _ = liveTick
+        return restarting ? .starting : live?.phase ?? session.phase
+    }
     private var level: CallLevel { live?.level ?? session.level }
     private var isMuted: Bool { live?.muted ?? session.muted }
 
@@ -55,7 +63,7 @@ struct HandsFreeView: View {
                      state: callState, level: level, muted: isMuted, prompt: prompt,
                      promptActions: prompt.map { gateway.promptActions(for: $0, in: profileId) } ?? .none,
                      mute: { if let live { live.muted.toggle() } else { session.muted.toggle() } },
-                     end: { dismiss() }) {
+                     end: { dismiss() }, callAgain: callAgain) {
             LKCallControls(engines: engines, engine: engine,
                            style: gateway.hermesVoice[profileId]?.available == true ? voice.style : nil,
                            callModel: callModel.map { $0.model ?? "" }, pickEngine: switchTo, pickStyle: setStyle,
@@ -76,8 +84,9 @@ struct HandsFreeView: View {
             LKCallModelSheet(gateway: gateway, profileId: profileId, agentName: agentName, current: callModel) { callModel = $0 }
         }
         .task { callModel = try? await gateway.callModel(for: profileId) }
-        .task {
+        .task(id: calls) {
             engines = try? await gateway.liveEngines(for: profileId)
+            guard !Task.isCancelled else { return }  // closed meanwhile
             let chosen = engines?.engine ?? "agent"
             let usable = engines?.engines.first { $0.id == chosen }?.available ?? (chosen == "agent")
             await begin(usable ? chosen : "agent")
@@ -101,7 +110,8 @@ struct HandsFreeView: View {
     }
 
     private func switchTo(_ id: String) {
-        guard id != engine else { return }
+        guard id != engine, !restarting else { return }
+        if case .failed = phase { restarting = true }  // that starts a call as well: not a second one with Call Again
         Task {
             if let updated = try? await gateway.setLiveEngine(id, for: profileId) { engines = updated }
             guard presence.open else { return }
@@ -110,9 +120,18 @@ struct HandsFreeView: View {
         }
     }
 
+    private func callAgain() {
+        guard !restarting else { return }
+        stopCurrent()
+        session.muted = false
+        restarting = true
+        calls += 1
+    }
+
     private func begin(_ id: String) async {
         guard presence.open else { return }
         engine = id
+        restarting = false
         if id == "agent" {
             await session.start()
         } else {
@@ -270,7 +289,8 @@ struct LKCallModelSheet: View {
         switch provider {
         case nil, "openrouter": return nil
         case "main", "auto", "": return "From the main model's provider"
-        case let provider?: return "From \(provider)"
+        case "anthropic": return "From Anthropic"
+        case let provider?: return "From \(LKAnalyticsText.provider(provider))"
         }
     }
 
@@ -320,7 +340,7 @@ struct LKCallModelSheet: View {
             inUse = answer
             changed(answer)
         } catch {
-            if !Task.isCancelled { inUseProblem = error.localizedDescription }
+            if !Task.isCancelled { inUseProblem = LKModelText.problem(error) }
         }
     }
 
@@ -330,7 +350,7 @@ struct LKCallModelSheet: View {
             let all = LKModelList.chatting(try await gateway.modelCatalog(provider: "openrouter", in: profileId).models)
             if all.isEmpty { failure = "OpenRouter didn't answer. Try again in a moment." } else { models = all }
         } catch {
-            failure = error.localizedDescription
+            failure = LKModelText.problem(error)
         }
     }
 
@@ -346,7 +366,7 @@ struct LKCallModelSheet: View {
                 changed(result)
                 dismiss()
             } catch {
-                problem = Self.why(error.localizedDescription, model)
+                problem = Self.why(LKModelText.problem(error), model)
             }
         }
     }

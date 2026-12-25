@@ -508,13 +508,15 @@ struct LKCallState: Equatable {
         self.alsoMuted = alsoMuted
     }
 
+    static let waiting = "Waiting for your answer"
+
     /// With a card waiting: what the call itself is doing.
     private static func meanwhile(_ phase: HandsFreeSession.Phase, muted: Bool, connected: Bool) -> String? {
         if !connected { return "Reconnecting…" }
         let now: String? = switch phase {
         case .starting: "Connecting…"
         case .speaking: "Speaking"
-        case .thinking: "Waiting for your answer"
+        case .thinking: waiting
         case .listening, .hearing: muted ? nil : "Listening"
         case .failed: nil
         }
@@ -677,13 +679,21 @@ struct LKCallTile: View {
     let value: String
     var tint: Color = LK.Palette.accent
 
-    var body: some View {
+    /// `tall`: with room for a value on two lines.
+    private func words(_ value: String, tall: Bool = false) -> some View {
         VStack(spacing: 3) {
             Image(systemName: symbol).font(.system(size: 18, weight: .semibold)).foregroundStyle(tint).frame(height: 24)
             Text(title).font(LK.Typography.caption).foregroundStyle(.secondary).lineLimit(1)
             Text(value).font(LK.Typography.captionStrong).foregroundStyle(.primary)
-                .lineLimit(2)
+                .lineLimit(2, reservesSpace: tall)
                 .multilineTextAlignment(.center)
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            words(" ", tall: true).hidden()  // always this tall, so the screen doesn't jump with a longer name
+            words(value)
         }
         .minimumScaleFactor(0.75)
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)  // three side by side; press and hold shows it large
@@ -712,6 +722,8 @@ struct LKCallScreen<Controls: View>: View {
     var promptActions: LKPromptActions = .none
     let mute: () -> Void
     let end: () -> Void
+    /// Starts it again, once it failed or ended.
+    let callAgain: () -> Void
     @ViewBuilder let controls: Controls
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var colorScheme
@@ -801,7 +813,8 @@ struct LKCallScreen<Controls: View>: View {
 
     @ViewBuilder
     private func detail(_ text: String) -> some View {
-        let line = Text(text)
+        let line = Text(text.isEmpty ? " " : text)  // nothing to say keeps its room as well
+            .accessibilityHidden(text.isEmpty)
             .font(.title3)
             .foregroundStyle(.secondary)
             .multilineTextAlignment(.center)
@@ -810,13 +823,16 @@ struct LKCallScreen<Controls: View>: View {
             // All of what went wrong, however long.
             ViewThatFits(in: .vertical) {
                 line
-                ScrollView { line.frame(maxWidth: .infinity) }.frame(minHeight: 90)
+                ScrollView { line.frame(maxWidth: .infinity).padding(.bottom, LK.Spacing.xl) }
+                    .lkFadedBottom()
+                    .frame(minHeight: 90)
             }
             .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         } else {
             line.lineLimit(typeSize.isAccessibilitySize ? 3 : 2, reservesSpace: !typeSize.isAccessibilitySize)  // the face doesn't jump as the words change
                 .minimumScaleFactor(0.8)
-                .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+                .truncationMode(typeSize.isAccessibilitySize ? .middle : .tail)  // how long it's been stays
+                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         }
     }
 
@@ -839,7 +855,8 @@ struct LKCallScreen<Controls: View>: View {
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityFocused($readCard, equals: card.id)
                         .id(card.id)
-                    if let words = state.words, !words.isEmpty {
+                    // At the largest sizes the card needs the room more than words the title already says.
+                    if let words = state.words, !words.isEmpty, !(typeSize.isAccessibilitySize && words == LKCallState.waiting) {
                         Text(words).font(LK.Typography.subheadline).foregroundStyle(.secondary).lineLimit(2)
                     }
                 }
@@ -851,14 +868,17 @@ struct LKCallScreen<Controls: View>: View {
             ScrollView {
                 VStack(spacing: LK.Spacing.lg) {
                     LKPromptCard(card, agentName: agentName, actions: promptActions)
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)  // the answers in sight with the question
                         .allowsHitTesting(armedCard == card.id)
                         .id(card.id)
                         .padding(.trailing, -LK.Spacing.xl)  // without the chat's side margin
                         .padding(.horizontal, LK.Spacing.lg)
                     row
                 }
-                .padding(.vertical, LK.Spacing.md)
+                .padding(.top, LK.Spacing.md)
+                .padding(.bottom, typeSize.isAccessibilitySize ? LK.Spacing.xl : LK.Spacing.md)
             }
+            .lkFadedBottom(typeSize.isAccessibilitySize)
             .scrollBounceBehavior(.basedOnSize)
             .scrollDismissesKeyboard(.interactively)
             .task(id: card.id) {
@@ -875,9 +895,15 @@ struct LKCallScreen<Controls: View>: View {
 
     private var bigButtons: some View {
         HStack(spacing: 64) {
-            button(muted ? "mic.slash.fill" : "mic.fill", muted ? "Unmute" : "Mute",
-                   fill: muted ? .primary : LK.Canvas.card, glyph: muted ? LK.Canvas.page : .primary, action: mute)
-            button("phone.down.fill", "End", fill: LK.Palette.danger, glyph: .white, action: end)
+            if state.isProblem {
+                // There's no call to mute or end.
+                button("phone.fill", "Call Again", fill: LK.Palette.accent, glyph: LK.Palette.onAccent, action: callAgain)
+                button("xmark", "Close", fill: LK.Canvas.card, glyph: .primary, action: end)
+            } else {
+                button(muted ? "mic.slash.fill" : "mic.fill", muted ? "Unmute" : "Mute",
+                       fill: muted ? .primary : LK.Canvas.card, glyph: muted ? LK.Canvas.page : .primary, action: mute)
+                button("phone.down.fill", "End", fill: LK.Palette.danger, glyph: .white, action: end)
+            }
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .padding(.top, LK.Spacing.lg)
@@ -904,7 +930,7 @@ struct LKCallScreen<Controls: View>: View {
     }
 }
 
-/// The smaller controls: who answers (Engine), and with your own agent its voice and its call model.
+/// The smaller controls: who answers (the engine), and with your own agent its voice and its call model.
 /// Drawn again only when one of them changes, so an open menu isn't disturbed by what goes on in the call.
 struct LKCallControls: View, Equatable {
     let engines: LiveEngines?
@@ -933,7 +959,7 @@ struct LKCallControls: View, Equatable {
                     .disabled(!option.available)
                 }
             } label: {
-                LKCallTile(title: "Engine", symbol: "waveform.circle.fill", value: engines?.engines.first { $0.id == engine }?.name ?? "Your agent")
+                LKCallTile(title: "Who Answers", symbol: "waveform.circle.fill", value: engines?.engines.first { $0.id == engine }?.name ?? "Your agent")
             }
             .buttonStyle(.plain)
             .accessibilityHint("Who you talk with: your agent itself, or a live voice that asks it")

@@ -42,6 +42,7 @@ struct ScannerOverlay: View {
     let close: () -> Void
     let paste: () -> Void
     @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         GeometryReader { space in
@@ -67,12 +68,14 @@ struct ScannerOverlay: View {
                     if let problem {
                         ScrollView {
                             problemCard(problem).padding(.top, LK.Spacing.xxl)
+                                .padding(.bottom, typeSize.isAccessibilitySize ? LK.Spacing.xl : 0)
                         }
+                        .lkFadedBottom(typeSize.isAccessibilitySize)
                         .scrollBounceBehavior(.basedOnSize)
                     } else {
                         Spacer()
                         // Clear glass over the camera, with dimming for legibility (per Apple's guidance).
-                        Text("Point at the square code on your Hermes machine's screen")
+                        Text("Point at the square code on the machine Hermes runs on")
                             .font(LK.Typography.callout.weight(.medium))
                             .foregroundStyle(.white)
                             .multilineTextAlignment(.center)
