@@ -125,7 +125,14 @@ struct ChatSettingsView: View {
         case .tools: AgentToolsView(gateway: gateway, profileId: profileId, agentName: agentName)
         case .directVoice: DirectVoiceView(gateway: gateway, profileId: profileId, agentName: agentName)
         case .iphoneVoice:
-            LKVoicePicker(selected: voice.voice, rate: voice.rate) { picked in changeVoice { $0.voice = picked } }
+            LKVoicePicker(selected: voice.voice, rate: voice.rate, toast: $toast) { picked in
+                var updated = voice
+                updated.voice = picked
+                do { try await gateway.setVoiceSettings(updated, for: profileId) } catch {
+                    say(ChatSettingsWords.couldNotChange(error))
+                    throw error  // the tick goes back too
+                }
+            }
         case .voiceOptions: VoiceOptionsView(gateway: gateway, profileId: profileId, agentName: agentName)
         }
     }
