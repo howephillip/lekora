@@ -38,7 +38,7 @@ Cards on the canvas, washed at the top in the status's colour.
 Hermes can write up a vague task, split it into several (both only in “To Sort Out”), and guess a task's size. Each asks a model, so each costs a little: they run only when you tap them, are labelled as using AI, and never run by themselves from Lekora.
 
 ## Deleting
-Always asks first. Before Hermes deletes a task, the plugin writes a copy (the task, its comments, runs and history, and the names of its files, not the files themselves) to `<Hermes>/lekora-backups/tasks/<board>/<task>-<UTC time>.json`. If the copy can't be written, nothing is deleted. A running task must be stopped first. Archiving is the gentler way and doesn't ask.
+Always asks first. Before Hermes deletes a task, the plugin writes a copy (the task, its comments, runs and history, and the names of its files, not the files themselves) to `<Hermes>/lekora-backups/tasks/<board>/<task>-<UTC time>.json`. If the copy can't be written, nothing is deleted. A running task must be stopped first. Archiving is the gentler way and doesn't ask, unless an agent is working on the task: that stops the work, so it asks "Stop …?" first.
 
 ## Also
 - **Live:** the plugin watches every board's history every few seconds while a phone is connected and tells phones what changed; an open board or task refreshes itself.
@@ -59,7 +59,10 @@ Always asks first. Before Hermes deletes a task, the plugin writes a copy (the t
 - **Editing the title or description** sends only what you changed. If the same thing was changed elsewhere meanwhile, both are shown and you choose which stays.
 - **An open task** loads again when the connection returns. An open editor stays open with your words.
 - **Cancel** asks "Discard your changes?" when something was typed or chosen.
-- **Giving a running task to someone else** asks first and names the agent whose work stops, also when several tasks are chosen.
+- **Giving a running task to someone else, moving it or archiving it** asks "Stop …?" first and names the agent whose work stops: from a card's menu, by dragging it to another column, on the task's page, by Undo, and with several tasks chosen (once for all of them). Moving it to “Waiting for Your Answer” asks that and what it waits for in one question.
+- **An answer that arrived after all** is cleared from the field when the task loads again. If the task has gone on and waits for something new by then, sending the same words again doesn't answer that: Lekora shows the new question first.
+- **Your own save** whose reply was lost isn't shown as someone else's change.
+- **A model** is ticked with its provider. One that isn't in the list is shown as "Chosen Now"; tapping the one it has already changes nothing.
 
 ## Tests
 - Plugin: `test_kanban.py` (a stand-in board: every action, checks, refusals with reasons, search, files, deleting with a copy, several at once, boards, helpers only when asked, gateway messages) and `test_kanban_hermes.py` (the same against Hermes' real kanban code, in a throwaway Hermes home, on a machine with Hermes; no model is called).

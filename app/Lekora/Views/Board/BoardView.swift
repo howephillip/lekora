@@ -34,6 +34,8 @@ struct BoardView: View {
     @State private var editingBoard: KanbanBoardInfo?
     @State private var newBoard = false
     @State private var blocking: KanbanCard?
+    /// A move that would stop an agent's work, until you've said yes.
+    @State private var stopping: TaskStopping?
     @State private var reason = ""
     @State private var toast: LKToast?
     @State private var changes = 0
@@ -649,8 +651,9 @@ struct BoardView: View {
         HStack(spacing: LK.Spacing.sm) {
             Menu {
                 ForEach(moves, id: \.self) { status in
-                    Button(KanbanBoard.moveTitle(status, from: picked.first?.status ?? "", in: board), systemImage: KanbanBoard.symbol(status)) {
-                        many(picked, status == KanbanBoard.archived ? "Archived" : "Moved to \(KanbanBoard.place(status, in: board))") { try await gateway.moveTasks($0, on: board.board, to: status) }
+                    let from = picked.contains { $0.status == "running" } ? "running" : picked.first?.status ?? ""
+                    Button(KanbanBoard.moveTitle(status, from: from, in: board), systemImage: KanbanBoard.symbol(status)) {
+                        moveAll(picked, to: status, board)
                     }
                 }
             } label: { LKPillLabel("Move", systemImage: icons ? "arrow.right" : nil, filled: true) }
@@ -684,7 +687,33 @@ struct BoardView: View {
 
     // MARK: - Changes
 
-    private func move(_ task: KanbanCard, to status: String, _ board: KanbanBoardResult, note: String? = nil) {
+    /// A task as it is now: one may have started since you opened a menu, or moved it.
+    private func current(_ task: KanbanCard) -> KanbanCard { everything.first { $0.id == task.id } ?? task }
+
+    /// "Stop Ada?", when moving these there stops someone's work.
+    private func stopQuestion(_ tasks: [KanbanCard], to status: String) -> TaskStop? {
+        TaskStop.question(tasks.map { current($0) }, to: status, in: board) { KanbanBoard.agentName($0, among: gateway.profiles) }
+    }
+
+    private var blockingStop: TaskStop? { blocking.flatMap { stopQuestion([$0], to: "blocked") } }
+
+    /// Several at once.
+    private func moveAll(_ tasks: [KanbanCard], to status: String, _ board: KanbanBoardResult) {
+        let go: @MainActor () -> Void = {
+            many(tasks, status == KanbanBoard.archived ? "Archived" : "Moved to \(KanbanBoard.place(status, in: board))") {
+                try await gateway.moveTasks($0, on: board.board, to: status)
+            }
+        }
+        if let question = stopQuestion(tasks, to: status) { stopping = TaskStopping(question: question, go: go) } else { go() }
+    }
+
+    /// Asks first when it stops an agent's work (`asked`: it has).
+    private func move(_ shown: KanbanCard, to status: String, _ board: KanbanBoardResult, note: String? = nil, asked: Bool = false) {
+        let task = current(shown)
+        if !asked, let question = stopQuestion([task], to: status) {
+            stopping = TaskStopping(question: question) { move(task, to: status, board, note: note, asked: true) }
+            return
+        }
         change(task) {
             try await gateway.moveTask(task.id, on: board.board, to: status, note: note)
         } then: { now in
@@ -795,18 +824,21 @@ struct BoardView: View {
             } message: { tasks in
                 Text("\(tasks.count == 1 ? "“\(tasks[0].title)” and its comments leave" : "They leave") the board for good. Archive keeps them out of the way instead.")
             }
-            .alert("What Is It Waiting For?", isPresented: Binding(get: { blocking != nil }, set: { if !$0 { blocking = nil } }),
-                   presenting: blocking) { task in
-                TextField("In your words (optional)", text: $reason)
+            // One question for one an agent is working on: it says that too.
+            .alert(TaskStop.waitingTitle(blockingStop),
+                   isPresented: Binding(get: { blocking != nil }, set: { if !$0 { blocking = nil } }), presenting: blocking) { task in
+                let stop = stopQuestion([task], to: "blocked")
+                TextField("What it's waiting for (optional)", text: $reason)
                 Button("Cancel", role: .cancel) { reason = "" }
-                Button("Move") {
+                Button(stop?.button ?? "Move", role: stop == nil ? nil : .destructive) {
                     let words = reason.trimmingCharacters(in: .whitespacesAndNewlines)
                     reason = ""
-                    if let board { move(task, to: "blocked", board, note: words.isEmpty ? nil : words) }
+                    if let board { move(task, to: "blocked", board, note: words.isEmpty ? nil : words, asked: stop != nil) }
                 }
-            } message: { _ in
-                Text("It goes under “Waiting for Your Answer” until you answer it or move it on.")
+            } message: { task in
+                Text(TaskStop.waitingWords(stopQuestion([task], to: "blocked")))
             }
+            .modifier(TaskStopQuestion(asking: $stopping))
     }
 
     private func assign(_ tasks: [KanbanCard], to agent: String?) {

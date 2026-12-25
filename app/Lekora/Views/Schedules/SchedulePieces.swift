@@ -540,8 +540,26 @@ struct ScheduleForm: Equatable {
 
     /// Yours on top of the job as it is now, except where the newer one stays.
     func onto(_ now: ScheduleJob, opened: ScheduleJob, newer: Set<String>) -> ScheduleForm {
+        keeping(changed(from: opened).filter { !newer.contains($0.rawValue) }, on: now)
+    }
+
+    /// When your last save (`sent`) reached the job, though its reply was lost: what you changed after it, on
+    /// top of the job as it is now. nil when it didn't, or someone changed the same things since.
+    func since(_ sent: ScheduleForm, opened: ScheduleJob, now: ScheduleJob) -> ScheduleForm? {
+        let there = ScheduleForm(now)
+        guard sent.changed(from: opened).allSatisfy({ sent.agrees(with: there, on: $0) }) else { return nil }
+        return keeping(Set(Field.allCases.filter { !agrees(with: sent, on: $0) }), on: now)
+    }
+
+    /// The same model from another provider is another choice.
+    private func agrees(with other: ScheduleForm, on field: Field) -> Bool {
+        says(field) == other.says(field) && (field != .model || provider == other.provider)
+    }
+
+    /// These as they are here, everything else as the job is now.
+    private func keeping(_ fields: Set<Field>, on now: ScheduleJob) -> ScheduleForm {
         var form = ScheduleForm(now)
-        for field in changed(from: opened) where !newer.contains(field.rawValue) {
+        for field in fields {
             switch field {
             case .name: form.name = name
             case .prompt: form.prompt = prompt
