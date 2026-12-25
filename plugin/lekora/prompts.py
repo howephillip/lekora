@@ -52,20 +52,35 @@ class PromptError(Exception):
 
 
 def hermes_switched(text: str) -> bool:
-    """Whether Hermes' reply to a switch says it was made ("Model switched to `…`", in the language
-    Hermes speaks), rather than why it wasn't."""
-    patterns = ["Model switched to `{}`"]
-    try:
-        from agent.i18n import t  # Hermes' own words, when running inside it
-        patterns.append(str(t("gateway.model.switched", model="{}")))
-    except Exception:
-        pass
+    """Whether Hermes' reply to a switch says it was made ("Model switched to `…`"), rather than why it
+    wasn't. In any language Hermes has: an agent may speak another one than the default agent."""
     first = str(text or "").strip().split("\n", 1)[0].strip()
-    for pattern in patterns:
-        before, mark, after = pattern.strip().partition("{}")
-        if mark and (before or after) and first.startswith(before) and first.endswith(after):
-            return True
+
+    def says(words: str) -> bool:
+        before, mark, after = words.strip().partition("{}")
+        return bool(mark and (before or after) and first.startswith(before) and first.endswith(after))
+
+    if not first or says("Model switched to `{}`"):
+        return bool(first)
+    try:
+        from agent import i18n  # Hermes' own words, when running inside it
+    except Exception:
+        return False
+    for language in (None, *_hermes_languages(i18n)):  # None: the one in use here
+        try:
+            if says(str(i18n.t("gateway.model.switched", lang=language, model="{}"))):
+                return True
+        except Exception:
+            log.debug("Lekora: no %r words from Hermes", language, exc_info=True)
     return False
+
+
+def _hermes_languages(i18n: Any) -> tuple[str, ...]:
+    """Every language this Hermes can answer in, added ones included."""
+    try:
+        return tuple(i18n.supported_languages())
+    except Exception:  # an older Hermes
+        return tuple(getattr(i18n, "SUPPORTED_LANGUAGES", ()))
 
 
 @dataclass
@@ -514,7 +529,8 @@ class Prompts:
         """Hermes answered: closes the picker and keeps Hermes' confirmation as a small line in the
         chat, or, when it didn't switch, tells the phone why (the picker stays open for another)."""
         text = reply.strip() if isinstance(reply, str) else ""
-        if not self._safe(lambda: self.resolvers.switched(text)):
+        # Off the event loop: a refusal is looked up in every language Hermes has, read from its files once.
+        if not await asyncio.to_thread(self._safe, lambda: self.resolvers.switched(text)):
             raise PromptError("UNAVAILABLE", text or "Hermes didn't say it switched. The model may be unchanged.")
         silent = live.silent
         await self._close(live, "chosen", chosen=chosen)

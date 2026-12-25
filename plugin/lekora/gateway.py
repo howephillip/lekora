@@ -1044,6 +1044,8 @@ class Gateway:
         ack: dict[str, Any] = {"card_id": card_id, "status": status}
         if status == "needs_confirmation" and self.prompts.last_warning:
             ack["message"] = self.prompts.last_warning  # e.g. why a model is flagged as expensive
+        elif status == "chosen" and data.get("model") is not None:
+            ack["switched"] = True  # a model card is only "chosen" once Hermes said it switched
         await self._send(conn, self._envelope("prompt.respond.ack", ack, msg_id=msg_id, profile_id=profile_id))
 
     async def _prompt_respond_later(self, conn: _Conn, msg_id: Optional[str], profile_id: Any, data: dict) -> None:

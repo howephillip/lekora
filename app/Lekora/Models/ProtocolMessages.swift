@@ -1320,6 +1320,8 @@ public struct PromptRespondAckData: Codable, Equatable {
     public let status: String
     /// With `needs_confirmation`: why Hermes wants you to confirm (e.g. an expensive model).
     public let message: String?
+    /// With `chosen` on a model card: Hermes said it switched (older plugins don't say).
+    public var switched: Bool?
 }
 
 // MARK: - Chat history and read state (docs/chat-history.md)

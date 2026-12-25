@@ -612,6 +612,8 @@ final class FakeHost: @unchecked Sendable {
     var asksBeforeNewChat = false
     /// What the fake Hermes says about an answered card: nil = accept it.
     var respondStatusOverride: String?
+    /// The ack of a switched model card says Hermes confirmed it (plugins since 2026-12-24).
+    var confirmsSwitches = false
     /// The Model button's list (model.picker); nil: Hermes answers with `modelPickerRefusal`.
     var modelPickerCard: [String: Any]?
     var modelPickerRefusal = "Agent is running — wait or /stop first, then switch models."
@@ -1153,6 +1155,10 @@ final class FakeHost: @unchecked Sendable {
                 var chosen: [String: Any] = ["model": model, "provider": data["provider"] as? String ?? ""]
                 if let scope = data["scope"] as? String { chosen["scope"] = scope }
                 updateCard(seq: seq, ["status": status, "chosen": chosen])
+                if confirmsSwitches {
+                    send(type: "prompt.respond.ack", id: id, data: ["card_id": cardId, "status": status, "switched": true], on: connection)
+                    return
+                }
             } else if status == "pending" {
                 if let choice = data["choice"] as? String, cards[seq]?["kind"] as? String == "choice" {
                     status = "chosen"

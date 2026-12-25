@@ -237,6 +237,8 @@ struct LKArtifactCard: View {
     #if canImport(UIKit)
     /// Draws a page, image, diagram or component for the card's preview (nil: no picture).
     var preview: (() async -> UIImage?)?
+    /// A picture that didn't come is asked for again when this turns true.
+    var connected = true
     #endif
     let open: () -> Void
 
@@ -248,10 +250,11 @@ struct LKArtifactCard: View {
     }
 
     #if canImport(UIKit)
-    init(artifact: ArtifactCard, fromUser: Bool, compact: Bool = false,
+    init(artifact: ArtifactCard, fromUser: Bool, compact: Bool = false, connected: Bool = true,
          preview: (() async -> UIImage?)?, open: @escaping () -> Void) {
         self.init(artifact: artifact, fromUser: fromUser, compact: compact, open: open)
         self.preview = preview
+        self.connected = connected
     }
     #endif
 
@@ -263,7 +266,7 @@ struct LKArtifactCard: View {
         } else {
             #if canImport(UIKit)
             if let preview, ["html", "svg", "mermaid", "react"].contains(artifact.kind) {
-                ArtifactPreviewImage(card: artifact, load: preview)
+                ArtifactPreviewImage(card: artifact, connected: connected, load: preview)
             }
             #endif
         }

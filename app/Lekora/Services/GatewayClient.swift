@@ -1025,7 +1025,8 @@ public final class GatewayClient: ObservableObject {
                           confirmed: Bool = false, scope: String? = nil) async throws -> (status: String, message: String?) {
         let ack = try await respondAck(profileId: profileId, PromptRespondData(
             card_id: card.id, model: model, provider: provider, confirmed: confirmed ? true : nil, scope: scope))
-        return (ack.status, ack.message)
+        // A card in the chat is "chosen" either way; only newer plugins say that Hermes confirmed it.
+        return (ack.switched == true ? "switched" : ack.status, ack.message)
     }
 
     /// Prices and abilities of a provider's models: OpenRouter's whole tool-capable catalog,

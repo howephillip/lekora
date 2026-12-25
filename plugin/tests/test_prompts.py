@@ -665,7 +665,7 @@ async def test_model_for_this_chat_or_as_the_default_uses_hermes_own_flags(gw, s
     await recv(ws)
     await ws.send(respond(store, card_id, model="claude-sonnet-5-5", provider="anthropic", scope="global"))
     got = await drain(ws)
-    assert ack_of(got)["status"] == "chosen"
+    assert ack_of(got) == {"card_id": card_id, "status": "chosen", "switched": True}, "Hermes confirmed it"
     messages = [m["data"] for m in got if m["type"] == "chat.message"]
     assert messages[0]["card"]["chosen"]["scope"] == "global"
     assert messages[1]["role"] == "system" and messages[1]["text"].startswith("Model switched to")

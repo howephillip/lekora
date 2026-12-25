@@ -197,7 +197,8 @@ final class ArtifactPreviews: NSObject, WKNavigationDelegate {
         switch kind {
         case "mermaid": ready = "!!document.querySelector('.mermaid svg')"
         case "react":
-            ready = "(document.getElementById('root')||{}).childElementCount > 0"
+            // Words alone count too: a component may draw only text.
+            ready = "(r => !!r && (r.childElementCount > 0 || r.textContent.trim() !== ''))(document.getElementById('root'))"
             stopped = "!!(document.getElementById('lekora-error')||{}).textContent"
         default: ready = "document.readyState === 'complete'"
         }
