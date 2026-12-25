@@ -289,11 +289,11 @@ enum SetupWords {
             return SetupProblem(kind: .pairAgain, title: "Please Pair Again",
                                 words: "Lekora now encrypts the connection to \(name), so this iPhone needs a new code.")
         }
-        if let name = between("This phone is no longer paired with ", ". Run the pair", in: reason) {
+        if let name = between("This iPhone is no longer paired with ", ". Run the pair", in: reason) {
             return SetupProblem(kind: .pairAgain, title: "Please Pair Again",
                                 words: "This iPhone is no longer paired with \(name). To connect again, scan a new code.")
         }
-        if let name = between("This phone forgot ", ", but couldn't reach it", in: reason) {
+        if let name = between("This iPhone forgot ", ", but couldn't reach it", in: reason) {
             return SetupProblem(kind: .other, title: "Forgotten on This iPhone Only",
                                 words: "\(name) couldn't be reached, so this iPhone is still on its list. To remove it there, find its ID with this command, then run it again with --revoke and the ID:",
                                 command: "hermes lekora devices")

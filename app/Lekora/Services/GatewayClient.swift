@@ -1588,7 +1588,7 @@ public final class GatewayClient: ObservableObject {
             closeSocket()
             lastFailedAttempt = Date()
             if offlineSince == nil { offlineSince = Date() }
-            state = .error("Can't reach \(host.instanceName) right now. Check that it's on and that this phone is on the same network or Tailscale.")
+            state = .error("Can't reach \(host.instanceName) right now. Check that the machine Hermes runs on is on, and that this iPhone is on the same network or Tailscale.")
         }
     }
 
@@ -1664,7 +1664,7 @@ public final class GatewayClient: ObservableObject {
         } catch let hostError as HostError where hostError.meansCredentialsInvalid {
             // The host no longer knows this phone: forget it so the wizard shows.
             forgetLocally()
-            state = .error("This phone is no longer paired with \(host.instanceName). Run the pair command on your Hermes instance and scan the new code.")
+            state = .error("This iPhone is no longer paired with \(host.instanceName). Run the pair command on the machine Hermes runs on and scan the new code.")
         } catch {
             closeSocket()
             state = .error(error.localizedDescription)
@@ -1695,7 +1695,7 @@ public final class GatewayClient: ObservableObject {
         forgetLocally()
         delivery.deleteEverything(instanceId: host.instanceId)  // the user was asked (docs/message-delivery.md)
         if outcome == .hostUnreachable {
-            state = .error("This phone forgot \(host.instanceName), but couldn't reach it to remove this phone from its list. On that Hermes instance, `hermes lekora devices` can revoke it.")
+            state = .error("This iPhone forgot \(host.instanceName), but couldn't reach it to remove this iPhone from its list. On the machine Hermes runs on, `hermes lekora devices` can revoke it.")
         }
         return outcome
     }

@@ -702,12 +702,12 @@ final class SetupWordsTests: XCTestCase {
     }
 
     func testWhySetupIsShowingAgainNamesTheInstance() {
-        let gone = SetupWords.problem("This phone is no longer paired with Pi. Shed. Run the pair command on your Hermes instance and scan the new code.")
+        let gone = SetupWords.problem("This iPhone is no longer paired with Pi. Shed. Run the pair command on the machine Hermes runs on and scan the new code.")
         XCTAssertEqual(gone.words, "This iPhone is no longer paired with Pi. Shed. To connect again, scan a new code.")
         XCTAssertEqual(SetupWords.problem("Lekora now encrypts the connection to omacron, so this iPhone needs to pair again. On your Hermes instance, run hermes lekora pair and scan the new code.").kind, .pairAgain)
         // Both places that can say it.
-        for reason in ["This phone forgot omacron, but couldn't reach it to remove this phone from its list. On that Hermes instance, `hermes lekora devices` can revoke it.",
-                       "This phone forgot omacron, but couldn't reach it to remove this phone from its list. Running `hermes lekora devices` where it runs can revoke it."] {
+        for reason in ["This iPhone forgot omacron, but couldn't reach it to remove this iPhone from its list. On the machine Hermes runs on, `hermes lekora devices` can revoke it.",
+                       "This iPhone forgot omacron, but couldn't reach it to remove this iPhone from its list. Running `hermes lekora devices` where it runs can revoke it."] {
             let forgot = SetupWords.problem(reason)
             XCTAssertTrue(forgot.words.hasPrefix("omacron couldn't be reached"))
             XCTAssertEqual(forgot.command, "hermes lekora devices")
