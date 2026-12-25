@@ -18,6 +18,7 @@ Send photos and files to an agent, and get files back, in any chat. Owner's deci
 ## How it works
 - **Transfers** use the existing encrypted connection, in 384 KB pieces (`file.upload.*`, `file.read`; protocol §11). An interrupted upload starts again; unfinished uploads are cleaned up after a day.
 - **You → agent:** `chat.send` carries the file ids. The plugin copies each file into Hermes' media cache with Hermes' own `cache_media_bytes` and hands Hermes a normal message with `media_urls` / `media_types`, exactly as Telegram does. Hermes then does what it always does: images to vision (or a description first), small text files (≤100 KB) included in the message, other documents saved for the agent to open.
+- **Photos for agents** (2026-12-25; `plugin/lekora/photos.py`): a photo over 200 KB goes to the agent as a small copy: a JPEG of about 1280×960 (a long screenshot's short side stays at least 640), aiming for 200 KB, turned the right way up, without camera details such as where it was taken. The chat keeps your original. Why: Hermes sends a chat's newest pictures to the model again with every reply, and an 8 MB photo made each reply wait 31–51 s for its upload. Smaller photos, moving pictures and other files go as they are, and so does a picture Pillow (it comes with Hermes) can't read.
 - **Agent → you**, two ways (both rule 7, no prompting):
   1. Hermes' own file sending (`MEDIA:` files from its image, speech and other tools): the adapter implements `send_image_file`, `send_document`, `send_video`, `send_voice` and `send_animation` / `send_image` for local files. Each path is checked with Hermes' own `validate_media_delivery_path` first.
   2. A real tool, **`lekora_send_file`** (`path`, optional `caption`), offered only in Lekora chats: the agent sends any file it made or found. Same path check and limits.
@@ -27,7 +28,7 @@ Send photos and files to an agent, and get files back, in any chat. Owner's deci
 `protocol.md` §11.
 
 ## Tests
-- **Plugin** (`tests/test_files.py`): upload in pieces, size and order checks, too large, wrong agent, reading back, chat.send with files (payload, dispatch, other phones), agent files published, usage, stale uploads cleaned, deleting an agent's files, the tool (outside Lekora, missing file, success).
+- **Plugin** (`tests/test_files.py`): upload in pieces, size and order checks, too large, wrong agent, reading back, chat.send with files (payload, dispatch, other phones), agent files published, usage, stale uploads cleaned, deleting an agent's files, the tool (outside Lekora, missing file, success). `tests/test_photos.py`: the agent's small copy (camera, iPhone HDR, see-through and long screenshots), what's left alone, and the original when no copy can be made.
 - **App** (`FilesTests`): upload then send, progress, failure, too large refused locally, download and cache, file messages decode and survive the cache, usage.
 - **Simulator** with the real plugin and a stand-in Hermes that echoes files back: photo, document, both directions, preview, instance storage line.
 

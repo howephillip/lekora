@@ -1,7 +1,8 @@
 """Files between Lekora and Hermes (spec: docs/files.md).
 
 - Phone -> agent: each file is copied into Hermes' own media cache (``cache_media_bytes``,
-  as Telegram does) and listed on the message as ``media_urls`` / ``media_types``. Small text
+  as Telegram does) and listed on the message as ``media_urls`` / ``media_types``. A big photo
+  goes as a small copy (``photos.py``). Small text
   files are included in the message text, like Telegram (Hermes' contract:
   ``media_text_inlined``).
 - Agent -> phone: the ``lekora_send_file`` tool, offered only in Lekora chats.
@@ -20,6 +21,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
+
+from .photos import agent_copy
 
 log = logging.getLogger(__name__)
 
@@ -56,6 +59,7 @@ def inbound_media(text: str, files: list[dict], cache: Cache) -> InboundMedia:
     for item in files:
         name, mime = str(item.get("name") or "file"), str(item.get("mime") or "")
         data = Path(item["path"]).read_bytes()
+        data, name, mime = agent_copy(data, name, mime)
         cached = cache(data, name, mime)
         if cached is None:
             log.warning("Lekora: Hermes couldn't use %s; skipped", name)
