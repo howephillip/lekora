@@ -19,6 +19,14 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 >
 > **Handoff checked (2026-12-24, new session):** plugin 596 pass, app 306 pass; your instance is up and its plugin files match `main` exactly. Real-Hermes tests: 45 pass. The five approved exceptions that were missing from AGENTS.md (short replies; call model; skills switch; MCP servers; continuing chats) are now in it, at your OK.
 
+## Built, waiting for your phone check: the new look on every screen (your request, 2026-12-24; list: `docs/look-rollout.md`)
+- **New look:** the side menu, Hermes Instances, Artifacts, Choose a Model, group chats, Manage Agents, calls, setup and pairing, Reconnecting, approval cards and the small pop-ups. With the parts below, every screen now matches Home.
+- **Calls:** the agent's face reacts, the state is in big words, Mute and End are large. Approvals and questions can be answered during the call.
+- **Safer approvals:** if two approvals wait at once, a call shows the one your answer goes to. Before this was fixed (never on your phone), the call screen could have shown one command and allowed another. In a chat with two waiting cards, answers go to the older one until the plugin fix below is in.
+- **Fixed along the way:** a chat opened from search for an agent that's off on this phone could write to another agent; tasks, comments and cron jobs added twice after a lost connection; your edits saved over someone's newer ones (it asks now); an open group closing on a reconnect; muting during "Connecting…" with Fish Live 3 not holding; the pairing code written to the phone's log.
+- **Checked:** app tests, plugin tests, and 45 tests against real Hermes on your instance; nine agents read the changes for mistakes. The side menu and instances were tried on screen in the simulator, and the other new pages were looked at in pictures. **Not checked:** pop-ups on screen, real sound, the camera, VoiceOver by ear.
+- **Known:** messages and voice notes sent at the moment the connection drops can still get lost. The fix is the next update (`docs/message-delivery.md`).
+
 ## Built, waiting for your phone check: Chat Settings, the chat's top bar, All Chats, Tools and voice (your request, 2026-12-24; specs: `docs/chat-settings.md`, `docs/chat-screen.md`, `docs/chats.md`, `docs/agent-tools.md`, `docs/voice.md`)
 - **Top of the chat:** Call, voice replies (one tap) and "…" side by side. "…" has the model, Voice Style, New Chat, All Chats and Chat Settings. Tapping the agent opens Chat Settings.
 - **Chat Settings:** four big buttons, the model with how full the chat is and what it cost, short rows, fixes at the end. The voice settings used less often are under More Voice Options.
