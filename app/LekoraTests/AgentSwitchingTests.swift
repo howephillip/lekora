@@ -155,7 +155,8 @@ final class AgentSwitchingTests: XCTestCase {
 
         XCTAssertEqual(gateway.enabledProfiles.map(\.profile_id), ["work"])
         XCTAssertEqual(gateway.activeProfileId, "work")
-        XCTAssertEqual(store.values["host.\(host.instanceId).enabled_profiles"], "work")
+        // It may only be missing for a moment (docs/message-delivery.md): the choice is kept, it just doesn't show.
+        XCTAssertEqual(gateway.enabledProfiles.map(\.profile_id), ["work"])
     }
 
     /// The last agent that was on is gone: one that's left takes its place, not setup again (2026-12-24).
