@@ -6,7 +6,7 @@ When an agent wants to do something risky, Hermes stops and asks. When an agent 
 - **Approvals.** A risky terminal command, `execute_code`, SSH-config write, computer use, or a plugin rule makes Hermes pause the agent.
   - It calls the platform's `send_exec_approval(...)`, which renders an `ExecApprovalPrompt`: the (redacted) command, why it was flagged, and the allowed choices `once` / `session` / `always` / `deny`.
   - A platform that overrides `_send_exec_approval_prompt` gets this button hook; all others get a plain-text "reply `/approve` or `/deny`" message. Telegram, Discord and Slack use the hook.
-  - The answer goes to `tools.approval.resolve_gateway_approval(session_key, choice, reason=…)`. It resolves the oldest waiting approval of that chat.
+  - The answer goes to `tools.approval.resolve_gateway_approval(session_key, choice, reason=…)`. Without a `request_id` it resolves the oldest waiting approval of that chat; with one, only that one.
   - Nobody answers within `approvals.timeout` (default 5 minutes): nothing runs. Hermes then edits the card (`edit_message`) into a "timed out" notice.
   - `always` adds the command's pattern to that agent's permanent allowlist in Hermes. That is Hermes' own setting, written by Hermes at the user's request; Lekora writes nothing.
 - **Questions** (the `clarify` tool). Hermes calls `send_clarify(chat_id, question, choices, clarify_id, session_key, metadata)` once per question, with up to 4 choices, or none for an open question.
@@ -59,6 +59,7 @@ When an agent wants to do something risky, Hermes stops and asks. When an agent 
   - The host checks the card is still pending and was asked in this run of Hermes.
   - It resolves through Hermes' own functions, and updates the card (a new change number, so every phone gets it).
   - Hermes reporting nothing pending means the card is marked expired.
+  - **An approval's answer only ever goes to the command on its card** (2026-12-24). Several can wait in one chat (parallel tools, subagents). Hermes doesn't give the platform the approval's `request_id`, so when a card is made the adapter finds it in `tools.approval.list_gateway_approvals(session_key)`: same (redacted) command and reason, and no card yet. The answer goes back with that id. If that approval is no longer waiting, its card is marked expired and no other is answered.
 - **Closing cards:**
   - The timeout edit: the approval timed out.
   - `retire_clarify_card`: the question closed.
@@ -82,8 +83,9 @@ See `protocol.md` §6.
   - startup expiry,
   - unknown card,
   - double answers,
+  - two approvals waiting: the newer answered first, one denied and one allowed, one that ran out, and an older Hermes without ids,
   - other phones updated.
-- **Real Hermes code (on this Mac, without touching its config):** the adapter is recognised as button-capable (`supports_exec_approval_buttons()`), and the prompt, resolve and clarify functions it calls exist with the expected signatures.
+- **Real Hermes code (on this Mac, without touching its config):** the adapter is recognised as button-capable (`supports_exec_approval_buttons()`), and the prompt, resolve and clarify functions it calls exist with the expected signatures. `test_prompts_hermes.py`: two approvals wait in Hermes' own queue, and each card's answer reaches its own command.
 - **App (`swift test`, fake host):**
   - cards decode and render state,
   - tapping sends `prompt.respond`,
@@ -94,5 +96,5 @@ See `protocol.md` §6.
 - **Simulator** against the real plugin. **Real Hermes pass** on your Hermes machine: ask an agent to run something risky (e.g. delete a temp folder).
 
 ## Known limits
-- Hermes resolves the oldest pending approval of a chat, whichever card you tap. With two approvals waiting in one chat (parallel tools), answering one card may answer the other one first. Hermes' own Telegram/Slack buttons behave the same way. Each card shows the result Hermes actually applied.
+- With an older Hermes, whose waiting approvals have no `request_id`, an answer goes to the oldest one waiting in the chat. Lekora then only lets you answer the oldest card; a newer one says "An older request is still waiting in this chat. Answer that one first. Nothing ran."
 - Push notifications for approvals are out of scope (rule 10): open the app to answer.

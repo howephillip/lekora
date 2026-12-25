@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import functools
+import inspect
 import json
 import logging
 import uuid
@@ -42,11 +44,40 @@ logger = logging.getLogger(__name__)
 PLATFORM_NAME = "lekora"
 
 
+@functools.lru_cache(maxsize=1)
+def _approvals_have_ids() -> bool:
+    """Whether this Hermes can list its waiting approvals and answer one by its id."""
+    from tools import approval
+    return (hasattr(approval, "list_gateway_approvals")
+            and "request_id" in inspect.signature(approval.resolve_gateway_approval).parameters)
+
+
 def _hermes_resolvers() -> Resolvers:
     """Hermes' own answer functions for approvals and questions (docs/prompts.md)."""
-    def approve(session_key: str, choice: str, reason: Optional[str]) -> int:
+    def approve(session_key: str, choice: str, reason: Optional[str], request_id: Optional[str]) -> int:
         from tools.approval import resolve_gateway_approval
-        return resolve_gateway_approval(session_key, choice, reason=reason)
+        if request_id is None:
+            return resolve_gateway_approval(session_key, choice, reason=reason)  # the oldest one waiting
+        return resolve_gateway_approval(session_key, choice, reason=reason, request_id=request_id)
+
+    def approval_request(session_key: str, command: str, description: str, smart_denied: bool,
+                         taken: frozenset) -> Optional[str]:
+        # Hermes doesn't hand the id to the platform, but the request is already on its list by the time
+        # it asks: the one with this text that has no card yet.
+        if not _approvals_have_ids():
+            return None
+        from gateway.platforms.base_exec_approval import ea_default_reason_text
+        from gateway.run import _redact_approval_command
+        from tools.approval import list_gateway_approvals
+        no_reason = ea_default_reason_text()
+        for request in list_gateway_approvals(session_key):
+            if (request.get("request_id") and request["request_id"] not in taken
+                    and _redact_approval_command(request.get("command", "")) == command
+                    and (request.get("description") or no_reason) == (description or no_reason)
+                    and bool(request.get("smart_denied")) == smart_denied):
+                return str(request["request_id"])
+        logger.warning("Lekora: couldn't tell which waiting approval a card is about; answering in order")
+        return None
 
     def answer(clarify_id: str, text: str) -> bool:
         from tools.clarify_gateway import resolve_gateway_clarify
@@ -65,6 +96,9 @@ def _hermes_resolvers() -> Resolvers:
 
     def waiting(kind: str, session_key: str, clarify_id: Optional[str]) -> Optional[bool]:
         if kind == "approval":
+            if clarify_id:  # this one, not just any in the chat
+                from tools.approval import list_gateway_approvals
+                return any(request.get("request_id") == clarify_id for request in list_gateway_approvals(session_key))
             from tools.approval import has_blocking_approval
             return has_blocking_approval(session_key)
         if kind == "confirm":
@@ -81,7 +115,8 @@ def _hermes_resolvers() -> Resolvers:
         return warning.message if warning is not None else None
 
     return Resolvers(approve=approve, answer=answer, approval_timeout=approval_timeout,
-                     waiting=waiting, confirm=confirm, model_warning=model_warning)
+                     waiting=waiting, confirm=confirm, model_warning=model_warning,
+                     approval_request=approval_request)
 
 
 def _hermes_version() -> Optional[str]:
