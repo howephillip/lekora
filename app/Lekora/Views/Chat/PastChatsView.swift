@@ -22,7 +22,7 @@ struct PastChatsView: View {
     @State private var loadingMore = false
     /// The next page didn't come: a button instead of the spinner.
     @State private var moreFailed = false
-    @State private var failure: String?
+    @State private var failure: (asked: Asked, words: String)?
     @State private var query = ""
     /// What the list on screen was asked for.
     @State private var shownFor: Asked?
@@ -42,7 +42,9 @@ struct PastChatsView: View {
     /// Searching is always newest first (the host orders matches by time).
     private var shownSort: ChatSort { searchText.isEmpty ? sort : .recent }
     private var asked: Asked { Asked(words: searchText, sort: shownSort) }
-    private struct Asked: Equatable { let words: String; let sort: ChatSort }
+    private struct Asked: Hashable { let words: String; let sort: ChatSort }
+    /// The list on screen is still the one from before the last search or order.
+    private var waiting: Bool { shownFor != asked }
     private var connected: Bool {
         if case .connected = gateway.state { return true }
         return false
@@ -80,7 +82,17 @@ struct PastChatsView: View {
                 await load(reset: true)
             }
             .onChange(of: connected) { _, now in
-                if now, pager.chats.isEmpty { Task { await load(reset: true) } }
+                guard now else { return }
+                if waiting || pager.chats.isEmpty {
+                    failure = nil
+                    Task { await load(reset: true) }
+                } else if moreFailed {
+                    Task { await load(reset: false) }
+                }
+            }
+            .onChange(of: gateway.currentChat[profileId]) { _, now in
+                // Continued a chat and gone back here meanwhile: "Current" moves to it.
+                if let now, loaded, now != pager.current { Task { await load(reset: true) } }
             }
             .onChange(of: gateway.deletedChats) { _, _ in
                 pager.remove { gateway.isDeleted($0) }
@@ -100,29 +112,45 @@ struct PastChatsView: View {
 
     @ViewBuilder
     private var content: some View {
-        if loaded && failure == nil {
+        if loaded {
             VStack(spacing: 0) {
                 LKSearchField("Search \(agentName)'s chats", text: $query)
                     .padding(.horizontal, LK.Spacing.lg)
                     .padding(.bottom, LK.Spacing.xs)
                 // Matches always come newest first, so there's nothing to choose while searching.
                 if searchText.isEmpty { sorts }
-                list
+                if waiting, !connected || failure?.asked == asked || pager.chats.isEmpty {
+                    noList
+                } else {
+                    // Until Hermes answers, the list from before stays, faded.
+                    list
+                        .opacity(waiting ? 0.4 : 1)
+                        .overlay(alignment: .top) {
+                            if waiting {
+                                ProgressView().controlSize(.large).padding(.top, 80).accessibilityLabel("Asking Hermes")
+                            }
+                        }
+                        .animation(LK.Motion.respecting(reduceMotion, LK.Motion.snap), value: waiting)
+                }
             }
             .animation(LK.Motion.respecting(reduceMotion, LK.Motion.snap), value: searchText.isEmpty)
         } else {
-            LKPage {
-                if !connected {
-                    LKEmpty.notConnected("\(agentName)'s list of chats is", gateway.savedHost?.instanceName)
-                } else if let failure {
-                    LKEmpty.failed("Couldn't Load the Chats", failure) {
-                        self.failure = nil
-                        loaded = false
-                        Task { await load(reset: true) }
-                    }
-                } else {
-                    LKLoading()
+            noList
+        }
+    }
+
+    /// In the list's place while there's none: not connected, it didn't load, or still asking.
+    private var noList: some View {
+        LKPage {
+            if !connected {
+                LKEmpty.notConnected("\(agentName)'s list of chats is", gateway.savedHost?.instanceName)
+            } else if let failure, failure.asked == asked {
+                LKEmpty.failed("Couldn't Load the Chats", failure.words) {
+                    self.failure = nil
+                    Task { await load(reset: true) }
                 }
+            } else {
+                LKLoading()
             }
         }
     }
@@ -148,18 +176,20 @@ struct PastChatsView: View {
 
     // A `List` for its swipe actions (owner, 2026-12-23 and 24), dressed as Home's cards.
     private var list: some View {
-        let cards = pager.chats.map { ChatCard(chat: $0, content: content(for: $0)) }
+        // In the words and order it was asked for, also while another one is on its way.
+        let shown = shownFor ?? asked
+        let cards = pager.chats.map { ChatCard(chat: $0, content: content(for: $0, shown)) }
         return List {
             if cards.isEmpty {
-                if searchText.isEmpty {
+                if shown.words.isEmpty {
                     LKEmpty("No Chats Yet", "Your chats with \(agentName) show here, from every app.", symbol: "bubble.left.and.bubble.right")
                         .chatRow()
                 } else {
-                    LKEmpty("No chats with “\(searchText)”", "Lekora looks in names and in every message.", symbol: "magnifyingglass")
+                    LKEmpty("No chats with “\(shown.words)”", "Lekora looks in names and in every message.", symbol: "magnifyingglass")
                         .chatRow()
                 }
             }
-            if shownSort == .recent {
+            if shown.sort == .recent {
                 ForEach(LKHomeFeed.sections(cards, date: \.content.date)) { section in
                     LKDayHeader(section.title).chatRow()
                     ForEach(section.items) { card in row(card) }
@@ -182,14 +212,15 @@ struct PastChatsView: View {
         .scrollDismissesKeyboard(.immediately)
         .animation(LK.Motion.respecting(reduceMotion, LK.Motion.appear), value: cards.map(\.id))
         .refreshable { await load(reset: true) }
+        .id(shown)  // another search or order starts at the top; a refresh or coming back stays put
     }
 
     /// Cards stay calm: the count only when sorting by messages, the cost only when sorting by cost.
-    private func content(for chat: ChatSessionInfo) -> LKFeedCard.Content {
+    private func content(for chat: ChatSessionInfo, _ shown: Asked) -> LKFeedCard.Content {
         var chat = chat
         chat.profile_id = chat.profile_id ?? profileId
-        var card = HomeFeed.card(chat, agentName: agentName, on: gateway, highlighting: searchText.isEmpty ? nil : searchText)
-        card.measure = ChatCard.measure(chat, sortedBy: shownSort)
+        var card = HomeFeed.card(chat, agentName: agentName, on: gateway, highlighting: shown.words.isEmpty ? nil : shown.words)
+        card.measure = ChatCard.measure(chat, sortedBy: shown.sort)
         return card
     }
 
@@ -241,31 +272,30 @@ struct PastChatsView: View {
 
     /// The first page (`reset`), or the next one while there are more.
     private func load(reset: Bool) async {
-        let order = shownSort
         let wanted = asked
-        let before = reset ? nil : pager.nextBefore
-        let offset = reset ? 0 : pager.nextOffset
-        let hasNext = order == .recent ? before != nil : offset != nil
-        guard reset || (hasNext && !loadingMore && shownFor == wanted) else { return }
-        if reset { round += 1 }
+        guard let ask = reset ? ChatPager.first : pager.next(wanted.sort, searching: !wanted.words.isEmpty),
+              reset || (!loadingMore && shownFor == wanted) else { return }
+        if reset {
+            round += 1
+            failure = nil
+        }
         let mine = round
         loadingMore = !reset
         moreFailed = false
         defer { if mine == round { loadingMore = false } }
         do {
-            let page = try await gateway.listChats(in: profileId, query: searchText.isEmpty ? nil : searchText,
-                                                   before: order == .recent ? before : nil, sort: order,
-                                                   offset: order == .recent ? nil : offset)
+            let page = try await gateway.listChats(in: profileId, query: wanted.words.isEmpty ? nil : wanted.words,
+                                                   before: ask.before, limit: ask.limit, sort: wanted.sort, offset: ask.offset)
             // Another search or order was asked for meanwhile: this answer isn't for it.
             guard !Task.isCancelled, wanted == asked, mine == round else { return }
-            if reset { pager.reset(with: page) } else { pager.append(page) }
+            pager.take(page, for: ask)
             shownFor = wanted
             failure = nil
             loaded = true
         } catch {
             guard !Task.isCancelled, !(error is CancellationError), wanted == asked, mine == round else { return }
-            if !loaded {
-                failure = error.localizedDescription
+            if waiting {
+                failure = (wanted, error.localizedDescription)
             } else {
                 if !reset { moreFailed = true }
                 toast = LKToast(text: "Couldn't load the chats: \(error.localizedDescription)")
@@ -313,6 +343,32 @@ struct ChatPager: Equatable {
     var current: String?
     /// How many the host has sent (the next `offset`, when sorting by messages or cost).
     var consumed = 0
+    /// The newest chats were asked for again in one go (see `next`).
+    var afresh = false
+
+    /// One page to ask for. `afresh`: it takes the place of what's here.
+    struct Ask: Equatable {
+        var before: Double?
+        var offset: Int?
+        var limit = 50
+        var afresh = false
+    }
+    static let first = Ask(offset: 0, afresh: true)
+
+    /// The next page, while there is one. Plugins from before 2026-12-24 could leave out a chat where one
+    /// page of Newest ended and the next began, so the second page asks for the newest 200 in one go.
+    func next(_ sort: ChatSort, searching: Bool) -> Ask? {
+        guard more else { return nil }
+        guard sort == .recent else { return nextOffset.map { Ask(offset: $0) } }
+        guard let before = nextBefore else { return nil }
+        if searching { return Ask(before: before) }
+        return afresh ? Ask(before: before, limit: 200) : Ask(limit: 200, afresh: true)
+    }
+
+    mutating func take(_ page: ChatSessionsData, for ask: Ask) {
+        if ask.afresh { reset(with: page) } else { append(page) }
+        afresh = ask.limit > Self.first.limit
+    }
 
     mutating func reset(with page: ChatSessionsData) {
         chats = []
@@ -366,7 +422,11 @@ struct ChatReaderView: View {
     @State private var toast: LKToast?
     @State private var pendingDelete: ChatSessionInfo?
     @State private var pendingRename: ChatSessionInfo?
+    @State private var presence = Presence()
     @Environment(\.dismiss) private var dismissReader
+
+    /// Whether this page is still open, for work that ends after it's gone.
+    private final class Presence { var open = true }
 
     /// How often an open chat looks for new messages from the other app.
     static let refreshInterval: UInt64 = 4_000_000_000
@@ -433,6 +493,8 @@ struct ChatReaderView: View {
         }
         .deletingChats($pendingDelete, gateway: { _ in gateway }, profileId: profileId) { _ in dismissReader() }
         .renamingChats($pendingRename, gateway: { _ in gateway }, profileId: profileId)
+        .onAppear { presence.open = true }
+        .onDisappear { presence.open = false }
         .task {
             await load()
             // New messages from the other app show up while it's open.
@@ -533,7 +595,8 @@ struct ChatReaderView: View {
                         + (note.localizedCaseInsensitiveContains("restart") ? " Restart Hermes for it to take effect." : ""))
                     try? await Task.sleep(nanoseconds: 3_000_000_000)  // long enough to read
                 }
-                continued()
+                // Gone back meanwhile: the chat is continued, but nobody is pulled into it.
+                if presence.open { continued() }
             } catch let error as HostError where error.code == "RESUME_REFUSED" {
                 notice = (.warning, error.reason)  // Hermes' own words
             } catch {
