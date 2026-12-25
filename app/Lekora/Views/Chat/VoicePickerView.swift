@@ -34,108 +34,143 @@ enum LKVoiceNames {
     }
 }
 
+/// One iPhone voice, as the list needs it.
+struct LKPhoneVoice: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let language: String
+    /// "Premium", "Enhanced" or "Standard".
+    var quality = "Standard"
+    var personal = false
+
+    struct Group: Equatable {
+        let title: String
+        let voices: [LKPhoneVoice]
+    }
+
+    /// Your own first, then the best; by name in each. `language` ("en") nil for every language.
+    static func groups(_ voices: [LKPhoneVoice], language: String?) -> [Group] {
+        let shown = voices.filter { language == nil || $0.language.hasPrefix(language!) }
+            .sorted { ($0.name, $0.language) < ($1.name, $1.language) }
+        let mine = Group(title: "Personal Voice", voices: shown.filter(\.personal))
+        let others = ["Premium", "Enhanced", "Standard"].map { quality in
+            Group(title: quality, voices: shown.filter { !$0.personal && $0.quality == quality })
+        }
+        return ([mine] + others).filter { !$0.voices.isEmpty }
+    }
+
+    /// Every voice on this iPhone but the joke ones.
+    static func installed() -> [LKPhoneVoice] {
+        AVSpeechSynthesisVoice.speechVoices().filter { !$0.voiceTraits.contains(.isNoveltyVoice) }.map {
+            LKPhoneVoice(id: $0.identifier, name: $0.name, language: $0.language, quality: LKVoiceNames.quality($0),
+                         personal: $0.voiceTraits.contains(.isPersonalVoice))
+        }
+    }
+}
+
 /// Every iPhone voice for your language (or all languages), best first, each with a sample.
 struct LKVoicePicker: View {
-    let selected: String?
     let rate: Double
-    let choose: (String?) -> Void
+    /// What went wrong, shown here and on the page before.
+    @Binding var toast: LKToast?
+    let choose: (String?) async throws -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
     @StateObject private var speaker = ReplySpeaker()
-    @State private var allLanguages = false
+    @State private var voices: [LKPhoneVoice]
+    @State private var allLanguages: Bool
+    /// The tick, and the voice that's saved (it goes back there when a choice couldn't be saved).
     @State private var current: String?
+    @State private var saved: String?
     @State private var personalVoice = AVSpeechSynthesizer.personalVoiceAuthorizationStatus
 
-    init(selected: String?, rate: Double, choose: @escaping (String?) -> Void) {
-        self.selected = selected
+    init(selected: String?, rate: Double, toast: Binding<LKToast?> = .constant(nil), choose: @escaping (String?) async throws -> Void) {
         self.rate = rate
         self.choose = choose
-        _current = State(initialValue: selected)
+        _toast = toast
+        let voices = LKPhoneVoice.installed()
+        // One that isn't on this iPhone (chosen on another) sounds like the default here.
+        let voice = voices.first { $0.id == selected }
+        _voices = State(initialValue: voices)
+        _current = State(initialValue: voice?.id)
+        _saved = State(initialValue: voice?.id)
+        _allLanguages = State(initialValue: voice.map { !$0.language.hasPrefix(Self.language) } ?? false)
     }
 
-    private var language: String {
-        String(AVSpeechSynthesisVoice.currentLanguageCode().prefix(2))
-    }
-
-    private var voices: [AVSpeechSynthesisVoice] {
-        AVSpeechSynthesisVoice.speechVoices()
-            .filter { allLanguages || $0.language.hasPrefix(language) }
-            .filter { !$0.voiceTraits.contains(.isNoveltyVoice) }
-            .sorted { ($0.quality.rawValue, $1.name) > ($1.quality.rawValue, $0.name) }
-    }
-
-    private func grouped() -> [(String, [AVSpeechSynthesisVoice])] {
-        let personal = voices.filter { $0.voiceTraits.contains(.isPersonalVoice) }
-        let others = voices.filter { !$0.voiceTraits.contains(.isPersonalVoice) }
-        var groups: [(String, [AVSpeechSynthesisVoice])] = []
-        if !personal.isEmpty { groups.append(("Personal Voice", personal)) }
-        for quality in ["Premium", "Enhanced", "Standard"] {
-            let list = others.filter { LKVoiceNames.quality($0) == quality }
-            if !list.isEmpty { groups.append((quality, list)) }
-        }
-        return groups
-    }
+    private static var language: String { String(AVSpeechSynthesisVoice.currentLanguageCode().prefix(2)) }
 
     var body: some View {
-        List {
-            Section {
-                row(name: "iPhone Default", detail: "Your iPhone's spoken-content voice", id: nil)
-                Toggle("All Languages", isOn: $allLanguages)
-            } footer: {
-                Text("Better voices can be downloaded in Settings › Accessibility › Read & Speak › Voices.")
+        LKPage {
+            LKSectionNote("Tap a voice to choose it and hear it.")
+            LKRowsCard {
+                row("iPhone Default", "The voice your iPhone reads with", id: nil)
             }
             if personalVoice == .notDetermined {
-                Section {
-                    Button("Use My Personal Voice…") {
+                VStack(alignment: .leading, spacing: LK.Spacing.xs) {
+                    Text("Have a Personal Voice on this iPhone? Your agents can speak with it.").font(LK.Typography.subheadline)
+                    LKPillButton("Use My Personal Voice…", systemImage: "person.wave.2") {
                         AVSpeechSynthesizer.requestPersonalVoiceAuthorization { status in
-                            Task { @MainActor in personalVoice = status }
+                            Task { @MainActor in
+                                personalVoice = status
+                                voices = LKPhoneVoice.installed()
+                            }
                         }
                     }
-                } footer: {
-                    Text("If you've made a Personal Voice on this iPhone, your agents can speak with it.")
                 }
+                .lkSoftCard()
             }
-            ForEach(grouped(), id: \.0) { title, list in
-                Section(title) {
-                    ForEach(list, id: \.identifier) { voice in
-                        row(name: voice.name, detail: Locale.current.localizedString(forIdentifier: voice.language) ?? voice.language,
-                            id: voice.identifier)
+            LKFlow(spacing: 8, lineSpacing: 0) {
+                LKChip(title: Locale.current.localizedString(forLanguageCode: Self.language) ?? "My Language", selected: !allLanguages) { allLanguages = false }
+                LKChip(title: "All Languages", selected: allLanguages) { allLanguages = true }
+            }
+            ForEach(LKPhoneVoice.groups(voices, language: allLanguages ? nil : Self.language), id: \.title) { group in
+                LKSectionTitle(group.title)
+                LKRowsCard {
+                    ForEach(group.voices) { voice in
+                        row(voice.name, Locale.current.localizedString(forIdentifier: voice.language) ?? voice.language, id: voice.id)
                     }
                 }
             }
+            LKSectionNote("Download better voices in the iPhone's Settings › Accessibility › Read & Speak › Voices.")
         }
-        .navigationTitle("Voice")
-        #if os(iOS)
+        .navigationTitle("iPhone Voice")
         .navigationBarTitleDisplayMode(.inline)
-        #endif
+        .sensoryFeedback(.selection, trigger: current)
+        .lkToast($toast)
+        .onReceive(NotificationCenter.default.publisher(for: AVSpeechSynthesizer.availableVoicesDidChangeNotification)
+            .receive(on: DispatchQueue.main)) { _ in voices = LKPhoneVoice.installed() }
         .onDisappear { speaker.stop() }
     }
 
-    private func row(name: String, detail: String, id: String?) -> some View {
-        HStack {
-            Button {
-                current = id
-                choose(id)
-                speaker.preview(voice: id, rate: rate, text: "Hi, I'm \(name). This is how I'll sound.")
-            } label: {
-                HStack {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(name).foregroundStyle(.primary)
-                        Text(detail).font(LK.Typography.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if current == id {
-                        Image(systemName: "checkmark").foregroundStyle(LK.Palette.accent).fontWeight(.semibold)
-                    }
-                }
-                .contentShape(Rectangle())
+    private func row(_ name: String, _ detail: String, id: String?) -> some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: LK.Spacing.xs))
+        return layout {
+            VoiceChoiceRow(name, words: detail, chosen: current == id) {
+                hear(name, id)
+                pick(id)
+            }
+            Button { hear(name, id) } label: {
+                Image(systemName: "play.circle").font(.title2).foregroundStyle(LK.Palette.accent)
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            Button {
-                speaker.preview(voice: id, rate: rate, text: "Hi, I'm \(name). This is how I'll sound.")
-            } label: {
-                Image(systemName: "play.circle").font(.title3)
-            }
-            .buttonStyle(.borderless)
             .accessibilityLabel("Hear \(name)")
+        }
+    }
+
+    private func hear(_ name: String, _ id: String?) {
+        speaker.preview(voice: id, rate: rate, text: "Hi, I'm \(name). This is how I'll sound.")
+    }
+
+    private func pick(_ id: String?) {
+        guard id != current else { return }
+        current = id
+        Task {
+            do {
+                try await choose(id)
+                saved = id
+            } catch {
+                if current == id { current = saved }
+            }
         }
     }
 }
