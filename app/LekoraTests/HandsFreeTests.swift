@@ -1,4 +1,5 @@
 import XCTest
+import Combine
 import LiveKit
 import AVFoundation
 @testable import Lekora
@@ -23,6 +24,24 @@ final class HandsFreeTests: XCTestCase {
         XCTAssertEqual(feed(&detector, level: -25, seconds: 1), [])
         XCTAssertEqual(feed(&detector, level: -60, seconds: 1.5), [.ended], "about a second of quiet ends the turn")
         XCTAssertFalse(detector.talking)
+    }
+
+    /// Only what you could see is drawn again: the microphone reports dozens of times a second.
+    @MainActor
+    func testTheLevelOnlyChangesWhenItShows() {
+        let level = CallLevel()
+        var changes = 0
+        let watching = level.objectWillChange.sink { _ in changes += 1 }
+        level.heard(0.5)
+        level.heard(0.51)
+        level.heard(0.6)
+        XCTAssertEqual(level.value, 0.6)
+        XCTAssertEqual(changes, 2)
+        level.quiet()
+        level.quiet()
+        XCTAssertEqual(level.value, 0)
+        XCTAssertEqual(changes, 3)
+        watching.cancel()
     }
 
     func testCoughsAndClicksArentTurns() {

@@ -579,9 +579,8 @@ struct LKCallFace: View {
     let id: String
     let palette: Int?
     let state: LKCallState
-    /// 0…1, your voice.
-    let level: Double
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Your voice. Not observed here: only the rings are drawn again with it (`LKCallRings`).
+    let level: CallLevel
 
     private var tint: Color { LKAgentLook(id: id, palette: palette).top }
     private var working: Bool { state.kind == .thinking || state.kind == .speaking }
@@ -620,30 +619,21 @@ struct LKCallFace: View {
         let base = face * 1.22
         switch state.kind {
         case .listening, .hearing:
-            ForEach(0..<3, id: \.self) { ring in
-                let reach = CGFloat(ring) * 0.13
-                Circle()
-                    .stroke(tint.opacity((state.kind == .hearing ? 0.9 : 0.55) - Double(ring) * 0.17), lineWidth: 3)
-                    .frame(width: base * (1 + reach), height: base * (1 + reach))
-                    .scaleEffect(reduceMotion ? 1 : 1 + CGFloat(level) * (0.04 + CGFloat(ring) * 0.04))
-                    .animation(.easeOut(duration: 0.12), value: level)
-            }
+            LKCallRings(level: level, tint: tint, hearing: state.kind == .hearing, base: base)
         case .thinking, .connecting, .reconnecting:
             Circle().stroke(tint.opacity(0.18), lineWidth: 6).frame(width: base, height: base)
-            TimelineView(.animation(paused: reduceMotion)) { context in
+            LKMoving(fps: 30) { time in
                 Circle()
                     .trim(from: 0, to: 0.24)
                     .stroke(tint, style: StrokeStyle(lineWidth: 6, lineCap: .round))
-                    .rotationEffect(.degrees(reduceMotion ? -133 : context.date.timeIntervalSinceReferenceDate
-                        .truncatingRemainder(dividingBy: 1.6) / 1.6 * 360))
+                    .rotationEffect(.degrees(time.map { $0.truncatingRemainder(dividingBy: 1.6) / 1.6 * 360 } ?? -133))
             }
             .frame(width: base, height: base)
         case .speaking:
-            TimelineView(.animation(paused: reduceMotion)) { context in
+            LKMoving(fps: 30) { time in
                 ZStack {
                     ForEach(0..<3, id: \.self) { ring in
-                        let out = reduceMotion ? Double(ring) / 3
-                            : (context.date.timeIntervalSinceReferenceDate / 2.1 + Double(ring) / 3).truncatingRemainder(dividingBy: 1)
+                        let out = ((time ?? 0) / 2.1 + Double(ring) / 3).truncatingRemainder(dividingBy: 1)
                         Circle()
                             .fill(tint.opacity(0.34 * (1 - out)))
                             .frame(width: base * (0.92 + out * 0.4), height: base * (0.92 + out * 0.4))
@@ -655,6 +645,27 @@ struct LKCallFace: View {
                 .frame(width: base, height: base)
         case .needsYou, .microphoneOff, .failed:
             Circle().stroke(LK.Palette.warm.opacity(0.7), lineWidth: 3).frame(width: base, height: base)
+        }
+    }
+}
+
+/// The rings around the face while it listens, swelling with your voice: the only part of the call screen that
+/// follows the microphone, which reports up to about 47 times a second.
+private struct LKCallRings: View {
+    @ObservedObject var level: CallLevel
+    let tint: Color
+    let hearing: Bool
+    let base: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ForEach(0..<3, id: \.self) { ring in
+            let reach = CGFloat(ring) * 0.13
+            Circle()
+                .stroke(tint.opacity((hearing ? 0.9 : 0.55) - Double(ring) * 0.17), lineWidth: 3)
+                .frame(width: base * (1 + reach), height: base * (1 + reach))
+                .scaleEffect(reduceMotion ? 1 : 1 + CGFloat(level.value) * (0.04 + CGFloat(ring) * 0.04))
+                .animation(.easeOut(duration: 0.12), value: level.value)
         }
     }
 }
@@ -695,7 +706,7 @@ struct LKCallScreen<Controls: View>: View {
     let agentName: String
     let palette: Int?
     let state: LKCallState
-    let level: Double
+    let level: CallLevel
     let muted: Bool
     var prompt: PromptCard?
     var promptActions: LKPromptActions = .none
@@ -894,7 +905,7 @@ struct LKCallScreen<Controls: View>: View {
 }
 
 /// The smaller controls: who answers (Engine), and with your own agent its voice and its call model.
-/// Drawn again only when one of them changes, so an open menu isn't disturbed by the microphone's level.
+/// Drawn again only when one of them changes, so an open menu isn't disturbed by what goes on in the call.
 struct LKCallControls: View, Equatable {
     let engines: LiveEngines?
     let engine: String

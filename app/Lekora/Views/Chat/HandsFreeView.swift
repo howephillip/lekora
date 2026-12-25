@@ -19,9 +19,12 @@ struct HandsFreeView: View {
     @State private var liveTick = 0
     /// An approval or question the agent waits on: its card is on the call screen.
     @State private var prompt: PromptCard?
+    /// Whether this screen is still up, for a call that's only getting ready when it's closed.
+    private final class Presence { var open = true }
+    @State private var presence = Presence()
 
     private var phase: HandsFreeSession.Phase { _ = liveTick; return live?.phase ?? session.phase }
-    private var level: Double { live?.level ?? session.level }
+    private var level: CallLevel { live?.level ?? session.level }
     private var isMuted: Bool { live?.muted ?? session.muted }
 
     init(gateway: GatewayClient, agentName: String) {
@@ -49,7 +52,7 @@ struct HandsFreeView: View {
 
     var body: some View {
         LKCallScreen(agentId: profileId, agentName: agentName, palette: gateway.avatarPalettes[profileId],
-                     state: callState, level: isMuted ? 0 : level, muted: isMuted, prompt: prompt,
+                     state: callState, level: level, muted: isMuted, prompt: prompt,
                      promptActions: prompt.map { gateway.promptActions(for: $0, in: profileId) } ?? .none,
                      mute: { if let live { live.muted.toggle() } else { session.muted.toggle() } },
                      end: { dismiss() }) {
@@ -79,7 +82,11 @@ struct HandsFreeView: View {
             let usable = engines?.engines.first { $0.id == chosen }?.available ?? (chosen == "agent")
             await begin(usable ? chosen : "agent")
         }
-        .onDisappear { stopCurrent() }
+        .onAppear { presence.open = true }
+        .onDisappear {
+            presence.open = false
+            stopCurrent()
+        }
     }
 
     private func findPrompt() {
@@ -97,12 +104,14 @@ struct HandsFreeView: View {
         guard id != engine else { return }
         Task {
             if let updated = try? await gateway.setLiveEngine(id, for: profileId) { engines = updated }
+            guard presence.open else { return }
             stopCurrent()
             await begin(id)
         }
     }
 
     private func begin(_ id: String) async {
+        guard presence.open else { return }
         engine = id
         if id == "agent" {
             await session.start()

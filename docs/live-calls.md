@@ -28,6 +28,8 @@ For every call, with your own agent (docs/voice.md §3) or a live engine. Readab
   and **Call Model**. With a live engine only Engine is there: the others are your own agent's.
 - What was said isn't on this screen (owner, 2026-11-12): it's in the chat.
 - Portrait only, like the rest of the app on iPhone.
+- **Closed while it's still starting**, the call goes no further: the microphone is let go, voice notes play again,
+  and a live engine that only got going afterwards is stopped on the instance.
 
 ## What the user sees
 - The call screen has an **Engine** menu: **Your agent** (the agent's own voice, docs/voice.md §3), **GPT-Live**
