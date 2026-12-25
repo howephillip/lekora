@@ -250,77 +250,125 @@ struct LKCallModelSheet: View {
     let current: CallModelData?
     let changed: (CallModelData) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var models: [CatalogModel] = []
+    /// OpenRouter's (nil: still on their way, or `failure`).
+    @State private var models: [CatalogModel]?
     @State private var failure: String?
+    @State private var problem: String?
+    @State private var query = LKModelQuery()
+    @State private var found: [LKModelSection] = []
+    @State private var browsing = false
+    /// The model being saved ("" the main one).
     @State private var saving: String?
 
     static func short(_ model: String) -> String { model.split(separator: "/").last.map(String.init) ?? model }
 
+    private struct Asked: Equatable { let query: LKModelQuery; let models: Int }
+
     var body: some View {
+        // The failure message is on the stack, so it shows over OpenRouter's list too.
         NavigationStack {
-            List {
-                Section {
-                    Text("Calls feel fast when the agent starts talking quickly. A quick model here answers words said in calls; typed chats keep \(agentName)'s main model. Same agent, same voice, same tools.")
-                        .font(LK.Typography.footnote).foregroundStyle(.secondary)
+            VStack(spacing: 0) {
+                if models != nil {
+                    LKSearchField("Search models", text: $query.search)
+                        .padding(.horizontal, LK.Spacing.lg)
+                        .padding(.bottom, LK.Spacing.xs)
                 }
-                if let failure { Text(failure).foregroundStyle(LK.Palette.danger) }
-                Section {
-                    row("Main model", detail: "Calls use the same model as chats", id: "") { save("", provider: "main") }
-                    if let model = current?.model {
-                        row(Self.short(model), detail: "Now: \(model)", id: model, selected: true) {}
-                    }
-                }
-                Section("Quick picks") {
-                    ForEach(quickPicks) { model in
-                        row(model.name ?? model.id, detail: LKModelText.prices(input: model.input, output: model.output) ?? model.id,
-                            id: model.id, selected: current?.model == model.id) { save(model.id, provider: "openrouter") }
-                    }
-                    if models.isEmpty && failure == nil { ProgressView() }
-                }
-                if !models.isEmpty {
-                    Section {
-                        NavigationLink("All OpenRouter models") {
-                            LKOpenRouterBrowser(models: models, current: current?.model, switching: saving) { model in
-                                save(model.id, provider: "openrouter")
-                            }
-                        }
-                    }
+                LKPage(spacing: LK.Spacing.sm) {
+                    if query.isSearching { results } else { choices }
                 }
             }
+            .background(LK.Canvas.page.ignoresSafeArea())
             .navigationTitle("Call Model")
+            .navigationSubtitle(agentName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
-            .task {
-                do { models = try await gateway.modelCatalog(provider: "openrouter", in: profileId).models }
-                catch { failure = "OpenRouter's list couldn't load: \(error.localizedDescription)" }
+            .navigationDestination(isPresented: $browsing) {
+                LKOpenRouterBrowser(models: models, problem: failure, current: current?.model, switching: saving,
+                                    retry: { Task { await load() } }) { save($0.id, provider: "openrouter") }
             }
+            .task(id: Asked(query: query, models: models?.count ?? 0)) {
+                guard query.isSearching, let models else { return }
+                let query = query
+                let made = await Task.detached(priority: .userInitiated) { LKModelList.catalog(models, query, by: .newest) }.value
+                if !Task.isCancelled { found = made }
+            }
+        }
+        .task { await load() }
+        .alert("Couldn't Change the Call Model", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(problem ?? "")
         }
     }
 
-    /// Fast, low-cost models that use tools: "flash", "mini", "haiku", "fast" in the name, cheapest first.
-    private var quickPicks: [CatalogModel] {
-        let words = ["flash", "haiku", "mini", "fast", "lite", "instant"]
-        return models.filter { m in words.contains { (m.id + " " + (m.name ?? "")).lowercased().contains($0) } }
-            .sorted { ($0.output ?? 99) < ($1.output ?? 99) }
-            .prefix(8).map { $0 }
+    @ViewBuilder
+    private var choices: some View {
+        if let id = current?.model {
+            LKModelInUseCard(title: "In Use for Calls", model: models?.first { $0.id == id } ?? CatalogModel(id: id, name: Self.short(id)),
+                             from: nil)
+            mainModel
+        } else {
+            LKModelInUseCard(title: "In Use for Calls", model: CatalogModel(id: "", name: "Main Model"), from: "The same model as chats")
+        }
+        LKSectionNote("Calls feel fast when the agent starts talking quickly. A quick model here answers words said in calls; typed chats keep \(agentName)'s main model. Same agent, same voice, same tools.")
+        LKSectionTitle("Quick Picks")
+        if let models {
+            ForEach(LKModelList.quickPicks(models).filter { $0.id != current?.model }) { model in
+                row(LKModelEntry(model: model, provider: "openrouter"))
+            }
+            LKModelBrowseCard(count: models.count) { browsing = true }
+            LKSectionNote(LKModelText.legend)
+        } else if let failure {
+            LKEmpty.failed("OpenRouter's List Didn't Load", failure) { Task { await load() } }
+        } else {
+            LKLoading("Loading OpenRouter's models…")
+        }
     }
 
-    private func row(_ title: String, detail: String, id: String, selected: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).foregroundStyle(.primary)
-                    Text(detail).font(LK.Typography.caption).foregroundStyle(.secondary).lineLimit(1)
+    private var mainModel: some View {
+        Button { save("", provider: "main") } label: {
+            LKHeadRow {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Main Model").font(LK.Typography.headline).foregroundStyle(.primary)
+                    Text("Calls use the same model as chats").font(LK.Typography.subheadline).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
                 }
-                Spacer()
-                if saving == id { ProgressView() }
-                else if selected || (id.isEmpty && current?.model == nil) { Image(systemName: "checkmark").foregroundStyle(LK.Palette.accent) }
+            } button: {
+                if saving == "" { ProgressView().frame(minWidth: 44, minHeight: 44) } else { LKPillLabel("Use") }
             }
+            .lkSoftCard()
         }
-        .disabled(saving != nil)
+        .buttonStyle(.lkPressable)
+    }
+
+    @ViewBuilder
+    private var results: some View {
+        if let entries = found.first?.entries {
+            ForEach(entries) { row($0, showsMaker: true) }
+        } else {
+            LKModelsNotFound(query: query)
+        }
+    }
+
+    private func row(_ entry: LKModelEntry, showsMaker: Bool = false) -> some View {
+        LKModelRow(entry, showsMaker: showsMaker, isCurrent: entry.model.id == current?.model, busy: saving == entry.model.id) {
+            save(entry.model.id, provider: "openrouter")
+        }
+    }
+
+    private func load() async {
+        failure = nil
+        do {
+            let all = try await gateway.modelCatalog(provider: "openrouter", in: profileId).models
+            if all.isEmpty { failure = "OpenRouter didn't answer. Try again in a moment." } else { models = all }
+        } catch {
+            failure = error.localizedDescription
+        }
     }
 
     private func save(_ model: String, provider: String) {
+        guard saving == nil else { return }
+        guard model != current?.model else { return dismiss() }  // already the one
         saving = model
         Task {
             defer { saving = nil }
@@ -329,7 +377,7 @@ struct LKCallModelSheet: View {
                 changed(result)
                 dismiss()
             } catch {
-                failure = error.localizedDescription
+                problem = error.localizedDescription
             }
         }
     }

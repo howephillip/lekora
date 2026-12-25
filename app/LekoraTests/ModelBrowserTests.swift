@@ -47,18 +47,110 @@ final class ModelBrowserTests: XCTestCase {
                      context: 131_072, input: 0, output: 0, free: true),
     ]
 
+    private func found(_ search: String = "", _ filters: Set<LKModelFilter> = []) -> [String] {
+        LKModelList.filter(models, LKModelQuery(search: search, filters: filters)).map(\.id)
+    }
+
     func testFilteringAndSorting() {
-        XCTAssertEqual(LKOpenRouterBrowser.filter(models, search: "", freeOnly: true).map(\.id), ["meta/llama:free"])
-        XCTAssertEqual(LKOpenRouterBrowser.filter(models, search: "meta", freeOnly: false).map(\.id), ["meta/llama:free"])
-        XCTAssertEqual(LKOpenRouterBrowser.filter(models, search: "deepseek v4", freeOnly: false).map(\.id), ["deepseek/v4"],
-                       "every word, anywhere in the name or id")
+        XCTAssertEqual(found("", [.free]), ["meta/llama:free"])
+        XCTAssertEqual(found("meta"), ["meta/llama:free"])
+        XCTAssertEqual(found("deepseek v4"), ["deepseek/v4"], "every word, anywhere in the name or id")
         XCTAssertTrue(LKModelText.matches("v4.1 flash", in: ["deepseek/deepseek-v4.1-flash-1017", nil]))
-        XCTAssertEqual(LKOpenRouterBrowser.filter(models, search: "", freeOnly: false, reasoningOnly: true).map(\.id), ["deepseek/v4"])
-        XCTAssertEqual(LKOpenRouterBrowser.sorted(models, by: .cheapest).map(\.id), ["meta/llama:free", "deepseek/v4", "deepseek/v3"])
-        XCTAssertEqual(LKOpenRouterBrowser.sorted(models, by: .newest).map(\.id), ["deepseek/v4", "meta/llama:free", "deepseek/v3"])
-        XCTAssertEqual(LKOpenRouterBrowser.sorted(models, by: .context).first?.id, "deepseek/v4")
-        let groups = LKOpenRouterBrowser.byMaker(models)
+        XCTAssertEqual(found("", [.reasoning]), ["deepseek/v4"])
+        XCTAssertEqual(found("", [.reasoning, .free]), [], "all the filters at once")
+        XCTAssertEqual(LKModelList.sorted(models, by: .cheapest).map(\.id), ["meta/llama:free", "deepseek/v4", "deepseek/v3"])
+        XCTAssertEqual(LKModelList.sorted(models, by: .newest).map(\.id), ["deepseek/v4", "meta/llama:free", "deepseek/v3"])
+        XCTAssertEqual(LKModelList.sorted(models, by: .context).first?.id, "deepseek/v4")
+        let groups = LKModelList.byMaker(models)
         XCTAssertEqual(groups.map(\.name), ["DeepSeek", "Meta"], "most models first")
+        XCTAssertFalse(LKModelQuery(search: "  ").isActive)
+    }
+
+    func testOpenRoutersListByMakerOrInOneList() {
+        let byMaker = LKModelList.catalog(models, LKModelQuery(), by: .maker)
+        XCTAssertEqual(byMaker.map(\.title), ["DeepSeek", "Meta"])
+        XCTAssertEqual(byMaker[0].entries.map(\.model.id), ["deepseek/v4", "deepseek/v3"], "a maker's newest first")
+        let cheapest = LKModelList.catalog(models, LKModelQuery(), by: .cheapest)
+        XCTAssertEqual(cheapest.count, 1)
+        XCTAssertEqual(cheapest[0].entries.first?.model.id, "meta/llama:free")
+        XCTAssertTrue(LKModelList.catalog(models, LKModelQuery(search: "nothing like it"), by: .maker).isEmpty)
+    }
+
+    func testALongSectionShowsAFewFirst() {
+        func section(_ count: Int) -> LKModelSection {
+            LKModelSection(id: "x", title: "X", entries: (0..<count).map { LKModelEntry(model: CatalogModel(id: "m\($0)"), provider: "x") })
+        }
+        XCTAssertEqual(section(40).shown(all: false).count, LKModelSection.few)
+        XCTAssertEqual(section(40).shown(all: true).count, 40)
+        XCTAssertEqual(section(6).shown(all: false).count, 6, "no button for just one more")
+    }
+
+    func testPickerSections() {
+        let providers = [
+            PromptCard.ModelProvider(slug: "openrouter", name: "OpenRouter", models: ["deepseek/v4"], modelLabels: ["deepseek/v4": "New"]),
+            PromptCard.ModelProvider(slug: "anthropic", name: "Anthropic", models: ["claude-a", "claude-b"], isCurrent: true, totalModels: 9),
+        ]
+        let details = ["openrouter": Dictionary(uniqueKeysWithValues: models.map { ($0.id, $0) })]
+        func sections(_ query: LKModelQuery) -> [LKModelSection] {
+            LKModelList.picker(providers, details: details, catalog: models, currentModel: "claude-a", currentProvider: "anthropic", query)
+        }
+        let all = sections(LKModelQuery())
+        XCTAssertEqual(all.map(\.title), ["Anthropic", "OpenRouter"], "the provider in use first")
+        XCTAssertEqual(all[0].entries.map(\.model.id), ["claude-b"], "the model in use has its own card above")
+        XCTAssertEqual(all[0].note, "Hermes lists 2 of Anthropic's 9 models.")
+        XCTAssertEqual(all[1].entries.first?.model.name, "DeepSeek V4")
+        XCTAssertEqual(all[1].entries.first?.label, "New")
+        XCTAssertNil(all[1].note)
+
+        XCTAssertEqual(sections(LKModelQuery(search: "anthropic")).map { $0.entries.map(\.model.id) }, [["claude-a", "claude-b"]],
+                       "a provider's name finds all of its models, the one in use too")
+        let deepseek = sections(LKModelQuery(search: "deepseek"))
+        XCTAssertEqual(deepseek.map(\.title), ["OpenRouter", "More on OpenRouter"], "searching looks in the whole catalog")
+        XCTAssertEqual(deepseek.last?.entries.map(\.model.id), ["deepseek/v3"], "without repeating Hermes' picks")
+        XCTAssertEqual(sections(LKModelQuery(filters: [.free])).flatMap(\.entries).map(\.model.id), ["meta/llama:free"])
+        XCTAssertTrue(sections(LKModelQuery(search: "zzz")).isEmpty)
+
+        let onlyRouter = LKModelList.picker([providers[0]], details: [:], catalog: [], currentModel: "deepseek/v4",
+                                            currentProvider: "openrouter", LKModelQuery())
+        XCTAssertEqual(onlyRouter.map(\.id), ["openrouter"], "still there, for Browse All")
+    }
+
+    func testSameNamesShowTheirIds() {
+        let twins = [CatalogModel(id: "a/one", name: "One"), CatalogModel(id: "b/one", name: "One"), CatalogModel(id: "c/two", name: "Two")]
+        let entries = LKModelList.catalog(twins, LKModelQuery(), by: .newest)[0].entries
+        XCTAssertEqual(entries.filter(\.showsId).map(\.model.id).sorted(), ["a/one", "b/one"])
+    }
+
+    func testPlainWords() {
+        XCTAssertEqual(LKModelText.words(1_048_576), "about 750,000 words")
+        XCTAssertEqual(LKModelText.words(1_000_000), "about 750,000 words")
+        XCTAssertEqual(LKModelText.words(200_000), "about 150,000 words")
+        XCTAssertEqual(LKModelText.words(8_192), "about 6,000 words")
+        XCTAssertNil(LKModelText.words(0))
+        XCTAssertEqual(LKModelText.tags(models[0]), ["1M context", "Reasoning", "Reads Images"])
+        XCTAssertEqual(LKModelText.tags(models[2], label: "Free"), ["131K context"], "the price already says free")
+        XCTAssertEqual(LKModelText.tags(CatalogModel(id: "x"), label: "Free"), ["Free"])
+        XCTAssertEqual(LKModelText.explained(models[2]), "It keeps about 95,000 words of a chat in mind.")
+        XCTAssertEqual(LKModelText.explained(CatalogModel(id: "x")), "Its price and context aren't known.")
+        XCTAssertEqual(LKModelText.hostHint("prefer"), "Tap hosts in the order to try them. Cheapest first.")
+    }
+
+    func testQuickPicksForCalls() {
+        let some = [CatalogModel(id: "a/big", output: 1), CatalogModel(id: "a/x-flash", output: 3), CatalogModel(id: "b/mini", output: 2),
+                    CatalogModel(id: "c/haiku")]
+        XCTAssertEqual(LKModelList.quickPicks(some).map(\.id), ["b/mini", "a/x-flash", "c/haiku"], "quick ones, cheapest first")
+    }
+
+    func testFindingInHundredsOfModelsIsQuick() {
+        let many = (0..<600).map { n in
+            CatalogModel(id: "maker\(n % 60)/model-\(n)", name: "Model \(n)", maker_name: "Maker \(n % 60)", created: n,
+                         context: 1000 * n, input: Double(n % 17), output: Double(n % 31))
+        }
+        let start = Date()
+        for search in ["", "m", "mo", "mod", "model 5", "maker 12"] {
+            XCTAssertFalse(LKModelList.catalog(many, LKModelQuery(search: search), by: .maker).isEmpty)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1)
     }
 
     func testCatalogHostsAndRoutingFromTheHost() async throws {
