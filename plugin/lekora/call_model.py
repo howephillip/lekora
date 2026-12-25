@@ -12,6 +12,8 @@ import logging
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from .openrouter_catalog import can_chat
+
 log = logging.getLogger(__name__)
 
 
@@ -44,8 +46,12 @@ class CallModel:
     def set(self, profile_id: str, model: Any, provider: Any = None) -> dict:
         model = str(model or "").strip()
         provider = str(provider or "main").strip().lower()
-        if len(model) > 200 or not all(c.isalnum() or c in "-_./:@" for c in model):
+        # OpenRouter's "…Latest" models start with "~" (only there).
+        name = model[1:] if model.startswith("~") else model
+        if len(model) > 200 or (model and not name) or not all(c.isalnum() or c in "-_./:@" for c in name):
             raise CallModelError("INVALID_REQUEST", "That isn't a model name")
+        if provider == "openrouter" and not can_chat(model):
+            raise CallModelError("INVALID_REQUEST", "OpenRouter only runs that model in batches. It can't answer calls.")
         path = self._path(profile_id)
         cfg = self._read(path) or {}
         aux = dict(cfg.get("auxiliary") or {}) if isinstance(cfg.get("auxiliary"), dict) else {}

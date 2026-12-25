@@ -142,7 +142,8 @@ final class AgentSwitchingTests: XCTestCase {
         XCTAssertEqual(store.values["host.\(host.instanceId).enabled_profiles"], "work")
     }
 
-    func testAllChosenAgentsDeletedAsksAgain() async {
+    /// The last agent that was on is gone: one that's left takes its place, not setup again (2026-12-24).
+    func testAllChosenAgentsDeletedSwitchesOneOn() async {
         let gateway = await pairedGateway()
         gateway.chooseProfiles(["coder"])
         gateway.disconnect()
@@ -150,7 +151,10 @@ final class AgentSwitchingTests: XCTestCase {
         host.profiles.removeAll { $0["profile_id"] == "coder" }
         await gateway.resumeSavedSession()
 
-        XCTAssertTrue(gateway.needsProfileChoice)
+        XCTAssertFalse(gateway.needsProfileChoice)
+        XCTAssertEqual(gateway.enabledProfiles.count, 1)
+        XCTAssertEqual(gateway.activeProfileId, gateway.enabledProfiles.first?.profile_id)
+        XCTAssertNotNil(gateway.news, "and it says so")
     }
 
     func testNewAgentOnHostIsOfferedButNotEnabledAutomatically() async {

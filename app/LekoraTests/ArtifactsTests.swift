@@ -277,3 +277,147 @@ final class ArtifactListTests: XCTestCase {
         XCTAssertEqual(again, first, "not asked for again")
     }
 }
+
+/// Nothing typed is lost, nobody's version is overwritten unnoticed, and only finished pictures are kept (docs/artifacts.md).
+@MainActor
+final class ArtifactKeepingTests: XCTestCase {
+    private var host: FakeHost!
+    private var gateway: GatewayClient!
+    private var folder: URL!
+
+    override func setUp() async throws {
+        host = try FakeHost()
+        host.profiles = [["profile_id": "default", "name": "Default", "avatar": "sparkles"]]
+        host.artifacts = [["artifact_id": "art_1", "title": "Plan", "kind": "markdown", "versions": ["# Plan"]],
+                          ["artifact_id": "art_page", "title": "Page", "kind": "html", "versions": ["<h1>Hi</h1>"]],
+                          ["artifact_id": "art_flow", "title": "Flow", "kind": "mermaid", "versions": ["flowchart LR\n A --> B"]]]
+        try await host.start()
+        let store = InMemoryCredentialStore()
+        try SavedHost(instanceId: host.instanceId, instanceName: host.instanceName, deviceId: "dev_1",
+                      deviceToken: host.acceptedDeviceToken, endpoints: [host.endpoint],
+                      enabledProfileIds: ["default"], activeProfileId: "default").save(to: store)
+        gateway = GatewayClient(keychain: store, requireTLS: false)
+        await gateway.resumeSavedSession()
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() async throws {
+        host.stop()
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    private func versions() -> [String] { host.artifacts[0]["versions"] as? [String] ?? [] }
+
+    func testSavingNeverOverwritesANewerVersionUnnoticed() async throws {
+        let gateway = gateway!
+        let saving = ArtifactSaving(base: 1) { text, base in
+            try await gateway.saveArtifact("art_1", content: text, baseVersion: base, in: "default").version
+        } newest: { try await gateway.artifact("art_1", in: "default").version }
+
+        host.artifacts[0]["versions"] = ["# Plan", "# The agent's"]
+        let first = try await saving.save("# Mine")
+        XCTAssertNil(first)
+        XCTAssertTrue(saving.conflict)
+        XCTAssertEqual(saving.newer, 2)
+        let second = try await saving.save("# Mine")
+        XCTAssertNil(second, "a second tap on Save doesn't overwrite it either")
+        XCTAssertEqual(versions(), ["# Plan", "# The agent's"])
+
+        // Yet another one before the choice: that one wasn't mentioned, so it's asked again.
+        host.artifacts[0]["versions"] = ["# Plan", "# The agent's", "# Another"]
+        let third = try await saving.saveAsNewest("# Mine")
+        XCTAssertNil(third)
+        XCTAssertEqual(saving.newer, 3)
+        let saved = try await saving.saveAsNewest("# Mine")
+        XCTAssertEqual(saved, 4)
+        XCTAssertEqual(versions(), ["# Plan", "# The agent's", "# Another", "# Mine"], "the others stay")
+    }
+
+    func testAnOrdinarySaveJustSaves() async throws {
+        let gateway = gateway!
+        let saving = ArtifactSaving(base: 1) { text, base in
+            try await gateway.saveArtifact("art_1", content: text, baseVersion: base, in: "default").version
+        } newest: { XCTFail("nothing to look up"); return 0 }
+        let saved = try await saving.save("# Mine")
+        XCTAssertEqual(saved, 2)
+        XCTAssertFalse(saving.conflict)
+    }
+
+    func testOnlyAFinishedPictureIsKept() async throws {
+        let old = folder.appendingPathComponent("p2-x-art_flow-v1.png")
+        try Data("old".utf8).write(to: old)
+        func pictures() throws -> [String] { try FileManager.default.contentsOfDirectory(atPath: folder.path) }
+
+        let hasty = ArtifactPreviews(folder: folder, looks: 0)  // gives up before the drawing is ready
+        XCTAssertEqual(try pictures(), [], "pictures from before can't be trusted")
+        let flow = ArtifactCard(artifact_id: "art_flow", title: "Flow", kind: "mermaid", version: 1)
+        let unfinished = await hasty.image(for: flow, gateway: gateway, profileId: "default")
+        XCTAssertNil(unfinished)
+        XCTAssertEqual(try pictures(), [], "an unfinished drawing isn't kept")
+
+        let page = ArtifactCard(artifact_id: "art_page", title: "Page", kind: "html", version: 1)
+        let patient = ArtifactPreviews(folder: folder)
+        let drawn = await patient.image(for: page, gateway: gateway, profileId: "default")
+        XCTAssertNotNil(drawn)
+        XCTAssertEqual(try pictures().count, 1)
+    }
+
+    func testADrawingNoCardWaitsForIsSkipped() async throws {
+        let previews = ArtifactPreviews(folder: folder, looks: 10)
+        let gateway = gateway!
+        func ask(_ id: String, _ kind: String) -> Task<UIImage?, Never> {
+            Task { await previews.image(for: ArtifactCard(artifact_id: id, title: id, kind: kind, version: 1), gateway: gateway, profileId: "default") }
+        }
+        let first = ask("art_flow", "mermaid")
+        try await Task.sleep(for: .milliseconds(100))
+        let passed = ask("art_page", "html")
+        try await Task.sleep(for: .milliseconds(100))
+        passed.cancel()  // scrolled past while the first was being drawn
+        _ = await first.value
+        let picture = await passed.value
+        XCTAssertNil(picture)
+        let kept = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        XCTAssertFalse(kept.contains { $0.contains("art_page") })
+    }
+
+    func testVersionOneIsNotCompared() {
+        XCTAssertFalse(ArtifactChanges.comparing(true, shown: 1), "nothing before it: it keeps its line tools")
+        XCTAssertTrue(ArtifactChanges.comparing(true, shown: 2))
+        XCTAssertFalse(ArtifactChanges.comparing(false, shown: 2))
+        XCTAssertFalse(ArtifactChanges.comparing(true, shown: nil))
+    }
+
+    func testDraftsKeepTheirVersionAndOldOnesStillLoad() throws {
+        let comment = ReviewComment(lineStart: 5, lineEnd: 6, quote: "a\nb", comment: "Tidy this", id: "c1")
+        let old = try JSONDecoder().decode(CommentDrafts.self, from: JSONEncoder().encode(ReviewDraft([comment])))
+        XCTAssertEqual(old.drafts, [CommentDraft(comment: comment, version: nil)])
+        XCTAssertNil(old.note)
+        let new = CommentDrafts([CommentDraft(comment: comment, version: 2)], note: "Nearly there")
+        let back = try JSONDecoder().decode(CommentDrafts.self, from: JSONEncoder().encode(new))
+        XCTAssertEqual(back.drafts.first?.version, 2)
+        XCTAssertEqual(back.note, "Nearly there")
+        XCTAssertEqual(back.drafts.first?.madeOn(otherThan: 3), 2)
+        XCTAssertNil(back.drafts.first?.madeOn(otherThan: 2))
+
+        var drafts = back.drafts
+        var target = CommentTarget(drafts[0])
+        target.text = "Tidy"
+        drafts.keep(target, text: target.text)
+        XCTAssertEqual(drafts.first?.version, 2, "changing the words doesn't move it to another version")
+        drafts.keep(CommentTarget(id: "c2", start: 1, end: 1, quote: "", version: 3, text: "", isNew: true), text: "Title?")
+        XCTAssertEqual(drafts.map(\.id), ["c2", "c1"], "in line order")
+    }
+
+    func testTheReviewSaysWhichVersionItIsAbout() {
+        func draft(_ line: Int, _ version: Int?) -> CommentDraft {
+            CommentDraft(comment: ReviewComment(lineStart: line, lineEnd: line, quote: "", comment: "x"), version: version)
+        }
+        XCTAssertEqual(ArtifactWords.reviewNote("", on: [draft(1, 2), draft(4, 2)]), "Comments made on version 2.")
+        XCTAssertEqual(ArtifactWords.reviewNote(" Nice \n", on: [draft(1, 2)]), "Nice\n\nComments made on version 2.")
+        XCTAssertEqual(ArtifactWords.reviewNote("", on: [draft(1, 2), draft(4, 3), draft(6, 2)]),
+                       "Comments made on version 2 (line 1, line 6) and version 3 (line 4).")
+        XCTAssertEqual(ArtifactWords.reviewNote("Nice", on: [draft(1, nil)]), "Nice", "an older draft's version isn't known")
+        XCTAssertEqual(ArtifactWords.reviewNote("", on: [draft(1, nil), draft(4, 3)]), "Comments made on version 3 (line 4).")
+    }
+}

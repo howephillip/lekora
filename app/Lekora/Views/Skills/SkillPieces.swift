@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 
 // What the Skills pages share (docs/skills.md): the words for a skill, what the list shows and in which
@@ -403,6 +404,11 @@ struct SkillDocument: Equatable {
 
     private(set) var header: [String]
     var body: String
+
+    /// A version of the file, as the plugin names it too: SHA-256 of its text.
+    static func fingerprint(_ content: String) -> String {
+        SHA256.hash(data: Data(content.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
 
     /// nil when it has no header.
     init?(_ content: String) {

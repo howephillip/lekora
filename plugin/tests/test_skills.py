@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from lekora.routing_config import RoutingConfig
-from lekora.skills import SkillError, Skills, frontmatter
+from lekora.skills import SkillError, Skills, fingerprint, frontmatter
 from tests.test_gateway import env, gw, recv  # noqa: F401  (gw fixture)
 from tests.test_history import drain, hello_rev
 
@@ -150,6 +150,24 @@ def test_editing_keeps_the_previous_version(skills, home):
     assert skills.get("default", "golf")["content"] == new
     kept = list((home / "lekora-backups" / "skills" / "default").glob("golf-*.SKILL.md"))
     assert kept and "My golf notes" in kept[0].read_text()
+
+
+def test_an_edit_of_an_older_version_is_refused(skills, home):
+    opened = skills.get("default", "golf")["content"]
+    base = fingerprint(opened)
+    mine = "---\nname: golf\ndescription: Mine\n---\n\nMine.\n"
+    theirs = "---\nname: golf\ndescription: Theirs\n---\n\nTheirs.\n"
+    skills.save("default", theirs, create=False, name="golf")
+    with pytest.raises(SkillError) as err:
+        skills.save("default", mine, create=False, name="golf", base=base)
+    assert err.value.code == "SKILL_CHANGED" and skills.get("default", "golf")["content"] == theirs
+    folder = home / "lekora-backups" / "skills" / "default"
+    kept = len(list(folder.glob("golf-*.SKILL.md")))
+    skills.save("default", mine, create=False, name="golf", base=fingerprint(theirs))  # "keep mine", knowing theirs
+    assert skills.get("default", "golf")["content"] == mine
+    skills.save("default", mine, create=False, name="golf", base=fingerprint(theirs))  # sent again: already saved
+    assert skills.get("default", "golf")["content"] == mine
+    assert len(list(folder.glob("golf-*.SKILL.md"))) >= kept, "the version before is still kept"
 
 
 @pytest.mark.parametrize("content,reason", [

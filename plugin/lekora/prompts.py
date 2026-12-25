@@ -5,7 +5,7 @@ Hermes pauses an agent to ask for permission (risky commands) or to ask a questi
 saved in the chat as a message with role "approval" or "question" and a ``card`` object,
 so it survives restarts and reaches every phone. An answer from a phone is passed to
 Hermes through its own resolve functions (given as ``Resolvers``, so this module has no
-Hermes imports and is tested with fakes), and the card is updated for every phone.
+Hermes imports to load and is tested with fakes), and the card is updated for every phone.
 
 Cards that can no longer be answered are closed with a reason: Hermes timed out the
 approval, retired the question, the turn ended, the user answered by typing, or Hermes
@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Optional
 
+from .openrouter_catalog import can_chat
+
 log = logging.getLogger(__name__)
 
 APPROVAL_CHOICES = ("once", "session", "always", "deny")
@@ -36,6 +38,7 @@ CARD_MESSAGE_PREFIX = "card-"  # the message id Hermes gets back (and edits on t
 # The Model button (docs/model-picker.md): Hermes' /model sent under this id, no chat line.
 MODEL_PICKER_PREFIX = "lekora-model-"
 MODEL_PICKER_TIMEOUT = 30.0     # seconds to wait for Hermes to hand over its model list
+MODEL_SWITCH_TIMEOUT = 25.0     # seconds to wait for Hermes to say whether it switched
 MAX_REASON = 280               # Hermes caps a denial reason at this length
 MAX_ANSWER = 2000
 
@@ -44,6 +47,23 @@ class PromptError(Exception):
     def __init__(self, code: str, reason: str) -> None:
         super().__init__(reason)
         self.code, self.reason = code, reason
+
+
+def hermes_switched(text: str) -> bool:
+    """Whether Hermes' reply to a switch says it was made ("Model switched to `…`", in the language
+    Hermes speaks), rather than why it wasn't."""
+    patterns = ["Model switched to `{}`"]
+    try:
+        from agent.i18n import t  # Hermes' own words, when running inside it
+        patterns.append(str(t("gateway.model.switched", model="{}")))
+    except Exception:
+        pass
+    first = str(text or "").strip().split("\n", 1)[0].strip()
+    for pattern in patterns:
+        before, mark, after = pattern.strip().partition("{}")
+        if mark and (before or after) and first.startswith(before) and first.endswith(after):
+            return True
+    return False
 
 
 @dataclass
@@ -62,6 +82,8 @@ class Resolvers:
     waiting: Callable[[str, str, Optional[str]], Optional[bool]] = lambda kind, session_key, clarify_id: None
     # model_warning(model, provider) -> a warning to confirm first (e.g. an expensive model), or None
     model_warning: Callable[[str, str], Optional[str]] = lambda model, provider: None
+    # switched(reply) -> whether Hermes' reply to a model switch says it was made
+    switched: Callable[[str], bool] = hermes_switched
     # confirm(session_key, confirm_id, choice) -> (ran, text to show): a slash-command confirmation
     confirm: Callable[[str, str, str], Awaitable[tuple[bool, Optional[str]]]] = None  # type: ignore[assignment]
 
@@ -70,6 +92,25 @@ class Resolvers:
             async def nothing(session_key: str, confirm_id: str, choice: str) -> tuple[bool, Optional[str]]:
                 return False, None
             self.confirm = nothing
+
+
+@dataclass
+class _Asked:
+    """Hermes' own question before a model switch (what it costs…), waiting for the user's tap."""
+    model: str
+    provider: str
+    scope: str
+    session_key: str
+    confirm_id: str
+    message: str
+
+
+@dataclass
+class _Switch:
+    """Hermes' /model … --session/--global is on its way: what it says to it comes back here."""
+    chat_id: str
+    message_id: str
+    future: "asyncio.Future[Any]"  # Hermes' reply (str), or its question: (session key, confirm id, message)
 
 
 @dataclass
@@ -87,6 +128,7 @@ class _Live:
     # Opened with the Model button: never saved in the chat (``seq`` is None), only the
     # phone that asked has it (docs/model-picker.md).
     silent: bool = False
+    asked: Optional[_Asked] = None  # a model tapped, and Hermes asked something first
 
 
 @dataclass
@@ -120,6 +162,15 @@ def _confirm_detail(message: str) -> str:
     return "\n\n".join(kept)
 
 
+def _warning_text(title: str, message: str) -> str:
+    """Hermes' question about a model, in full: without its title line and its "Text fallback" line."""
+    parts = [p.strip() for p in str(message or "").split("\n\n") if p.strip()]
+    if parts and _plain_title(parts[0]) == _plain_title(title):
+        parts = parts[1:]
+    parts = [p for p in parts if not p.lower().startswith(("_text fallback", "text fallback"))]
+    return "\n\n".join(parts) or _plain_title(title)
+
+
 def _one_line(text: str, limit: int = 120) -> str:
     line = " ".join(str(text or "").split())
     return line if len(line) <= limit else line[: limit - 1] + "…"
@@ -146,7 +197,12 @@ class Prompts:
         self.send_command_as: Callable[[str, str, str], Awaitable[Any]] = (
             lambda chat_id, text, message_id: self.send_command(chat_id, text))
         self.picker_timeout = MODEL_PICKER_TIMEOUT
+        self.switch_timeout = MODEL_SWITCH_TIMEOUT
         self._opening: list[_Opening] = []
+        self._switches: list[_Switch] = []
+        # One answer to a model picker at a time per chat, in the order they came: Hermes' reply and
+        # question then always belong to the switch that's waiting, and a second tap can't switch twice.
+        self._switch_locks: dict[str, asyncio.Lock] = {}
         self._silent_ids: "OrderedDict[str, None]" = OrderedDict()  # recent Model-button /model ids
         # After a typed message, Hermes needs a moment to act on it before cards are rechecked.
         self.recheck_delay = 1.5
@@ -193,7 +249,13 @@ class Prompts:
 
     async def ask_confirm(self, chat_id: str, session_key: str, title: str, message: str,
                           confirm_id: str) -> str:
-        """A slash command (e.g. /new) asking to be confirmed: Approve / Always / Cancel."""
+        """A slash command (e.g. /new) asking to be confirmed: Approve / Always / Cancel. Hermes'
+        question about a model chosen in the picker is asked there instead, not as a card."""
+        if "/" not in _plain_title(title):  # "Confirm /new" is about another command
+            for switch in self._switches:
+                if switch.chat_id == self._phone_key(chat_id) and not switch.future.done():
+                    switch.future.set_result((str(session_key), str(confirm_id), _warning_text(title, message)))
+                    return CARD_MESSAGE_PREFIX + switch.message_id
         card: dict[str, Any] = {
             "kind": "confirm", "id": "c_" + uuid.uuid4().hex[:10], "status": "pending",
             "title": _plain_title(title), "description": _confirm_detail(message),
@@ -211,10 +273,12 @@ class Prompts:
         for p in providers or []:
             if not isinstance(p, dict) or not p.get("slug"):
                 continue
-            row = {"slug": str(p["slug"]), "name": str(p.get("name") or p["slug"]),
-                   "models": [str(m) for m in (p.get("models") or [])],
+            listed = [str(m) for m in (p.get("models") or [])]
+            # OpenRouter's batch-only models can't chat (openrouter_catalog.can_chat).
+            models = [m for m in listed if p["slug"] != "openrouter" or can_chat(m)]
+            row = {"slug": str(p["slug"]), "name": str(p.get("name") or p["slug"]), "models": models,
                    "is_current": bool(p.get("is_current")),
-                   "total_models": int(p.get("total_models") or len(p.get("models") or []))}
+                   "total_models": int(p.get("total_models") or len(listed)) - (len(listed) - len(models))}
             labels = p.get("model_labels")
             if isinstance(labels, dict) and labels:
                 row["model_labels"] = {str(k): str(v) for k, v in labels.items()}
@@ -275,9 +339,13 @@ class Prompts:
 
     def silent_reply(self, reply_to: Optional[str], text: str) -> bool:
         """Hermes answered the Model button's /model with text instead of its picker (e.g. "the
-        agent is running"): told to the phone that asked, never shown in the chat. True if taken."""
+        agent is running"), or answered the picker's /model with --session/--global: told to the phone
+        that asked, never shown in the chat. True if taken."""
         if not reply_to or str(reply_to) not in self._silent_ids:
             return False
+        for switch in self._switches:
+            if switch.message_id == str(reply_to) and not switch.future.done():
+                switch.future.set_result(str(text or "").strip())
         for opening in self._opening:
             if opening.message_id == str(reply_to) and not opening.future.done():
                 opening.future.set_exception(PromptError("UNAVAILABLE", str(text or "").strip()
@@ -308,6 +376,13 @@ class Prompts:
 
     async def respond(self, profile_id: str, data: dict) -> tuple[str, str]:
         """Returns (card id, its status afterwards). Raises PromptError for bad requests."""
+        live = next((c for i, c in self._live.items() if i == data.get("card_id")), None)
+        if live is not None and live.kind == "model" and self._phone_key(live.chat_id) == profile_id:
+            async with self._switch_locks.setdefault(profile_id, asyncio.Lock()):
+                return await self._respond(profile_id, data)
+        return await self._respond(profile_id, data)
+
+    async def _respond(self, profile_id: str, data: dict) -> tuple[str, str]:
         card_id = data.get("card_id")
         if not isinstance(card_id, str):
             raise PromptError("UNKNOWN_CARD", "No such card")
@@ -337,30 +412,103 @@ class Prompts:
     async def _answer_model(self, live: _Live, data: dict) -> str:
         model, provider = data.get("model"), data.get("provider")
         rows = {p["slug"]: p for p in live.card.get("providers", [])}
-        offered = provider in rows and isinstance(model, str) and (
-            model in rows[provider]["models"]
-            # OpenRouter: any tool-capable model from its full catalog, not just Hermes' picks.
-            or (provider == "openrouter" and self._safe(lambda: self.knows_openrouter_model(model))))
+        offered = provider in rows and isinstance(model, str) and model in rows[provider]["models"]
+        if not offered and provider == "openrouter" and provider in rows and isinstance(model, str):
+            # OpenRouter: any tool-capable model from its full catalog, not just Hermes' picks. It may
+            # have to be fetched again: off the event loop.
+            offered = await asyncio.to_thread(self._safe, lambda: self.knows_openrouter_model(model))
         if not (isinstance(model, str) and model and offered):
             raise PromptError("INVALID_ANSWER", "That model isn't offered here")
+        chosen = {"model": model, "provider": provider, "provider_name": rows[provider]["name"]}
         scope = data.get("scope")
         if scope in ("session", "global"):
-            # An explicit choice: this chat only, or the agent's default. Hermes' own /model flags do
-            # it (and run its own expensive-model check, as a confirmation card if needed).
-            self._live.pop(live.card["id"], None)
-            await self._close(live, "chosen", chosen={"model": model, "provider": provider,
-                                                      "provider_name": rows[provider]["name"], "scope": scope})
-            await self.send_command(live.chat_id, f"/model {model} --provider {provider} --{scope}")
-            return "chosen"
+            # An explicit choice: this chat only, or the agent's default (Hermes' own /model flags).
+            return await self._switch(live, dict(chosen, scope=scope), bool(data.get("confirmed")))
         if not data.get("confirmed"):
             # Hermes may look up prices: off the event loop.
             warning = await asyncio.to_thread(self._safe, lambda: self.resolvers.model_warning(model, provider))
             if warning:
                 self.last_warning = str(warning)
                 return "needs_confirmation"
-        return await self._run_picker(live, "chosen", (live.chat_id, model, provider),
-                                      chosen={"model": model, "provider": provider,
-                                              "provider_name": rows[provider]["name"]})
+        try:
+            reply = await live.callback(live.chat_id, model, provider) if live.callback else ""
+        except Exception:
+            log.exception("Lekora: Hermes' model picker failed")
+            await self._close(live, "failed")
+            return "failed"
+        return await self._switched(live, chosen, reply)
+
+    async def _switch(self, live: _Live, chosen: dict, confirmed: bool) -> str:
+        """Hermes' own ``/model <id> --provider <slug> --session|--global``, and what Hermes says to it.
+
+        When Hermes asks first (what the model costs, …), its question goes to the picker
+        (``needs_confirmation``). Only the user's tap there answers it, and only for that model and
+        scope: the switch then goes on where Hermes left it, so it's asked once. "Chosen" is said only
+        when Hermes said it switched; if it takes too long to say anything, ``asked``."""
+        asked, live.asked = live.asked, None
+        if asked is not None:
+            same = (asked.model, asked.provider, asked.scope) == (chosen["model"], chosen["provider"], chosen["scope"])
+            if confirmed and same:
+                try:
+                    ran, text = await self.resolvers.confirm(asked.session_key, asked.confirm_id, "once")
+                except Exception:
+                    log.exception("Lekora: a Hermes confirmation failed")
+                    ran, text = False, None
+                if not ran:
+                    raise PromptError("UNAVAILABLE", "Hermes is no longer waiting for this answer. "
+                                                     "Choose the model again.")
+                return await self._switched(live, chosen, text)
+            await self._drop_question(asked)  # another model was chosen instead
+        switch = _Switch(self._phone_key(live.chat_id), MODEL_PICKER_PREFIX + uuid.uuid4().hex[:12],
+                         asyncio.get_running_loop().create_future())
+        self._switches.append(switch)
+        self._silent_ids[switch.message_id] = None
+        command = f"/model {chosen['model']} --provider {chosen['provider']} --{chosen['scope']}"
+        try:
+            try:
+                await self.send_command_as(live.chat_id, command, switch.message_id)
+            except Exception:
+                log.exception("Lekora: could not send /model to Hermes")
+                raise PromptError("UNAVAILABLE", "Couldn't reach Hermes. Try again in a moment.")
+            try:
+                answer = await asyncio.wait_for(asyncio.shield(switch.future), self.switch_timeout)
+            except asyncio.TimeoutError:
+                await self._close(live, "closed")
+                return "asked"
+        finally:
+            # From here on, anything more Hermes says to it shows in the chat, its question too.
+            self._switches.remove(switch)
+            self._silent_ids.pop(switch.message_id, None)
+        if isinstance(answer, tuple):
+            session_key, confirm_id, message = answer
+            asked = _Asked(chosen["model"], chosen["provider"], chosen["scope"], session_key, confirm_id, message)
+            if live.card["id"] not in self._live:  # a newer picker took its place meanwhile
+                await self._drop_question(asked)
+                return "closed"
+            live.asked = asked
+            self.last_warning = message
+            return "needs_confirmation"
+        return await self._switched(live, chosen, answer)
+
+    async def _switched(self, live: _Live, chosen: dict, reply: Any) -> str:
+        """Hermes answered: closes the picker and keeps Hermes' confirmation as a small line in the
+        chat, or, when it didn't switch, tells the phone why (the picker stays open for another)."""
+        text = reply.strip() if isinstance(reply, str) else ""
+        if not self._safe(lambda: self.resolvers.switched(text)):
+            raise PromptError("UNAVAILABLE", text or "Hermes didn't say it switched. The model may be unchanged.")
+        silent = live.silent
+        await self._close(live, "chosen", chosen=chosen)
+        await self._gw().publish_message(live.chat_id, text, role="system")
+        # The Model button's picker learns that Hermes confirmed it; before, "chosen" only meant "asked".
+        return "switched" if silent else "chosen"
+
+    async def _drop_question(self, asked: _Asked) -> None:
+        """The user didn't go ahead: Hermes' question is answered "cancel", so nothing typed later
+        ("yes") can answer it by accident."""
+        try:
+            await self.resolvers.confirm(asked.session_key, asked.confirm_id, "cancel")
+        except Exception:
+            log.exception("Lekora: could not cancel a Hermes confirmation")
 
     async def _answer_choice(self, live: _Live, data: dict) -> str:
         value = data.get("choice")
@@ -470,6 +618,11 @@ class Prompts:
     async def user_message(self, chat_id: str, text: str) -> None:
         """A typed message: /approve or /deny may answer approvals, anything else questions.
         Hermes handles it a moment later; then the cards it answered are marked."""
+        for live in list(self._live.values()):
+            if live.chat_id == chat_id and live.asked is not None:
+                # Its picker was left on Hermes' question; a typed "yes" is not an answer to it.
+                asked, live.asked = live.asked, None
+                await self._drop_question(asked)
         command = (text or "").strip().lower()
         typed_answer = command.startswith(("/approve", "/deny", "/always", "/cancel",
                                            "!approve", "!deny", "!always", "!cancel"))
@@ -510,6 +663,9 @@ class Prompts:
 
     async def _close(self, live: _Live, status: str, **extra: Any) -> None:
         self._live.pop(live.card["id"], None)
+        asked, live.asked = live.asked, None
+        if asked is not None:
+            await self._drop_question(asked)
         live.card = dict(live.card, status=status, **extra)
         if live.seq is not None:  # a Model button's picker isn't in the chat
             await self._gw().update_card(live.seq, live.card)

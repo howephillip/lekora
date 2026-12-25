@@ -145,19 +145,16 @@ struct BoardView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) { if chosen != nil { chosenBar(board) } }
-        } else if !connected {
-            ContentUnavailableView("Not Connected", systemImage: "wifi.slash",
-                                   description: Text("The board is on \(gateway.savedHost?.instanceName ?? "your Hermes instance"). It shows when Lekora can reach it."))
-        } else if let failure {
-            ContentUnavailableView {
-                Label("Couldn't Load the Board", systemImage: "exclamationmark.triangle")
-            } description: {
-                Text(failure)
-            } actions: {
-                Button("Try Again") { Task { await load() } }
-            }
         } else {
-            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            LKPage {
+                if !connected {
+                    LKEmpty.notConnected("The board is", gateway.savedHost?.instanceName)
+                } else if let failure {
+                    LKEmpty.failed("Couldn't Load the Board", failure) { Task { await load() } }
+                } else {
+                    LKLoading()
+                }
+            }
         }
     }
 
@@ -343,9 +340,7 @@ struct BoardView: View {
     }
 
     private func groupTitle(_ status: String, _ board: KanbanBoardResult, _ count: Int) -> String {
-        let title = status == "blocked" ? "Waiting for Your Answer" : status == "triage" ? "To Sort Out"
-            : status == "review" ? "To Review" : KanbanBoard.label(status, in: board)
-        return "\(title) · \(count)"
+        "\(KanbanBoard.label(status, in: board)) · \(count)"
     }
 
     @ViewBuilder
@@ -622,7 +617,7 @@ struct BoardView: View {
             guard let task = board.tasks.first(where: { ids.contains($0.id) }), task.status != section.key else { return false }
             guard KanbanBoard.moves(for: task, in: board).contains(section.key) else {
                 say(section.key == "running" ? "Hermes starts tasks itself: drop it on Ready and an agent picks it up."
-                    : "Hermes doesn't move a \(KanbanBoard.label(task.status, in: board).lowercased()) task to \(section.label).")
+                    : "Hermes doesn't move a task from \(KanbanBoard.place(task.status, in: board)) to \(KanbanBoard.place(section.key, in: board)).")
                 return false
             }
             move(task, to: section.key, board)
@@ -655,7 +650,7 @@ struct BoardView: View {
             Menu {
                 ForEach(moves, id: \.self) { status in
                     Button(KanbanBoard.moveTitle(status, from: picked.first?.status ?? "", in: board), systemImage: KanbanBoard.symbol(status)) {
-                        many(picked, "Moved to \(KanbanBoard.label(status, in: board))") { try await gateway.moveTasks($0, on: board.board, to: status) }
+                        many(picked, status == KanbanBoard.archived ? "Archived" : "Moved to \(KanbanBoard.place(status, in: board))") { try await gateway.moveTasks($0, on: board.board, to: status) }
                     }
                 }
             } label: { LKPillLabel("Move", systemImage: icons ? "arrow.right" : nil, filled: true) }
@@ -693,7 +688,7 @@ struct BoardView: View {
         change(task) {
             try await gateway.moveTask(task.id, on: board.board, to: status, note: note)
         } then: { now in
-            let label = now.status == KanbanBoard.archived ? "Archived" : "Moved to \(KanbanBoard.label(now.status, in: board))"
+            let label = now.status == KanbanBoard.archived ? "Archived" : "Moved to \(KanbanBoard.place(now.status, in: board))"
             // A way back only where Hermes allows it.
             guard board.moves[now.status]?.contains(task.status) == true, task.status != "running" else { return say(label) }
             say(label) { move(now, to: task.status, board) }
@@ -760,7 +755,7 @@ struct BoardView: View {
             .sheet(isPresented: $creating) {
                 if let board {
                     TaskEditorView(gateway: gateway, board: board, task: nil, startsFor: assignee) { card in
-                        say("Added to \(KanbanBoard.label(card.status, in: board))")
+                        say("Added to \(KanbanBoard.place(card.status, in: board))")
                         changes += 1
                         Task { await load() }
                     }
@@ -777,8 +772,9 @@ struct BoardView: View {
                 }
             }
             .sheet(isPresented: Binding(get: { assigning != nil }, set: { if !$0 { assigning = nil } })) {
-                let picked = assigning ?? []
-                TaskAgentSheet(gateway: gateway, current: picked.count == 1 ? picked[0].assignee : "?") { agent in
+                // As they are now: one may have started while you were choosing.
+                let picked = (assigning ?? []).map { task in board?.tasks.first { $0.id == task.id } ?? task }
+                TaskAgentSheet(gateway: gateway, current: picked.count == 1 ? picked[0].assignee : "?", tasks: picked) { agent in
                     assign(picked, to: agent)
                 }
             }
@@ -799,17 +795,17 @@ struct BoardView: View {
             } message: { tasks in
                 Text("\(tasks.count == 1 ? "“\(tasks[0].title)” and its comments leave" : "They leave") the board for good. Archive keeps them out of the way instead.")
             }
-            .alert("Why Is It Blocked?", isPresented: Binding(get: { blocking != nil }, set: { if !$0 { blocking = nil } }),
+            .alert("What Is It Waiting For?", isPresented: Binding(get: { blocking != nil }, set: { if !$0 { blocking = nil } }),
                    presenting: blocking) { task in
-                TextField("A reason (optional)", text: $reason)
+                TextField("In your words (optional)", text: $reason)
                 Button("Cancel", role: .cancel) { reason = "" }
-                Button("Block") {
+                Button("Move") {
                     let words = reason.trimmingCharacters(in: .whitespacesAndNewlines)
                     reason = ""
                     if let board { move(task, to: "blocked", board, note: words.isEmpty ? nil : words) }
                 }
             } message: { _ in
-                Text("It waits here until you answer it or move it on.")
+                Text("It goes under “Waiting for Your Answer” until you answer it or move it on.")
             }
     }
 
@@ -821,8 +817,16 @@ struct BoardView: View {
             change(task) {
                 try await gateway.assignTask(task.id, on: board.board, to: agent, stopFirst: task.status == "running")
             } then: { _ in say(task.status == "running" ? "Stopped, and now for \(name)" : "Now for \(name)") }
-        } else if !tasks.isEmpty {
-            many(tasks, "Now for \(name)") { try await gateway.assignTasks($0, on: board.board, to: agent, stopFirst: true) }
+        } else {
+            // Theirs already: left alone, so their work isn't stopped and started again.
+            let others = tasks.filter { $0.assignee != agent }
+            guard !others.isEmpty else {
+                chosen = nil
+                return say("Already for \(name)")
+            }
+            many(others, "Now for \(name)") {
+                try await gateway.assignTasks($0, on: board.board, to: agent, stopFirst: others.contains { $0.status == "running" })
+            }
         }
     }
 }

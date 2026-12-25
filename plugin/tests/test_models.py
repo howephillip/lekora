@@ -1,5 +1,6 @@
 """Model picker details: OpenRouter's catalog, hosts and routing (docs/model-picker.md)."""
 
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -22,6 +23,8 @@ MODELS = {"data": [
      "architecture": {"input_modalities": ["text"]}, "supported_parameters": ["tools"]},
     {"id": "acme/no-tools", "name": "Acme: Chatty", "pricing": {"prompt": "0.000001", "completion": "0.000002"},
      "supported_parameters": ["temperature"]},
+    {"id": "deepseek/deepseek-v4.1-flash-1017:batch", "name": "DeepSeek: DeepSeek V4.1 Flash 1017 (batch)",
+     "supported_parameters": ["tools"], "endpoints": ["/api/v1/batches"]},
 ]}
 HOSTS = {"data": {"id": "deepseek/deepseek-v4.1-flash-1017", "endpoints": [
     {"provider_name": "Together", "tag": "together", "pricing": {"prompt": "0.0000003", "completion": "0.0000012"},
@@ -73,6 +76,24 @@ def test_only_tool_capable_models_with_prices_and_abilities():
     assert models[1]["free"] and models[1]["maker_name"] == "Meta"
 
 
+def test_models_that_only_run_in_batches_are_left_out():
+    def parsed(model_id, **more):
+        return parse_model({"id": model_id, "name": model_id, "supported_parameters": ["tools"], **more})
+    chat = ["/api/v1/chat/completions", "/api/v1/responses"]
+    assert parsed("a/b") and parsed("a/b", endpoints=chat) and parsed("a/b:free", endpoints=chat)
+    assert parsed("a/b", endpoints=["/api/v1/batches"]) is None, "by what it's served through"
+    assert parsed("a/b:batch") is None, "and by its ending"
+
+
+def test_batch_models_in_a_saved_list_are_left_out_too(tmp_path):
+    (tmp_path / "openrouter_models.json").write_text(json.dumps(
+        {"fetched_at": 1000.0, "models": [{"id": "a/b"}, {"id": "a/b:batch"}]}))
+    fetch = FakeOpenRouter()
+    catalog = OpenRouterCatalog(tmp_path, fetch, clock=lambda: 1060.0)
+    assert [m["id"] for m in catalog.models()] == ["a/b"] and fetch.calls == []
+    assert catalog.find("a/b:batch") is None
+
+
 def test_hosts_that_can_call_tools():
     hosts = [h for h in (parse_host(e) for e in HOSTS["data"]["endpoints"]) if h]
     assert [h["tag"] for h in hosts] == ["together", "wafer/us"]
@@ -113,8 +134,11 @@ def test_hosts_cheapest_first_and_cached(tmp_path):
     calls = len(fetch.calls)
     catalog.hosts("deepseek/deepseek-v4.1-flash-1017")
     assert len(fetch.calls) == calls, "cached"
-    catalog.hosts("meta-llama/llama-4-scout:free")
-    assert any(c.endswith("/models/meta-llama/llama-4-scout/endpoints") for c in fetch.calls), ":free shares the base model's page"
+    for own in ("meta-llama/llama-4-scout:free", "deepseek/deepseek-v4.1-flash-1017:tee"):
+        catalog.hosts(own)
+        assert fetch.calls[-1].endswith(f"/models/{own}/endpoints"), "a model of its own, with its own hosts"
+    catalog.hosts("meta-llama/llama-4-scout:nitro")
+    assert fetch.calls[-1].endswith("/models/meta-llama/llama-4-scout/endpoints"), "only a way of choosing among its hosts"
     assert sum(c.endswith("/providers") for c in fetch.calls) == 1, "the company list is fetched once a day"
 
 
@@ -222,6 +246,37 @@ def test_routing_only_for_offered_hosts(models):
     result = models.set_routing("coder", "deepseek/deepseek-v4.1-flash-1017", "prefer", ["wafer/us", "together"])
     assert result["mode"] == "prefer"
     assert models.cfg.data["provider_routing"]["models"]["deepseek/deepseek-v4.1-flash-1017"] == {"order": ["wafer/us", "together"]}
+
+
+def test_no_training_keeps_a_setting_made_by_hand(models):
+    model = "deepseek/deepseek-v4.1-flash-1017"
+    by_hand = {"require_parameters": True, "order": ["together"], "ignore": ["wafer"]}
+    models.cfg.data = {"provider_routing": {"models": {model: dict(by_hand)}}}
+
+    def saved():
+        return models.cfg.data["provider_routing"]["models"][model]
+    result = models.set_routing("coder", model, "custom", [], no_training=True)
+    assert saved() == {**by_hand, "data_collection": "deny"}
+    assert result["mode"] == "custom" and result["no_training"] is True and result["backup"]
+    models.set_routing("coder", model, "custom", [], no_training=False)
+    assert saved() == by_hand
+    assert models.set_routing("coder", model, "custom", [], no_training=False)["backup"] is None, "nothing to change"
+    models.cfg.data = {"provider_routing": {"models": {model: {**by_hand, "data_collection": "allow"}}}}
+    models.set_routing("coder", model, "custom", [], no_training=False)
+    assert saved()["data_collection"] == "allow"
+    models.cfg.data = {}
+    with pytest.raises(RoutingError):
+        models.set_routing("coder", model, "custom", [], no_training=True)
+    assert models.cfg.data == {}
+
+
+def test_a_saved_host_that_stopped_running_the_model_can_stay_or_go(models):
+    model = "deepseek/deepseek-v4.1-flash-1017"
+    models.cfg.data = {"provider_routing": {"models": {model: {"order": ["gone", "wafer/us"]}}}}
+    assert models.set_routing("coder", model, "prefer", ["gone", "wafer/us"], no_training=True)["hosts"] == ["gone", "wafer/us"]
+    assert models.set_routing("coder", model, "prefer", ["wafer/us"])["hosts"] == ["wafer/us"]
+    with pytest.raises(RoutingError):
+        models.set_routing("coder", model, "prefer", ["gone", "wafer/us"])
 
 
 def test_other_providers_get_hermes_prices_where_known(models):

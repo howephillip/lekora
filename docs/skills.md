@@ -21,6 +21,11 @@
 - **Catalog:** Hermes' own `skills search --json`; the pre-install scan is Hermes' own (`quarantine_bundle`, `scan_skill`, `should_allow_install`, as its dashboard does); install and uninstall are Hermes' own `hermes -p <agent> skills install <id> --yes` / `skills uninstall <name> --yes`, after the user's confirmation in the app.
 - **New and edited skills** are written as `<agent home>/skills/[<category>/]<name>/SKILL.md`, checked against Hermes' rules (name: lowercase letters, digits, `-`, `_`, `.`, up to 64; description up to 60 characters; a header with both). An edited file's previous version is kept in the Lekora backup folder.
 
+## Editing without surprises (2026-12-24)
+- Saving looks at every agent's copy first. One that isn't the version you opened is shown next to yours, and you choose which stays. The updated plugin also refuses a save based on an older version (`SKILL_CHANGED`). The version before a save is kept as before.
+- A new skill whose reply was lost is recognised when you tap Save again, instead of being refused as a double.
+- The page loads again when the connection returns; an open editor stays as it is. Cancel asks before it drops what you typed.
+
 ## Protocol
 See docs/protocol.md §25.
 

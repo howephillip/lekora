@@ -22,11 +22,14 @@ public struct LKModelSource {
 // MARK: - Formatting
 
 public enum LKModelText {
-    /// "$15" "$3.00" "$0.50" "$0.05" "$0.038" "$0.006" "Free"
+    /// "$15" "$12.50" "$3.00" "$0.50" "$0.05" "$0.038" "$0.006" "Free"
     public static func price(_ value: Double?) -> String? {
         guard let value else { return nil }
         if value == 0 { return "Free" }
-        if value >= 10 { return String(format: "$%.0f", value) }
+        if value >= 10 {  // cents only when there are some
+            let text = String(format: "$%.2f", value)
+            return text.hasSuffix(".00") ? String(text.dropLast(3)) : text
+        }
         // Two decimals, a third only when it matters ($0.038, not $0.050).
         var text = String(format: "%.3f", value)
         if text.hasSuffix("0") { text.removeLast() }
@@ -55,12 +58,14 @@ public enum LKModelText {
         return "\(tokens / 1000)K"
     }
 
-    /// Tokens as words, for people: 1048576 -> "about 750,000 words" (three quarters of a word each).
+    /// Tokens as words, for people: 262144 -> "about 195,000 words" (three quarters of a word each).
     static func words(_ tokens: Int?) -> String? {
         guard let tokens, tokens > 0 else { return nil }
-        let words = Double(tokens) * 0.75
-        let step: Double = words >= 100_000 ? 50_000 : words >= 10_000 ? 5_000 : 500
-        return "about \(Int(max((words / step).rounded(.down), 1) * step).formatted(.number.locale(Locale(identifier: "en_US")))) words"
+        // Millions as they're shown: "1M" is 750,000 words here too.
+        let shown = tokens >= 1_000_000 ? (Double(tokens) / 100_000).rounded() * 100_000 : Double(tokens)
+        let words = shown * 0.75
+        let step: Double = words >= 10_000 ? 5_000 : 500
+        return "about \(Int(max((words / step).rounded(), 1) * step).formatted(.number.locale(Locale(identifier: "en_US")))) words"
     }
 
     /// Under a list of models.
@@ -92,6 +97,13 @@ public enum LKModelText {
             .compactMap { $0 }.joined(separator: " · ")
     }
 
+    /// "Its price is $3.00 in · $15 out, for a million tokens (about 750,000 words)."
+    static func priceToAskAbout(_ model: CatalogModel) -> String {
+        if model.free == true { return "It's free." }
+        guard let prices = prices(input: model.input, output: model.output) else { return "Its price isn't known." }
+        return prices == "Free" ? "It's free." : "Its price is \(prices), for a million tokens (about 750,000 words)."
+    }
+
     /// What to do with the hosts, for each way of choosing.
     static func hostHint(_ mode: String) -> String {
         switch mode {
@@ -118,9 +130,10 @@ enum LKModelFilter: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    func keeps(_ model: CatalogModel) -> Bool {
+    /// `label`: Hermes' own word for it; "Free" there counts too.
+    func keeps(_ model: CatalogModel, label: String? = nil) -> Bool {
         switch self {
-        case .free: return model.free == true
+        case .free: return model.free == true || label?.lowercased() == "free"
         case .reasoning: return model.reasoning == true
         case .vision: return model.vision == true
         }
@@ -140,8 +153,8 @@ struct LKModelQuery: Equatable, Sendable {
     var isSearching: Bool { !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var isActive: Bool { isSearching || !filters.isEmpty }
 
-    func keeps(_ model: CatalogModel, provider: String? = nil) -> Bool {
-        filters.allSatisfy { $0.keeps(model) } && LKModelText.matches(search, in: [model.id, model.name, model.maker_name, provider])
+    func keeps(_ model: CatalogModel, provider: String? = nil, label: String? = nil) -> Bool {
+        filters.allSatisfy { $0.keeps(model, label: label) } && LKModelText.matches(search, in: [model.id, model.name, model.maker_name, provider])
     }
 }
 
@@ -173,7 +186,25 @@ struct LKModelSection: Identifiable, Equatable, Sendable {
     }
 }
 
+/// A list that isn't complete yet: say so, rather than "no models".
+enum LKModelGap: Equatable, Sendable {
+    case none, loading(String), failed(String)
+
+    /// `catalog`: OpenRouter's list, nil until it came. `loaded`: every provider answered, or failed.
+    static func of(openRouter offered: Bool, catalog: [CatalogModel]?, problem: String?, loaded: Bool) -> LKModelGap {
+        if offered, catalog == nil {
+            return problem.map { .failed($0) } ?? .loading("Still loading OpenRouter's list…")
+        }
+        return loaded ? .none : .loading("Still loading prices…")
+    }
+}
+
 enum LKModelList {
+    /// OpenRouter runs its ":batch" models only in batches: they can't chat.
+    static func canChat(_ id: String) -> Bool { !id.hasSuffix(":batch") }
+
+    static func chatting(_ models: [CatalogModel]) -> [CatalogModel] { models.filter { canChat($0.id) } }
+
     static func filter(_ models: [CatalogModel], _ query: LKModelQuery) -> [CatalogModel] {
         models.filter { query.keeps($0) }
     }
@@ -197,7 +228,7 @@ enum LKModelList {
 
     /// OpenRouter's whole catalog, as asked: by maker, or one list.
     static func catalog(_ models: [CatalogModel], _ query: LKModelQuery, by sort: LKModelSort) -> [LKModelSection] {
-        let found = sorted(filter(models, query), by: sort)
+        let found = sorted(filter(chatting(models), query), by: sort)
         guard !found.isEmpty else { return [] }
         guard sort == .maker else {
             return [LKModelSection(id: sort.rawValue, title: sort.rawValue, entries: entries(found, provider: "openrouter"))]
@@ -212,9 +243,10 @@ enum LKModelList {
         var sections: [LKModelSection] = []
         for provider in providers.filter(\.isCurrent) + providers.filter({ !$0.isCurrent }) {
             let models = provider.models
+                .filter { provider.slug != "openrouter" || canChat($0) }
                 .filter { query.isActive || !(provider.slug == currentProvider && $0 == currentModel) }
                 .map { details[provider.slug]?[$0] ?? CatalogModel(id: $0) }
-                .filter { query.keeps($0, provider: provider.name) }
+                .filter { query.keeps($0, provider: provider.name, label: provider.modelLabels?[$0.id]) }
             guard !models.isEmpty || (provider.slug == "openrouter" && !query.isActive) else { continue }
             let more = !query.isActive && provider.slug != "openrouter" && provider.totalModels > provider.models.count
             sections.append(LKModelSection(id: provider.slug, title: provider.name,
@@ -223,7 +255,7 @@ enum LKModelList {
         }
         if query.isActive, let picks = providers.first(where: { $0.slug == "openrouter" }) {
             let listed = Set(picks.models)
-            let rest = sorted(catalog.filter { !listed.contains($0.id) && query.keeps($0) }, by: .newest)
+            let rest = sorted(chatting(catalog).filter { !listed.contains($0.id) && query.keeps($0) }, by: .newest)
             if !rest.isEmpty {
                 sections.append(LKModelSection(id: "openrouter more", title: "More on OpenRouter", entries: entries(rest, provider: "openrouter")))
             }
@@ -242,7 +274,7 @@ enum LKModelList {
     /// Fast, low-cost models for calls: "flash", "mini", "haiku", "fast" in the name, cheapest first.
     static func quickPicks(_ models: [CatalogModel]) -> [CatalogModel] {
         let words = ["flash", "haiku", "mini", "fast", "lite", "instant"]
-        return models.filter { m in words.contains { (m.id + " " + (m.name ?? "")).lowercased().contains($0) } }
+        return chatting(models).filter { m in words.contains { (m.id + " " + (m.name ?? "")).lowercased().contains($0) } }
             .sorted { ($0.output ?? 99) < ($1.output ?? 99) }
             .prefix(8).map { $0 }
     }
@@ -260,6 +292,8 @@ struct LKModelPickerSheet: View {
     /// OpenRouter's whole catalog (nil: still on its way, or `catalogProblem`).
     @State private var openRouter: [CatalogModel]?
     @State private var catalogProblem: String?
+    /// Every provider's details came, or failed.
+    @State private var loaded = false
     @State private var sections: [LKModelSection]?
     @State private var expanded: Set<String> = []
     @State private var switching: String?
@@ -268,14 +302,21 @@ struct LKModelPickerSheet: View {
     @State private var toast: LKToast?
     @State private var path: [LKModelRoute] = []
     @State private var pendingScope: String?
-    /// The model tapped: asks "This Session Only / Always Use / Advanced… / Cancel".
+    /// The model tapped: asks "This Chat Only / Always Use / Advanced… / Cancel".
     @State private var confirming: LKModelChoice?
+    /// Hermes was asked to switch, and hasn't said it did.
+    @State private var asked = false
 
     private var providers: [PromptCard.ModelProvider] { card.providers ?? [] }
 
     /// The list is made again when one of these changes.
-    private struct Asked: Equatable { let query: LKModelQuery; let details: Int; let catalog: Int }
-    private var asked: Asked { Asked(query: query, details: details.count, catalog: openRouter?.count ?? 0) }
+    private struct Shown: Equatable { let query: LKModelQuery; let details: Int; let catalog: Int }
+    private var shown: Shown { Shown(query: query, details: details.count, catalog: openRouter?.count ?? 0) }
+
+    private var gap: LKModelGap {
+        guard actions.models != nil else { return .none }
+        return .of(openRouter: providers.contains { $0.slug == "openrouter" }, catalog: openRouter, problem: catalogProblem, loaded: loaded)
+    }
 
     var body: some View {
         // The questions, the loading and the messages are on the stack, not on its first page: they
@@ -303,7 +344,7 @@ struct LKModelPickerSheet: View {
                 }
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { dismiss() }
+                        Button(asked ? "Done" : "Cancel") { dismiss() }
                     }
                 }
         }
@@ -326,7 +367,7 @@ struct LKModelPickerSheet: View {
         .alert(confirming.map { "Use \($0.model.name ?? $0.model.id)?" } ?? "",
                isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
                presenting: confirming) { choice in
-            Button("This Session Only") { pick(choice.model.id, choice.provider, confirmed: false, scope: "session") }
+            Button("This Chat Only") { pick(choice.model.id, choice.provider, confirmed: false, scope: "session") }
             Button("Always Use for \(agentName)") { pick(choice.model.id, choice.provider, confirmed: false, scope: "global") }
             if choice.provider == "openrouter", actions.models != nil {
                 Button("Advanced…") { path.append(.detail(choice.model)) }
@@ -334,8 +375,8 @@ struct LKModelPickerSheet: View {
             Button("Cancel", role: .cancel) {}
         } message: { choice in
             Text(choice.provider == "openrouter"
-                 ? "This session only, or saved as \(agentName)'s model from now on (other agents keep theirs). Advanced lets you choose which companies host it, and whether they may train on your data."
-                 : "This session only, or saved as \(agentName)'s model from now on (other agents keep theirs).")
+                 ? "This chat only, until you start a new one, or saved as \(agentName)'s model from now on (other agents keep theirs). Advanced lets you choose which companies host it, and whether they may train on your data."
+                 : "This chat only, until you start a new one, or saved as \(agentName)'s model from now on (other agents keep theirs).")
         }
     }
 
@@ -346,11 +387,12 @@ struct LKModelPickerSheet: View {
             LKSearchField("Search models", text: $query.search)
                 .padding(.horizontal, LK.Spacing.lg)
                 .padding(.bottom, LK.Spacing.xs)
-            LKModelFilterBar(filters: $query.filters, models: details.values.flatMap(\.values) + (openRouter ?? []))
+            LKModelFilterBar(filters: $query.filters, models: details.values.flatMap(\.values) + (openRouter ?? []),
+                             labels: providers.flatMap { ($0.modelLabels ?? [:]).values })
             LKPage(spacing: LK.Spacing.sm) {
                 if !query.isActive { inUse }
                 if let sections {
-                    if sections.isEmpty && query.isActive {
+                    if sections.isEmpty && query.isActive && gap == .none {
                         LKModelsNotFound(query: query)
                     }
                     ForEach(sections) { section in
@@ -364,18 +406,31 @@ struct LKModelPickerSheet: View {
                                        busy: switching == entry.model.id) { ask(entry.model, entry.provider) }
                         }
                     }
+                    if query.isActive { stillMissing }
                     if !sections.isEmpty, !details.isEmpty { LKSectionNote(LKModelText.legend).padding(.top, LK.Spacing.sm) }
                 }
             }
         }
         .background(LK.Canvas.page.ignoresSafeArea())
-        .task(id: asked) {
+        .task(id: shown) {
             let (providers, details, catalog, query) = (providers, details, openRouter ?? [], query)
             let (model, provider) = (card.currentModel, card.currentProvider)
             let made = await Task.detached(priority: .userInitiated) {
                 LKModelList.picker(providers, details: details, catalog: catalog, currentModel: model, currentProvider: provider, query)
             }.value
             if !Task.isCancelled { sections = made }
+        }
+    }
+
+    /// What was searched for may still be on its way.
+    @ViewBuilder
+    private var stillMissing: some View {
+        switch gap {
+        case .none: EmptyView()
+        case .loading(let words): LKLoading(words)
+        case .failed(let reason):
+            LKEmpty.failed("OpenRouter's List Didn't Load", reason) { Task { await loadDetails(of: "openrouter") } }
+                .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // "OpenRouter's" stays whole
         }
     }
 
@@ -413,7 +468,8 @@ struct LKModelPickerSheet: View {
         let loads = providers.map { provider in Task { await loadDetails(of: provider.slug) } }
         var missing = false
         for load in loads where await !load.value { missing = true }
-        if missing { toast = LKToast(text: "Some prices didn't load. You can still choose a model.") }
+        loaded = true
+        if missing, !query.isActive { toast = LKToast(text: "Some prices didn't load. You can still choose a model.") }
     }
 
     @discardableResult
@@ -421,8 +477,9 @@ struct LKModelPickerSheet: View {
         guard let source = actions.models, let provider = providers.first(where: { $0.slug == slug }) else { return false }
         if slug == "openrouter" { catalogProblem = nil }
         do {
-            let models = try await source.catalog(slug, provider.models)
+            var models = try await source.catalog(slug, provider.models)
             if slug == "openrouter" {
+                models = LKModelList.chatting(models)
                 guard !models.isEmpty else {
                     catalogProblem = "OpenRouter didn't answer. Try again in a moment."
                     return false
@@ -437,12 +494,23 @@ struct LKModelPickerSheet: View {
         }
     }
 
+    /// "switched" is Hermes' own confirmation. "chosen" (every plugin before 2026-12-24, and a card in the
+    /// chat) and "asked" (Hermes took too long) only mean Hermes was asked: it answers in the chat.
+    static func onlyAsked(_ status: String) -> Bool { status == "chosen" || status == "asked" }
+
     private func pick(_ model: String, _ provider: String, confirmed: Bool, scope: String? = nil) {
         guard switching == nil else { return }
         switching = model
         Task {
             do {
                 let (status, message) = try await actions.pickModel(model, provider, confirmed, scope)
+                if Self.onlyAsked(status) {
+                    // Everything stays off meanwhile (`switching`), so it isn't asked twice.
+                    asked = true
+                    toast = LKToast(text: "Asked Hermes to switch. Its answer shows in the chat.")
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    return dismiss()
+                }
                 switching = nil
                 switch status {
                 case "needs_confirmation":
@@ -659,7 +727,7 @@ struct LKModelInUseCard: View {
                 Button(action: pick) { words }
                     .buttonStyle(.lkPressable)
                     .disabled(busy)
-                    .accessibilityHint("Choose whether it stays for this session or always")
+                    .accessibilityHint("Choose whether it stays for this chat or always")
             } else {
                 words.accessibilityElement(children: .combine)
             }
@@ -735,16 +803,19 @@ struct LKModelSectionRows<Row: View>: View {
 struct LKModelFilterBar<Leading: View>: View {
     @Binding var filters: Set<LKModelFilter>
     let models: [CatalogModel]
+    /// Hermes' own words for some of them ("Free").
+    let labels: [String]
     @ViewBuilder let leading: Leading
 
-    init(filters: Binding<Set<LKModelFilter>>, models: [CatalogModel], @ViewBuilder leading: () -> Leading = { EmptyView() }) {
+    init(filters: Binding<Set<LKModelFilter>>, models: [CatalogModel], labels: [String] = [], @ViewBuilder leading: () -> Leading = { EmptyView() }) {
         self._filters = filters
         self.models = models
+        self.labels = labels
         self.leading = leading()
     }
 
     var body: some View {
-        let offered = LKModelFilter.allCases.filter { filter in filters.contains(filter) || models.contains(where: filter.keeps) }
+        let offered = LKModelFilter.allCases.filter { filter in filters.contains(filter) || models.contains { filter.keeps($0) } || (filter == .free && labels.contains { $0.lowercased() == "free" }) }
         if !offered.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
@@ -802,6 +873,7 @@ struct LKOpenRouterBrowser: View {
             LKPage(spacing: LK.Spacing.sm) {
                 if models == nil, let problem {
                     LKEmpty.failed("OpenRouter's List Didn't Load", problem, retry: retry)
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // "OpenRouter's" stays whole
                 } else if let sections, models != nil {
                     if sections.isEmpty { LKModelsNotFound(query: query) }
                     ForEach(sections) { section in
@@ -849,6 +921,73 @@ struct LKOpenRouterBrowser: View {
 
 // MARK: - A model's hosts and routing ("Advanced")
 
+/// What's chosen on a model's page, and what's saved in Hermes (pure, tested in ModelBrowserTests).
+struct LKRoutingDraft: Equatable {
+    private(set) var saved: RoutingChoice
+    private(set) var mode: String
+    var hosts: [String]
+    var noTraining: Bool
+
+    init(_ saved: RoutingChoice = RoutingChoice(mode: "balanced")) {
+        self.saved = saved
+        mode = saved.mode
+        hosts = saved.hosts
+        noTraining = saved.no_training ?? false
+    }
+
+    var picksHosts: Bool { mode == "one" || mode == "only" || mode == "prefer" }
+    var savedNoTraining: Bool { saved.no_training ?? false }
+    var changed: Bool { mode != saved.mode || (picksHosts && hosts != saved.hosts) || noTraining != savedNoTraining }
+    var canSave: Bool { !picksHosts || !hosts.isEmpty }
+
+    mutating func choose(mode new: String) {
+        guard new != mode else { return }
+        mode = new
+        hosts = new == saved.mode ? saved.hosts : new == "one" ? Array(hosts.prefix(1)) : []
+    }
+
+    mutating func tap(host tag: String) {
+        if mode == "one" {
+            hosts = [tag]
+        } else if let position = hosts.firstIndex(of: tag) {
+            hosts.remove(at: position)
+        } else {
+            hosts.append(tag)
+        }
+    }
+
+    /// Saved or picked hosts that don't run the model any more: shown, so they can be taken out.
+    func gone(from offered: [ModelHost]) -> [String] {
+        guard picksHosts else { return [] }
+        let tags = Set(offered.map(\.tag))
+        let ofMode = mode == saved.mode ? saved.hosts : []
+        return (ofMode + hosts.filter { !ofMode.contains($0) }).filter { !tags.contains($0) }
+    }
+
+    /// Saves it, then goes on with `next`. A save that fails changes nothing and goes nowhere: returns why.
+    @MainActor
+    static func save(_ draft: Binding<LKRoutingDraft>, of model: String, with source: LKModelSource,
+                     then next: (RoutingChoice) -> Void) async -> String? {
+        let wanted = draft.wrappedValue
+        do {
+            let result = try await source.setRouting(model, wanted.mode, wanted.picksHosts ? wanted.hosts : [], wanted.noTraining)
+            draft.wrappedValue = LKRoutingDraft(result)  // as Hermes has it now ("Only" one host is "One Host")
+            next(result)
+            return nil
+        } catch {
+            // Plugins before 2026-12-24 can't change part of a setting made by hand.
+            return wanted.mode == "custom" && error.localizedDescription == "Unknown routing choice"
+                ? "This model's routing was set by hand in Hermes. The Lekora plugin on your Hermes instance needs an update to keep it and change only No Training on My Data."
+                : error.localizedDescription
+        }
+    }
+
+    /// Plugins before 2026-12-24 list the paid model's hosts for its ":free" one.
+    static func isPaidList(_ hosts: [ModelHost], for id: String) -> Bool {
+        id.hasSuffix(":free") && !hosts.isEmpty && !hosts.contains { ($0.input ?? 0) == 0 && ($0.output ?? 0) == 0 }
+    }
+}
+
 struct LKModelDetail: View {
     let model: CatalogModel
     let isCurrent: Bool
@@ -857,17 +996,21 @@ struct LKModelDetail: View {
     let pick: (_ scope: String) -> Void
     let switching: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dismiss) private var dismiss
     /// nil: on their way, or `failure`.
     @State private var hosts: [ModelHost]?
-    @State private var mode = "balanced"
-    @State private var chosen: [String] = []
-    @State private var noTraining = false
-    @State private var saved = RoutingChoice(mode: "balanced")
+    @State private var draft = LKRoutingDraft()
     @State private var failure: String?
     @State private var problem: String?
     @State private var saving = false
     @State private var confirming = false
+    /// Leaving with something unsaved: asks first.
+    @State private var leaving: Leaving?
+    /// The plugin gave the paid model's hosts.
+    @State private var paidList = false
     @State private var toast: LKToast?
+
+    enum Leaving: Equatable { case back, use(scope: String) }
 
     static let modes: [(value: String, title: String, detail: String)] = [
         ("balanced", "Balanced", "OpenRouter's default: price and speed together."),
@@ -878,18 +1021,19 @@ struct LKModelDetail: View {
         ("only", "Only These", "Only the hosts you pick; fails if none are available."),
     ]
 
-    private var picksHosts: Bool { mode == "one" || mode == "only" || mode == "prefer" }
-    private var savedNoTraining: Bool { saved.no_training ?? false }
-    private var changed: Bool {
-        hosts != nil && (mode != saved.mode || (picksHosts && chosen != saved.hosts) || noTraining != savedNoTraining)
-    }
+    private var changed: Bool { hosts != nil && draft.changed }
 
     var body: some View {
         LKPage {
-            LKModelHeader(model: model, isCurrent: isCurrent, busy: switching == model.id, agentName: agentName, use: pick)
+            LKModelHeader(model: model, isCurrent: isCurrent, busy: switching == model.id, agentName: agentName) { scope in
+                if changed { leaving = .use(scope: scope) } else { pick(scope) }
+            }
             if let hosts {
-                routing
-                hostList(hosts)
+                Group {
+                    routing
+                    hostList(hosts)
+                }
+                .disabled(saving)
             } else if let failure {
                 LKEmpty.failed("Couldn't Load the Hosts", failure) {
                     self.failure = nil
@@ -903,24 +1047,25 @@ struct LKModelDetail: View {
         .lkBottomBar {
             if changed {
                 LKPrimaryButton(saving ? "Saving…" : "Save Routing") { confirming = true }
-                    .disabled(saving || (picksHosts && chosen.isEmpty))
+                    .disabled(saving || !draft.canSave)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .animation(LK.Motion.respecting(reduceMotion, LK.Motion.snap), value: changed)
-        // Unsaved choices aren't lost to an accidental swipe down.
+        // Unsaved choices aren't lost to an accidental swipe down, nor to Back.
         .interactiveDismissDisabled(changed)
-        .onChange(of: mode) { _, newMode in
-            if newMode == saved.mode {
-                chosen = saved.hosts
-            } else if newMode == "one" {
-                chosen = Array(chosen.prefix(1))
-            } else {
-                chosen = []
+        .navigationBarBackButtonHidden(changed)
+        .toolbar {
+            if changed {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { leaving = .back } label: { Image(systemName: "chevron.backward") }
+                        .accessibilityLabel("Back")
+                        .disabled(saving)
+                }
             }
         }
-        .sensoryFeedback(.selection, trigger: mode)
-        .sensoryFeedback(.selection, trigger: chosen)
+        .sensoryFeedback(.selection, trigger: draft.mode)
+        .sensoryFeedback(.selection, trigger: draft.hosts)
         .navigationTitle(model.maker_name ?? "Model")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -928,16 +1073,40 @@ struct LKModelDetail: View {
         .task { if hosts == nil { await load() } }
         .lkToast($toast)
         .alert("Save routing for this model?", isPresented: $confirming) {
-            Button("Save") { save() }
+            Button("Save") { save { result in toast = LKToast(text: result.backup == nil ? "Already set" : "Saved. Used from the next message.") } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This changes your Hermes settings for \(model.name ?? model.id) (this agent only). A backup is kept, so it can be undone.")
+            Text("This changes \(whatSavingChanges)")
+        }
+        .alert("Save your routing?", isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }),
+               presenting: leaving) { leaving in
+            switch leaving {
+            case .use(let scope):
+                if draft.canSave { Button("Save and Use") { save { _ in pick(scope) } } }
+                Button("Use Without Saving") { pick(scope) }
+            case .back:
+                if draft.canSave { Button("Save") { save { _ in dismiss() } } }
+                Button("Discard", role: .destructive) { dismiss() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text(unsaved)
         }
         .alert("Couldn't Save", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(problem ?? "")
         }
+    }
+
+    private var whatSavingChanges: String {
+        "your Hermes settings for \(model.name ?? model.id) (this agent only). A backup is kept, so it can be undone."
+    }
+
+    private var unsaved: String {
+        let what = draft.noTraining && !draft.savedNoTraining ? "No Training on My Data isn't on until you save it."
+            : "You changed who runs this model, and it isn't saved."
+        return what + " " + (draft.canSave ? "Saving changes \(whatSavingChanges)" : "To save it, pick a host first.")
     }
 
     // MARK: Which hosts OpenRouter uses
@@ -950,13 +1119,13 @@ struct LKModelDetail: View {
                 .font(LK.Typography.subheadline).foregroundStyle(.secondary)
             LKFlow(spacing: 6, lineSpacing: 0) {
                 ForEach(Self.modes, id: \.value) { choice in
-                    LKChip(title: choice.title, fill: LK.Canvas.page, selected: mode == choice.value) { mode = choice.value }
+                    LKChip(title: choice.title, fill: LK.Canvas.page, selected: draft.mode == choice.value) { draft.choose(mode: choice.value) }
                 }
-                if saved.mode == "custom" {
-                    LKChip(title: "Custom", fill: LK.Canvas.page, selected: mode == "custom") { mode = "custom" }
+                if draft.saved.mode == "custom" {
+                    LKChip(title: "Custom", fill: LK.Canvas.page, selected: draft.mode == "custom") { draft.choose(mode: "custom") }
                 }
             }
-            Text(Self.modes.first { $0.value == mode }?.detail ?? "Set by hand in Hermes' config.")
+            Text(Self.modes.first { $0.value == draft.mode }?.detail ?? "Set by hand in Hermes' config. No Training on My Data is the only part changed here.")
                 .font(LK.Typography.body.weight(.medium))
                 .dynamicTypeSize(...DynamicTypeSize.accessibility3)  // "OpenRouter" stays whole
                 .fixedSize(horizontal: false, vertical: true)
@@ -965,7 +1134,7 @@ struct LKModelDetail: View {
         LKRowsCard {
             LKToggleRow("No Training on My Data", "hand.raised",
                         words: "OpenRouter skips hosts that store or train on your prompts. Its public data doesn't say which ones, so all of them still show below.",
-                        isOn: $noTraining)
+                        isOn: $draft.noTraining)
         }
         LKSectionNote("Saved for this agent in your Hermes settings and used from its next message. A backup of the settings is kept first.")
     }
@@ -974,12 +1143,23 @@ struct LKModelDetail: View {
 
     @ViewBuilder
     private func hostList(_ hosts: [ModelHost]) -> some View {
+        let gone = draft.gone(from: hosts)
         LKSectionTitle("Hosts", count: hosts.isEmpty ? nil : hosts.count)
+        if !gone.isEmpty {
+            LKSectionNote(draft.mode == "one" ? "The host you chose no longer runs this model. Pick another."
+                          : "\(gone.count == 1 ? "A host" : "\(gone.count) hosts") you chose no longer \(gone.count == 1 ? "runs" : "run") this model. Tap to take \(gone.count == 1 ? "it" : "them") out.")
+            LKRowsCard {
+                ForEach(gone, id: \.self) { goneRow($0) }
+            }
+        }
         if hosts.isEmpty {
-            Text("OpenRouter lists no hosts for this model.").font(LK.Typography.subheadline).foregroundStyle(.secondary)
+            Text(paidList ? "The hosts of this free model can't be shown yet. Update the Lekora plugin on your Hermes instance to see them."
+                 : "OpenRouter lists no hosts for this model.")
+                .font(LK.Typography.subheadline).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
                 .lkSoftCard(padding: 16)
         } else {
-            LKSectionNote(LKModelText.hostHint(mode))
+            LKSectionNote(LKModelText.hostHint(draft.mode))
             LKRowsCard {
                 ForEach(hosts) { hostRow($0) }
             }
@@ -989,11 +1169,33 @@ struct LKModelDetail: View {
         }
     }
 
+    /// A chosen host that doesn't run the model any more: only its name is known.
+    private func goneRow(_ tag: String) -> some View {
+        let position = draft.hosts.firstIndex(of: tag)
+        return Button { draft.tap(host: tag) } label: {
+            HStack(spacing: LK.Spacing.md) {
+                mark(position)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(tag).font(LK.Typography.headline).foregroundStyle(.primary).multilineTextAlignment(.leading)
+                    Text("No longer runs this model").font(LK.Typography.subheadline).foregroundStyle(LK.Palette.warning)
+                        .multilineTextAlignment(.leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            .padding(.vertical, 10)
+            .frame(minHeight: 56)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(position == nil ? [] : .isSelected)
+    }
+
     private func hostRow(_ host: ModelHost) -> some View {
-        let position = chosen.firstIndex(of: host.tag)
+        let position = draft.hosts.firstIndex(of: host.tag)
         return HStack(spacing: LK.Spacing.xs) {
-            if picksHosts {
-                Button { choose(host) } label: { hostWords(host, position: position) }
+            if draft.picksHosts {
+                Button { draft.tap(host: host.tag) } label: { hostWords(host, position: position) }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(position == nil ? [] : .isSelected)
             } else {
@@ -1014,7 +1216,7 @@ struct LKModelDetail: View {
 
     private func hostWords(_ host: ModelHost, position: Int?) -> some View {
         HStack(spacing: LK.Spacing.md) {
-            if picksHosts { mark(position) }
+            if draft.picksHosts { mark(position) }
             VStack(alignment: .leading, spacing: 3) {
                 LKFlow(spacing: 6, lineSpacing: 4) {
                     Text([Self.flag(host.country), host.name].compactMap { $0 }.joined(separator: " "))
@@ -1040,7 +1242,7 @@ struct LKModelDetail: View {
     /// Its place in your order, or whether it's picked.
     @ViewBuilder
     private func mark(_ position: Int?) -> some View {
-        if mode == "prefer", let position {
+        if draft.mode == "prefer", let position {
             Text("\(position + 1)")
                 .font(LK.Typography.captionStrong)
                 .foregroundStyle(LK.Palette.onAccent)
@@ -1059,16 +1261,6 @@ struct LKModelDetail: View {
     private func links(_ host: ModelHost) -> some View {
         if let url = host.privacy_url.flatMap(URL.init(string:)) { Link("Privacy Policy", destination: url) }
         if let url = host.terms_url.flatMap(URL.init(string:)) { Link("Terms of Service", destination: url) }
-    }
-
-    private func choose(_ host: ModelHost) {
-        if mode == "one" {
-            chosen = [host.tag]
-        } else if let position = chosen.firstIndex(of: host.tag) {
-            chosen.remove(at: position)
-        } else {
-            chosen.append(host.tag)
-        }
     }
 
     /// "wafer/us" + mxfp4 -> ["US", "MXFP4"]; "deepinfra/fp8/flex" -> ["FP8", "FLEX"].
@@ -1091,29 +1283,20 @@ struct LKModelDetail: View {
         guard let source = actions.models else { return }
         do {
             let result = try await source.hosts(model.id)
-            saved = result.routing
-            mode = result.routing.mode
-            chosen = result.routing.hosts
-            noTraining = result.routing.no_training ?? false
-            hosts = result.hosts
+            draft = LKRoutingDraft(result.routing)
+            paidList = LKRoutingDraft.isPaidList(result.hosts, for: model.id)
+            hosts = paidList ? [] : result.hosts
         } catch {
             if !Task.isCancelled { failure = error.localizedDescription }
         }
     }
 
-    private func save() {
-        guard let source = actions.models else { return }
+    /// Saves, and only then goes on (`next`).
+    private func save(then next: @escaping (RoutingChoice) -> Void) {
+        guard let source = actions.models, !saving else { return }
         saving = true
         Task {
-            do {
-                let result = try await source.setRouting(model.id, mode, picksHosts ? chosen : [], noTraining)
-                saved = result
-                chosen = result.hosts
-                noTraining = result.no_training ?? false
-                toast = LKToast(text: result.backup == nil ? "Already set" : "Saved. Used from the next message.")
-            } catch {
-                problem = error.localizedDescription
-            }
+            problem = await LKRoutingDraft.save($draft, of: model.id, with: source, then: next)
             saving = false
         }
     }
@@ -1161,7 +1344,7 @@ struct LKModelHeader: View {
 
             if !isCurrent {  // the tag already says so for the model in use
                 Menu {
-                    Button("This Session Only", systemImage: "bubble.left") { use("session") }
+                    Button("This Chat Only", systemImage: "bubble.left") { use("session") }
                     Button("Always Use for \(agentName)", systemImage: "star") { use("global") }
                 } label: {
                     // Drawn here: a menu doesn't take the filled button styles.

@@ -392,7 +392,7 @@ final class KanbanTests: XCTestCase {
         let split = try await gateway.assistTask("t_2", on: "default", "decompose")
         XCTAssertEqual(split.made, 2)
         let late = await refusal { _ = try await gateway.assistTask("t_2", on: "default", "specify") }
-        XCTAssertEqual(late?.code, "MOVE_REFUSED", "only while it's in Triage")
+        XCTAssertEqual(late?.code, "MOVE_REFUSED", "only while it's in “To Sort Out”")
     }
 
     @MainActor
@@ -516,5 +516,147 @@ final class KanbanTests: XCTestCase {
         XCTAssertEqual(LKFlow.lines([100, 94], in: 200, spacing: 8), [[0], [1]])
         XCTAssertEqual(LKFlow.lines([300, 40, 50], in: 200, spacing: 8), [[0], [1, 2]])
         XCTAssertEqual(LKFlow.lines([], in: 200, spacing: 8), [])
+    }
+
+    // MARK: - Trying again (docs/protocol.md)
+
+    @MainActor
+    func testATaskWhoseReplyWasLostIsNotAddedTwice() async throws {
+        let host = try FakeHost()
+        let gateway = try await connected(host)
+        defer { host.stop() }
+        host.kanbanTasks = [["id": "t_1", "title": "Water the plants", "status": "todo", "created_at": 1_794_800_000]]
+        let before = try await gateway.kanbanBoard("default").tasks
+        let form = OneAdd()
+        func tap() async throws -> KanbanCard {
+            try await form.add(on: gateway) {
+                KanbanBoard.added("Water the plants", for: nil, priority: 0, among: try await gateway.kanbanBoard("default").tasks, before: before)
+            } send: { id in
+                try await gateway.createTask(on: "default", title: "Water the plants", body: nil, assignee: nil, priority: 0, requestId: id)
+            }
+        }
+        host.loseReplies = ["kanban.create"]
+        let lost = await refusal { _ = try await tap() }
+        XCTAssertNotNil(lost)
+        XCTAssertTrue(form.unsure, "it may have been added")
+        let offline = await refusal { _ = try await tap() }
+        XCTAssertNotNil(offline)
+        XCTAssertTrue(form.unsure, "still not known while there's no connection")
+        let back = await gateway.comesBack()
+        XCTAssertTrue(back)
+        let found = try await tap()
+        XCTAssertEqual(found.id, "t_2", "the one the first try added, not the older one with the same words")
+        XCTAssertFalse(form.unsure)
+        XCTAssertEqual(host.kanbanTasks.count, 2)
+        XCTAssertEqual(host.received(type: "kanban.create").count, 1)
+    }
+
+    @MainActor
+    func testATryThatNeverArrivedIsSentAgainWithTheSameId() async throws {
+        let host = try FakeHost()
+        let gateway = try await connected(host)
+        defer { host.stop() }
+        let form = OneAdd()
+        var sent: [String] = []
+        for lose in [true, false] {
+            _ = try? await form.add(on: gateway) { () -> Int? in nil } send: { id in
+                sent.append(id)
+                if lose { throw HostError(code: "TIMEOUT", reason: "") }
+                return 1
+            }
+        }
+        XCTAssertEqual(sent, [form.id, form.id])
+        _ = try? await form.add(on: gateway) { () -> Int? in XCTFail("nothing to look for"); return nil } send: { _ in
+            throw HostError(code: "INVALID_TASK", reason: "")
+        }
+        XCTAssertFalse(form.unsure, "a refusal is a plain no")
+    }
+
+    @MainActor
+    func testACommentAndAnAnswerWhoseReplyWasLostAreSaidOnce() async throws {
+        let host = try FakeHost()
+        let gateway = try await connected(host)
+        defer { host.stop() }
+        host.kanbanTasks = [["id": "t_1", "title": "Pick a venue", "status": "blocked", "created_at": 1_794_800_000]]
+        host.kanbanComments = ["t_1": [["id": 1, "author": "user", "body": "Lakeside", "created_at": 1_794_800_000]]]
+        for (type, words) in [("kanban.comment", TaskWords("Lakeside", continues: false)), ("kanban.answer", TaskWords("Mill House", continues: true))] {
+            host.loseReplies = [type]
+            let lost = await refusal { try await words.send(to: "t_1", on: "default", through: gateway) }
+            XCTAssertNotNil(lost)
+            XCTAssertTrue(words.unsure)
+            host.kanbanComments["t_1"]?.indices.forEach { host.kanbanComments["t_1"]?[$0]["author"] = "user" }
+            let back = await gateway.comesBack()
+            XCTAssertTrue(back)
+            try await words.send(to: "t_1", on: "default", through: gateway)
+            XCTAssertEqual(host.received(type: type).count, 1)
+        }
+        XCTAssertEqual(host.kanbanComments["t_1"]?.map { $0["body"] as? String }, ["Lakeside", "Lakeside", "Mill House"],
+                       "an old comment with the same words isn't taken for the new one")
+        XCTAssertEqual(host.kanbanTasks.first?["status"] as? String, "ready")
+    }
+
+    @MainActor
+    func testAnOpenTaskLoadsAgainWhenTheConnectionReturns() async throws {
+        let host = try FakeHost()
+        let gateway = try await connected(host)
+        defer { host.stop() }
+        host.kanbanTasks = [["id": "t_1", "title": "Pick a venue", "status": "todo", "created_at": 1_794_800_000]]
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        window.rootViewController = UIHostingController(rootView: NavigationStack {
+            TaskDetailView(gateway: gateway, boardSlug: "default", taskId: "t_1", board: nil)
+        })
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let loaded = await waitUntil { host.received(type: "kanban.task").count == 1 }
+        XCTAssertTrue(loaded)
+        host.loseReplies = ["kanban.models"]
+        _ = try? await gateway.taskModels()
+        let back = await gateway.comesBack()
+        XCTAssertTrue(back)
+        let again = await waitUntil { host.received(type: "kanban.task").count >= 2 }
+        XCTAssertTrue(again)
+    }
+
+    // MARK: - Changed on both sides
+
+    func testOnlyWhatYouChangedIsSent() {
+        let opened = TaskWordsEdit(title: "Venue", body: "Find one"), now = TaskWordsEdit(title: "Venue", body: "Lakeside or Mill House")
+        let mine = TaskWordsEdit(title: "Pick a venue", body: "Find one ")
+        XCTAssertEqual(mine.edit(from: opened), KanbanEdit(title: "Pick a venue"), "the agent's newer description isn't touched")
+        XCTAssertEqual(mine.clashes(opened: opened, now: now), [])
+    }
+
+    func testTheSameWordsChangedOnBothSidesAreAskedAbout() {
+        let opened = TaskWordsEdit(title: "Venue", body: "Find one"), now = TaskWordsEdit(title: "Wedding venue", body: "Theirs")
+        let mine = TaskWordsEdit(title: "Venue", body: "Mine")
+        XCTAssertEqual(mine.clashes(opened: opened, now: now).map(\.id), ["body"])
+        let keptMine = mine.onto(now, opened: opened, newer: [])
+        XCTAssertEqual(keptMine, TaskWordsEdit(title: "Wedding venue", body: "Mine"))
+        XCTAssertEqual(keptMine.edit(from: now), KanbanEdit(body: "Mine"))
+        XCTAssertEqual(mine.onto(now, opened: opened, newer: ["body"]).edit(from: now), KanbanEdit(), "nothing left to send")
+        XCTAssertEqual(TaskWordsEdit(title: "Venue", body: "Theirs").clashes(opened: opened, now: now), [], "both made the same change")
+    }
+
+    // MARK: - Giving a task to someone else
+
+    @MainActor
+    func testTakingWorkFromAnAgentSaysWhoIsStopped() {
+        func name(_ id: String?) -> String? { id.map { $0.capitalized } }
+        let running = KanbanCard(id: "1", title: "Pick a venue", status: "running", assignee: "ada")
+        let other = KanbanCard(id: "2", title: "Book it", status: "running", assignee: "bo")
+        let waiting = KanbanCard(id: "3", title: "Pay", status: "todo", assignee: "ada")
+        XCTAssertNil(TaskAgentSheet.handover([waiting], to: "bo", name: name))
+        XCTAssertNil(TaskAgentSheet.handover([running], to: "ada", name: name), "it has it already")
+        let one = TaskAgentSheet.handover([running], to: "bo", name: name)
+        XCTAssertEqual(one?.title, "Stop Ada?")
+        XCTAssertTrue(one?.words.contains("Ada is working on “Pick a venue”") == true)
+        let several = TaskAgentSheet.handover([running, other, waiting], to: nil, name: name)
+        XCTAssertTrue(several?.words.contains("2 of these tasks") == true && several?.words.contains("Ada and Bo") == true)
+    }
+
+    func testStatusesHaveOneNameEverywhere() {
+        XCTAssertEqual(["triage", "blocked", "review", "ready"].map { KanbanBoard.label($0) },
+                       ["To Sort Out", "Waiting for Your Answer", "To Review", "Ready"])
+        XCTAssertEqual(KanbanBoard.place("review"), "“To Review”")
     }
 }

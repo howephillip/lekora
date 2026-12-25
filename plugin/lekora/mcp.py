@@ -26,6 +26,7 @@ REGISTRY = "https://registry.modelcontextprotocol.io/v0/servers"
 RUNNERS = {"npm": "npx", "pypi": "uvx", "oci": "docker"}
 SIGNIN_WAIT = 25.0
 CALLBACK_WAIT = 90.0
+RESULT_KEPT = 600.0  # a finished sign-in's outcome, for a phone that lost the reply
 
 
 class McpError(Exception):
@@ -236,6 +237,7 @@ class Mcp:
         self._fetch = fetch_json
         self._clock = clock
         self._flows: dict[str, dict] = {}
+        self._finished: dict[str, tuple[float, dict]] = {}  # flow id -> (when, outcome); never codes or tokens
 
     def _agent(self, profile_id: Any) -> str:
         if not isinstance(profile_id, str) or profile_id not in set(self._profiles()):
@@ -557,16 +559,30 @@ class Mcp:
         return {"flow_id": flow_id, **self._public(snap)}
 
     async def sign_in_finish(self, flow_id: Any, callback_url: Any) -> dict:
+        """Sent again after a lost connection, it joins the one still running or gets its outcome."""
+        self._finished = {k: v for k, v in self._finished.items() if self._clock() - v[0] < RESULT_KEPT}
+        if isinstance(flow_id, str) and flow_id in self._finished:
+            return self._finished[flow_id][1]
         held = self._flows.get(flow_id) if isinstance(flow_id, str) else None
         if held is None:
             raise McpError("UNKNOWN_FLOW", "That sign-in has expired; start again")
+        if held.get("finishing") is None:
+            held["finishing"] = asyncio.ensure_future(self._finish(flow_id, held, callback_url))
+        task = held["finishing"]
+        try:
+            return await asyncio.shield(task)
+        finally:
+            if task.done() and held.get("finishing") is task:
+                held["finishing"] = None
+
+    async def _finish(self, flow_id: str, held: dict, callback_url: Any) -> dict:
         query = parse_qs(urlparse(str(callback_url or "")).query)
         first = lambda key: (query.get(key) or [None])[0]  # noqa: E731
-        await asyncio.to_thread(held["flow"].deliver, first("code"), first("state"),
-                                first("error_description") or first("error"), first("iss"))
+        if not held.get("delivered"):  # Hermes takes it once; a second try only waits for the outcome
+            await asyncio.to_thread(held["flow"].deliver, first("code"), first("state"),
+                                    first("error_description") or first("error"), first("iss"))
+            held["delivered"] = True
         snap = await self._wait(held["flow"], ("approved", "error"), CALLBACK_WAIT)
-        if snap.get("status") in ("approved", "error"):
-            self._flows.pop(flow_id, None)
         if snap.get("status") == "approved":
             await asyncio.to_thread(self._backend.reload, held["profile_id"])
             for target in held["share"]:
@@ -576,6 +592,9 @@ class Mcp:
                         await asyncio.to_thread(self._backend.reload, target)
                 except Exception:
                     log.warning("Lekora: sharing %s's sign-in with %s failed", held["name"], target, exc_info=True)
+        if snap.get("status") in ("approved", "error"):
+            self._flows.pop(flow_id, None)
+            self._finished[flow_id] = (self._clock(), self._public(snap))
         return self._public(snap)
 
     def sign_in_cancel(self, flow_id: Any) -> dict:

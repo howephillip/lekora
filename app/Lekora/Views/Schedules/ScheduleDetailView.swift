@@ -29,6 +29,9 @@ struct ScheduleDetailView: View {
         var id: String { rawValue }
     }
 
+    /// What the next times are for.
+    private struct Shown: Equatable { let job: ScheduleJob; let online: Bool }
+
     private var failed: Bool { ScheduleList.health(job) != .fine }
 
     var body: some View {
@@ -58,8 +61,11 @@ struct ScheduleDetailView: View {
             }
             .sensoryFeedback(.success, trigger: changes)
             .lkToast($toast)
-            .task(id: job) { await loadNext() }
-            .task { await loadRuns() }
+            .task(id: Shown(job: job, online: gateway.isOnline)) { if gateway.isOnline || next.isEmpty { await loadNext() } }
+            // Again when the connection is back: what's shown may be old by then.
+            .task(id: gateway.isOnline) {
+                if runs == nil && runsFailure == nil { await loadRuns() } else if gateway.isOnline { await reload(quietly: true) }
+            }
             .task(id: gateway.schedulesChanges) {
                 guard runs != nil || runsFailure != nil,
                       gateway.lastSchedulesChange == nil || gateway.lastSchedulesChange == job.profile_id else { return }
@@ -313,7 +319,8 @@ struct ScheduleDetailView: View {
         }
     }
 
-    private func reload() async {
+    /// `quietly`: nobody asked, so a failure isn't worth a message.
+    private func reload(quietly: Bool = false) async {
         guard busy != "delete" else { return }
         do {
             let all = try await gateway.schedules(for: job.profile_id)
@@ -321,7 +328,7 @@ struct ScheduleDetailView: View {
             guard let fresh = all.first(where: { $0.id == job.id }) else { gone = true; return }
             job = fresh
         } catch {
-            if !Task.isCancelled { say("Couldn't refresh: \(error.localizedDescription)") }
+            if !Task.isCancelled, !quietly { say("Couldn't refresh: \(error.localizedDescription)") }
         }
         await loadRuns()
     }

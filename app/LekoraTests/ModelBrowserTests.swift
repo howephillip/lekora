@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Lekora
 
@@ -20,6 +21,9 @@ final class ModelBrowserTests: XCTestCase {
         XCTAssertEqual(LKModelText.price(0.05), "$0.05")
         XCTAssertEqual(LKModelText.price(0.1), "$0.10")
         XCTAssertEqual(LKModelText.price(0.006), "$0.006")
+        XCTAssertEqual(LKModelText.price(12.5), "$12.50", "cents when there are some")
+        XCTAssertEqual(LKModelText.price(10.004), "$10")
+        XCTAssertEqual(LKModelText.price(75), "$75")
     }
 
     func testHostVariantsTellSameNamedHostsApart() {
@@ -125,12 +129,16 @@ final class ModelBrowserTests: XCTestCase {
         XCTAssertEqual(LKModelText.words(1_048_576), "about 750,000 words")
         XCTAssertEqual(LKModelText.words(1_000_000), "about 750,000 words")
         XCTAssertEqual(LKModelText.words(200_000), "about 150,000 words")
+        XCTAssertEqual(LKModelText.words(262_144), "about 195,000 words")
+        XCTAssertEqual(LKModelText.words(262_000), "about 195,000 words")
+        XCTAssertEqual(LKModelText.words(400_000), "about 300,000 words")
+        XCTAssertEqual(LKModelText.words(2_500_000), "about 1,875,000 words")
         XCTAssertEqual(LKModelText.words(8_192), "about 6,000 words")
         XCTAssertNil(LKModelText.words(0))
         XCTAssertEqual(LKModelText.tags(models[0]), ["1M context", "Reasoning", "Reads Images"])
         XCTAssertEqual(LKModelText.tags(models[2], label: "Free"), ["131K context"], "the price already says free")
         XCTAssertEqual(LKModelText.tags(CatalogModel(id: "x"), label: "Free"), ["Free"])
-        XCTAssertEqual(LKModelText.explained(models[2]), "It keeps about 95,000 words of a chat in mind.")
+        XCTAssertEqual(LKModelText.explained(models[2]), "It keeps about 100,000 words of a chat in mind.")
         XCTAssertEqual(LKModelText.explained(CatalogModel(id: "x")), "Its price and context aren't known.")
         XCTAssertEqual(LKModelText.hostHint("prefer"), "Tap hosts in the order to try them. Cheapest first.")
     }
@@ -139,6 +147,141 @@ final class ModelBrowserTests: XCTestCase {
         let some = [CatalogModel(id: "a/big", output: 1), CatalogModel(id: "a/x-flash", output: 3), CatalogModel(id: "b/mini", output: 2),
                     CatalogModel(id: "c/haiku")]
         XCTAssertEqual(LKModelList.quickPicks(some).map(\.id), ["b/mini", "a/x-flash", "c/haiku"], "quick ones, cheapest first")
+    }
+
+    func testBatchModelsAreNowhere() {
+        let some = [CatalogModel(id: "a/flash", output: 3), CatalogModel(id: "a/flash:batch", output: 1), CatalogModel(id: "a/flash:free", output: 0)]
+        XCTAssertEqual(LKModelList.quickPicks(some).map(\.id), ["a/flash:free", "a/flash"])
+        XCTAssertEqual(LKModelList.catalog(some, LKModelQuery(), by: .newest)[0].entries.map(\.model.id), ["a/flash", "a/flash:free"])
+        XCTAssertEqual(LKModelList.chatting(some).count, 2, "counted without them")
+        let providers = [PromptCard.ModelProvider(slug: "openrouter", name: "OpenRouter", models: ["b/x", "b/x:batch"]),
+                         PromptCard.ModelProvider(slug: "mine", name: "Mine", models: ["local:batch"])]
+        func ids(_ query: LKModelQuery) -> [String] {
+            LKModelList.picker(providers, details: [:], catalog: some, currentModel: nil, currentProvider: nil, query).flatMap(\.entries).map(\.model.id)
+        }
+        XCTAssertEqual(ids(LKModelQuery()), ["b/x", "local:batch"], "only OpenRouter's ending means batch")
+        XCTAssertEqual(ids(LKModelQuery(search: "flash")), ["a/flash", "a/flash:free"])
+    }
+
+    func testFreeCountsHermesLabelToo() {
+        let nous = PromptCard.ModelProvider(slug: "nous", name: "Nous", models: ["hermes-5", "hermes-5-big"], modelLabels: ["hermes-5": "Free"])
+        let found = LKModelList.picker([nous], details: [:], catalog: [], currentModel: nil, currentProvider: nil, LKModelQuery(filters: [.free]))
+        XCTAssertEqual(found.flatMap(\.entries).map(\.model.id), ["hermes-5"])
+        XCTAssertFalse(LKModelFilter.reasoning.keeps(CatalogModel(id: "x"), label: "Free"))
+    }
+
+    func testAListStillLoadingIsNotAnEmptyOne() {
+        XCTAssertEqual(LKModelGap.of(openRouter: true, catalog: nil, problem: nil, loaded: false), .loading("Still loading OpenRouter's list…"))
+        XCTAssertEqual(LKModelGap.of(openRouter: true, catalog: nil, problem: "Offline", loaded: true), .failed("Offline"))
+        XCTAssertEqual(LKModelGap.of(openRouter: true, catalog: models, problem: nil, loaded: true), .none)
+        XCTAssertEqual(LKModelGap.of(openRouter: false, catalog: nil, problem: nil, loaded: true), .none)
+        XCTAssertEqual(LKModelGap.of(openRouter: false, catalog: nil, problem: nil, loaded: false), .loading("Still loading prices…"))
+    }
+
+    func testOnlyHermesOwnConfirmationIsASwitch() {
+        XCTAssertFalse(LKModelPickerSheet.onlyAsked("switched"))
+        XCTAssertTrue(LKModelPickerSheet.onlyAsked("chosen"), "today's plugin says so before Hermes did it")
+        XCTAssertTrue(LKModelPickerSheet.onlyAsked("asked"))
+    }
+
+    // MARK: Routing not saved yet
+
+    private func host(_ tag: String, price: Double? = 1) -> ModelHost {
+        ModelHost(name: tag, tag: tag, input: price, output: price, cache_read: nil, discount: nil, context: nil,
+                  max_output: nil, quantization: nil, uptime: nil)
+    }
+
+    private func source(_ save: @escaping (String, [String], Bool) throws -> RoutingChoice) -> LKModelSource {
+        LKModelSource(catalog: { _, _ in [] }, hosts: { _ in throw URLError(.badURL) },
+                      setRouting: { _, mode, hosts, noTraining in try save(mode, hosts, noTraining) })
+    }
+
+    func testUnsavedRoutingIsNoticed() {
+        var draft = LKRoutingDraft()
+        XCTAssertFalse(draft.changed)
+        draft.noTraining = true
+        XCTAssertTrue(draft.changed, "No Training on My Data alone counts")
+        XCTAssertTrue(draft.canSave)
+        draft.choose(mode: "prefer")
+        XCTAssertFalse(draft.canSave, "a host has to be picked first")
+        draft.tap(host: "b"); draft.tap(host: "a"); draft.tap(host: "b"); draft.tap(host: "b")
+        XCTAssertEqual(draft.hosts, ["a", "b"], "in the order tapped")
+        draft.choose(mode: "balanced")
+        draft.noTraining = false
+        XCTAssertFalse(draft.changed, "back as it was")
+    }
+
+    func testAFailedSaveGoesNoFurther() async {
+        var draft = LKRoutingDraft()
+        draft.noTraining = true
+        let binding = Binding(get: { draft }, set: { draft = $0 })
+        var used = 0
+        let why = await LKRoutingDraft.save(binding, of: "a/b", with: source { _, _, _ in throw URLError(.timedOut) }) { _ in used += 1 }
+        XCTAssertNotNil(why)
+        XCTAssertEqual(used, 0, "not switched, not left")
+        XCTAssertTrue(draft.changed && draft.noTraining, "nothing lost")
+        let fine = await LKRoutingDraft.save(binding, of: "a/b", with: source { RoutingChoice(mode: $0, hosts: $1, no_training: $2) }) { _ in used += 1 }
+        XCTAssertNil(fine)
+        XCTAssertEqual(used, 1)
+        XCTAssertFalse(draft.changed)
+    }
+
+    func testAfterSavingItIsAsHermesHasIt() async {
+        var draft = LKRoutingDraft()
+        draft.choose(mode: "only")
+        draft.tap(host: "wafer/us")
+        let binding = Binding(get: { draft }, set: { draft = $0 })
+        // Hermes keeps "only these" with one host as "one host".
+        _ = await LKRoutingDraft.save(binding, of: "a/b", with: source { _, hosts, _ in RoutingChoice(mode: "one", hosts: hosts) }) { _ in }
+        XCTAssertEqual(draft.mode, "one")
+        XCTAssertFalse(draft.changed, "Save Routing goes away")
+    }
+
+    func testCustomRoutingKeepsItsModeAndSaysWhenThePluginIsTooOld() async {
+        var draft = LKRoutingDraft(RoutingChoice(mode: "custom"))
+        draft.noTraining = true
+        let binding = Binding(get: { draft }, set: { draft = $0 })
+        var sent = ""
+        struct Refused: LocalizedError { var errorDescription: String? { "Unknown routing choice" } }
+        let old = await LKRoutingDraft.save(binding, of: "a/b", with: source { mode, _, _ in sent = mode; throw Refused() }) { _ in }
+        XCTAssertEqual(sent, "custom", "never replaced by another choice")
+        XCTAssertTrue(old?.contains("needs an update") == true)
+    }
+
+    func testSavedHostsThatAreGoneCanBeTakenOut() {
+        var draft = LKRoutingDraft(RoutingChoice(mode: "prefer", hosts: ["gone", "a"]))
+        let offered = [host("a"), host("b")]
+        XCTAssertEqual(draft.gone(from: offered), ["gone"])
+        draft.tap(host: "gone")
+        XCTAssertEqual(draft.hosts, ["a"])
+        XCTAssertEqual(draft.gone(from: offered), ["gone"], "stays in sight until it's saved")
+        XCTAssertTrue(draft.changed && draft.canSave)
+        draft.choose(mode: "cheapest")
+        XCTAssertEqual(draft.gone(from: offered), [], "no hosts to pick there")
+    }
+
+    func testAFreeModelNeverShowsThePaidOnesHosts() {
+        XCTAssertTrue(LKRoutingDraft.isPaidList([host("a")], for: "x/y:free"))
+        XCTAssertFalse(LKRoutingDraft.isPaidList([host("a", price: 0)], for: "x/y:free"))
+        XCTAssertFalse(LKRoutingDraft.isPaidList([], for: "x/y:free"))
+        XCTAssertFalse(LKRoutingDraft.isPaidList([host("a")], for: "x/y"))
+    }
+
+    // MARK: The call model
+
+    func testWhichModelAnswersCalls() {
+        XCTAssertNil(LKCallModelSheet.isInUse("", "main", nil), "not known yet isn't the main model")
+        XCTAssertEqual(LKCallModelSheet.isInUse("", "main", CallModelData()), true)
+        let flash = CallModelData(model: "google/flash", provider: "openrouter")
+        XCTAssertEqual(LKCallModelSheet.isInUse("google/flash", "openrouter", flash), true)
+        XCTAssertEqual(LKCallModelSheet.isInUse("google/flash", "openrouter", CallModelData(model: "google/flash", provider: "nous")), false,
+                       "the same id from another provider")
+        XCTAssertEqual(LKCallModelSheet.isInUse("", "main", flash), false)
+        XCTAssertTrue(LKCallModelSheet.why("That isn't a model name", "~google/flash-latest").contains("needs an update"))
+        XCTAssertEqual(LKCallModelSheet.why("Offline", "~google/flash-latest"), "Offline")
+        XCTAssertEqual(LKModelText.priceToAskAbout(models[0]), "Its price is $0.08 in · $0.50 out, for a million tokens (about 750,000 words).")
+        XCTAssertEqual(LKModelText.priceToAskAbout(models[2]), "It's free.")
+        XCTAssertEqual(LKModelText.priceToAskAbout(CatalogModel(id: "x")), "Its price isn't known.")
     }
 
     func testFindingInHundredsOfModelsIsQuick() {

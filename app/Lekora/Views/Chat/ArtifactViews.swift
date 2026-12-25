@@ -400,7 +400,10 @@ struct ArtifactViewer: View {
     @State private var source = false
     @State private var selection: ClosedRange<Int>?
     @State private var anchor: Int?
-    @State private var comments: [ReviewComment] = []
+    @State private var comments: [CommentDraft] = []
+    /// What's typed for the whole review, and in Ask to Change: here, so closing a sheet doesn't lose it.
+    @State private var reviewNote = ""
+    @State private var request = ""
     @State private var commenting: CommentTarget?
     @State private var reviewing = false
     @State private var detail: ArtifactDetail?
@@ -409,7 +412,8 @@ struct ArtifactViewer: View {
     @State private var failure: String?
     @State private var toast: LKToast?
     @State private var choosingVersion = false
-    @State private var editing = false
+    /// The version Edit Myself opened on: it stays that one when a newer version loads underneath.
+    @State private var editing: EditedVersion?
     @State private var asking = false
     @State private var sharing: URL?
     @State private var working = false
@@ -418,8 +422,10 @@ struct ArtifactViewer: View {
     @AppStorage("artifactCodeSize") private var codeSize = 13
 
     private var isLatest: Bool { detail.map { $0.shown_version == $0.version } ?? true }
+    /// Show Changes is on and there's a version before this one to compare with.
+    private var comparing: Bool { ArtifactChanges.comparing(showChanges, shown: detail?.shown_version) }
     private var showsLines: Bool {
-        !showChanges && (detail.map { ArtifactRendering.commentable(kind: $0.kind, source: source) } ?? false)
+        !comparing && (detail.map { ArtifactRendering.commentable(kind: $0.kind, source: source) } ?? false)
     }
     private var page: ArtifactWebController { showsLines ? linesPage : web }
     private var connected: Bool {
@@ -468,16 +474,15 @@ struct ArtifactViewer: View {
                         .presentationDetents([.medium, .large])
                 }
             }
-            .sheet(isPresented: $editing) {
-                if let detail {
-                    ArtifactEditor(detail: detail) { content in
-                        try await save(content, note: nil)
-                    }
+            .sheet(item: $editing) { edited in
+                ArtifactEditor(detail: edited.detail, saving: saving(edited.detail)) { version in
+                    Task { await load(nil) }
+                    show("Saved as version \(version)")
                 }
             }
             .sheet(isPresented: $asking) {
                 if let detail {
-                    AskToChangeSheet(title: detail.title, agentName: agentName) { request in
+                    AskToChangeSheet(title: detail.title, agentName: agentName, request: $request) { request in
                         await gateway.sendMessage(request, about: detail.card)
                         dismiss()  // back to the chat, where the agent answers
                     }
@@ -490,8 +495,9 @@ struct ArtifactViewer: View {
             }
             #endif
             .sheet(item: $commenting) { target in
-                CommentSheet(target: target, agentName: agentName) { text in
-                    saveComment(target, text: text)
+                CommentSheet(target: target, agentName: agentName, newest: detail?.version) { text in
+                    comments.keep(target, text: text)
+                    clearSelection()
                 } delete: {
                     comments.removeAll { $0.id == target.id }
                 }
@@ -499,21 +505,21 @@ struct ArtifactViewer: View {
             }
             .sheet(isPresented: $reviewing) {
                 if let detail {
-                    ReviewSheet(title: detail.title, agentName: agentName, comments: $comments) { id in
-                        reviewing = false
-                        if let comment = comments.first(where: { $0.id == id }) {
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { commenting = CommentTarget(comment) }
-                        }
-                    } send: { note in
-                        let review = comments
-                        await gateway.sendMessage(note, about: detail.card, review: review)
+                    ReviewSheet(title: detail.title, agentName: agentName, newest: detail.version, comments: $comments,
+                                note: $reviewNote) {
+                        let drafts = comments
+                        await gateway.sendMessage(ArtifactWords.reviewNote(reviewNote, on: drafts), about: detail.card,
+                                                  review: drafts.map(\.comment))
                         comments = []
+                        reviewNote = ""
                         dismiss()  // back to the chat, where the agent answers
                     }
                 }
             }
             .task {
-                comments = loadDrafts()
+                let drafts = loadDrafts()
+                comments = drafts.drafts
+                reviewNote = drafts.note ?? ""
                 web.onPageState = { state in
                     guard state != pageState else { return }
                     pageState = state
@@ -522,7 +528,7 @@ struct ArtifactViewer: View {
                 }
                 linesPage.onLine = { tapLine($0) }
                 linesPage.onComment = { id in
-                    if let comment = comments.first(where: { $0.id == id }) { commenting = CommentTarget(comment) }
+                    if let draft = comments.first(where: { $0.id == id }) { commenting = CommentTarget(draft) }
                 }
                 await load(nil)
             }
@@ -532,6 +538,7 @@ struct ArtifactViewer: View {
                 saveDrafts()
                 showMarks()
             }
+            .onChange(of: reviewNote) { _, _ in saveDrafts() }
             .onChange(of: selection) { _, _ in showMarks() }
             .onChange(of: source) { _, _ in
                 selection = nil
@@ -589,7 +596,7 @@ struct ArtifactViewer: View {
                 }
                 .floatingCard()
             }
-            if let detail, let error = web.pageError, !showsLines, !showChanges {
+            if let detail, let error = web.pageError, !showsLines, !comparing {
                 // The page hit an error: say so, and offer the agent a fix (as Claude does).
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .firstTextBaseline, spacing: LK.Spacing.sm) {
@@ -721,7 +728,7 @@ struct ArtifactViewer: View {
     @ViewBuilder
     private func more(_ detail: ArtifactDetail) -> some View {
         Section {
-            Button("Edit Myself…", systemImage: "pencil") { editing = true }
+            Button("Edit Myself…", systemImage: "pencil") { editing = EditedVersion(detail: detail) }
                 .disabled(!isLatest)
             Button("All Versions…", systemImage: "clock.arrow.circlepath") { choosingVersion = true }
         }
@@ -748,11 +755,7 @@ struct ArtifactViewer: View {
 
     private func load(_ version: Int?) async {
         do {
-            let got = try await gateway.artifact(artifactId, version: version, in: profileId)
-            detail = got
-            pageState = got.page_state ?? [:]
-            failure = nil
-            render(got)
+            open(try await gateway.artifact(artifactId, version: version, in: profileId))
         } catch {
             guard !Task.isCancelled else { return }
             if detail == nil {
@@ -763,12 +766,25 @@ struct ArtifactViewer: View {
         }
     }
 
+    private func open(_ got: ArtifactDetail) {
+        detail = got
+        pageState = got.page_state ?? [:]
+        failure = nil
+        render(got)
+    }
+
     private func render(_ detail: ArtifactDetail) {
-        if showChanges, detail.shown_version > 1 {
+        if comparing {
             Task {
                 // Compared with the version before the one shown.
-                let previous = try? await gateway.artifact(artifactId, version: detail.shown_version - 1, in: profileId).content
-                web.show(ArtifactRendering.changesPage(from: previous ?? "", to: detail.content, codeSize: codeSize),
+                let before = try? await gateway.artifact(artifactId, version: detail.shown_version - 1, in: profileId).content
+                // Another version was opened, or the switch turned off, while it loaded.
+                guard comparing, self.detail?.shown_version == detail.shown_version else { return }
+                guard let before else {
+                    showChanges = false  // back to the version itself; never compared with nothing
+                    return show("Couldn't load the version before")
+                }
+                web.show(ArtifactRendering.changesPage(from: before, to: detail.content, codeSize: codeSize),
                          artifactId: detail.artifact_id)
             }
             return
@@ -849,24 +865,18 @@ struct ArtifactViewer: View {
         guard let selection, let detail else { return }
         commenting = CommentTarget(id: UUID().uuidString, start: selection.lowerBound, end: selection.upperBound,
                                    quote: ArtifactRendering.lines(detail.content, from: selection.lowerBound, to: selection.upperBound),
-                                   text: "", isNew: true)
-    }
-
-    private func saveComment(_ target: CommentTarget, text: String) {
-        let comment = ReviewComment(lineStart: target.start, lineEnd: target.end, quote: target.quote, comment: text, id: target.id)
-        if let index = comments.firstIndex(where: { $0.id == target.id }) {
-            comments[index] = comment
-        } else {
-            comments.append(comment)
-            comments.sort { ($0.line_start, $0.line_end) < ($1.line_start, $1.line_end) }
-        }
-        clearSelection()
+                                   version: detail.shown_version, text: "", isNew: true)
     }
 
     /// The selection and comments, drawn on our own lines page.
     private func showMarks() {
         guard showsLines, !linesPage.loading else { return }
-        let list = comments.map { ["id": $0.id, "start": $0.line_start, "end": $0.line_end, "text": $0.comment, "label": $0.lines] as [String: Any] }
+        let shown = detail?.shown_version
+        let list = comments.map { draft in
+            ["id": draft.id, "start": draft.comment.line_start, "end": draft.comment.line_end, "text": draft.comment.comment,
+             // On another version the same lines may read differently.
+             "label": draft.comment.lines + (draft.madeOn(otherThan: shown).map { " · on version \($0)" } ?? "")] as [String: Any]
+        }
         if let data = try? JSONSerialization.data(withJSONObject: list), let json = String(data: data, encoding: .utf8) {
             linesPage.run("window.lkComments && lkComments(\(json))")
         }
@@ -880,30 +890,28 @@ struct ArtifactViewer: View {
     /// Drafts stay on this phone until they're sent (per Hermes instance and artifact).
     private var draftsKey: String { "artifactReview.\(gateway.savedHost?.instanceId ?? "").\(artifactId)" }
 
-    private func loadDrafts() -> [ReviewComment] {
+    private func loadDrafts() -> CommentDrafts {
         guard let data = UserDefaults.standard.data(forKey: draftsKey),
-              let draft = try? JSONDecoder().decode(ReviewDraft.self, from: data) else { return [] }
-        return draft.reviewComments
+              let drafts = try? JSONDecoder().decode(CommentDrafts.self, from: data) else { return CommentDrafts([]) }
+        return drafts
     }
 
     private func saveDrafts() {
-        if comments.isEmpty {
+        if comments.isEmpty && reviewNote.isEmpty {
             UserDefaults.standard.removeObject(forKey: draftsKey)
-        } else if let data = try? JSONEncoder().encode(ReviewDraft(comments)) {
+        } else if let data = try? JSONEncoder().encode(CommentDrafts(comments, note: reviewNote)) {
             UserDefaults.standard.set(data, forKey: draftsKey)
         }
     }
 
-    private func save(_ content: String, note: String?) async throws {
-        guard let detail else { return }
-        do {
-            _ = try await gateway.saveArtifact(artifactId, content: content, baseVersion: detail.version,
-                                               note: note, in: profileId)
-            await load(nil)
-            show("Saved as version \(self.detail?.version ?? detail.version + 1)")
-        } catch let error as HostError where error.code == "ARTIFACT_CHANGED" {
-            await load(nil)
-            throw error
+    /// Saves over the version the editor opened on, whatever has loaded here since.
+    private func saving(_ edited: ArtifactDetail) -> ArtifactSaving {
+        ArtifactSaving(base: edited.version) { content, base in
+            try await gateway.saveArtifact(artifactId, content: content, baseVersion: base, in: profileId).version
+        } newest: {
+            let got = try await gateway.artifact(artifactId, in: profileId)
+            if isLatest { open(got) }
+            return got.version
         }
     }
 
@@ -1025,36 +1033,175 @@ struct ArtifactVersionsSheet: View {
     }
 }
 
-/// A comment being written or changed: which lines, and what they read.
+/// The version Edit Myself opened on.
+private struct EditedVersion: Identifiable {
+    let detail: ArtifactDetail
+    var id: Int { detail.version }
+}
+
+/// Saving what was typed in the editor. The version it was started from stays the base, so a version saved
+/// meanwhile (by the agent, or on another phone) is never overwritten unnoticed: the text is kept, and saving it
+/// as the newest is a choice of its own. The other version stays under Versions either way.
+@MainActor
+final class ArtifactSaving: ObservableObject {
+    let base: Int
+    /// A newer version was saved meanwhile (`newer`: which, once known). Only `saveAsNewest` saves from here.
+    @Published private(set) var conflict = false
+    @Published private(set) var newer: Int?
+    private let send: (String, Int) async throws -> Int
+    private let newest: () async throws -> Int
+
+    init(base: Int, send: @escaping (String, Int) async throws -> Int, newest: @escaping () async throws -> Int) {
+        self.base = base
+        self.send = send
+        self.newest = newest
+    }
+
+    /// The version it became; nil when there's a newer one than the editor started from.
+    func save(_ text: String) async throws -> Int? { try await save(text, over: base) }
+
+    /// "Save Mine as Newest": over the newer version the user was told about. nil when yet another one came.
+    func saveAsNewest(_ text: String) async throws -> Int? {
+        let known: Int
+        if let newer { known = newer } else { known = try await newest() }
+        return try await save(text, over: known)
+    }
+
+    private func save(_ text: String, over version: Int) async throws -> Int? {
+        do {
+            return try await send(text, version)
+        } catch let error as HostError where error.code == "ARTIFACT_CHANGED" {
+            conflict = true
+            newer = try? await newest()
+            return nil
+        }
+    }
+}
+
+enum ArtifactChanges {
+    /// Version 1 has nothing before it, so it shows as itself (with its line tools) even while the switch is on.
+    static func comparing(_ on: Bool, shown: Int?) -> Bool { on && (shown ?? 1) > 1 }
+}
+
+/// A comment waiting to be sent, and the version it was written on (nil: kept by an older Lekora).
+struct CommentDraft: Equatable, Identifiable {
+    var comment: ReviewComment
+    var version: Int?
+    var id: String { comment.id }
+
+    /// The version it was made on, when that isn't this one.
+    func madeOn(otherThan shown: Int?) -> Int? { version == shown ? nil : version }
+}
+
+extension [CommentDraft] {
+    /// A new comment goes in line order; a changed one keeps its lines and its version.
+    mutating func keep(_ target: CommentTarget, text: String) {
+        let draft = CommentDraft(comment: ReviewComment(lineStart: target.start, lineEnd: target.end, quote: target.quote,
+                                                        comment: text, id: target.id), version: target.version)
+        if let index = firstIndex(where: { $0.id == target.id }) {
+            self[index] = draft
+        } else {
+            append(draft)
+            sort { ($0.comment.line_start, $0.comment.line_end) < ($1.comment.line_start, $1.comment.line_end) }
+        }
+    }
+}
+
+/// What's kept on this phone until it's sent. Reads what older versions of Lekora kept (`ReviewDraft`: no versions, no note).
+struct CommentDrafts: Codable {
+    private var comments: [Stored]
+    var note: String?
+    private struct Stored: Codable {
+        let id: String
+        let start: Int
+        let end: Int
+        let quote: String
+        let comment: String
+        let version: Int?
+    }
+
+    init(_ drafts: [CommentDraft], note: String = "") {
+        comments = drafts.map {
+            Stored(id: $0.id, start: $0.comment.line_start, end: $0.comment.line_end, quote: $0.comment.quote,
+                   comment: $0.comment.comment, version: $0.version)
+        }
+        self.note = note.isEmpty ? nil : note
+    }
+
+    var drafts: [CommentDraft] {
+        comments.map {
+            CommentDraft(comment: ReviewComment(lineStart: $0.start, lineEnd: $0.end, quote: $0.quote, comment: $0.comment, id: $0.id),
+                         version: $0.version)
+        }
+    }
+}
+
+/// A comment being written or changed: which lines of which version, and what they read.
 struct CommentTarget: Identifiable {
     let id: String
     let start: Int
     let end: Int
     let quote: String
+    let version: Int?
     var text: String
     var isNew: Bool
 
-    init(id: String, start: Int, end: Int, quote: String, text: String, isNew: Bool) {
+    init(id: String, start: Int, end: Int, quote: String, version: Int?, text: String, isNew: Bool) {
         self.id = id
         self.start = start
         self.end = end
         self.quote = quote
+        self.version = version
         self.text = text
         self.isNew = isNew
     }
 
-    init(_ comment: ReviewComment) {
-        self.init(id: comment.id, start: comment.line_start, end: comment.line_end, quote: comment.quote,
-                  text: comment.comment, isNew: false)
+    init(_ draft: CommentDraft) {
+        self.init(id: draft.id, start: draft.comment.line_start, end: draft.comment.line_end, quote: draft.comment.quote,
+                  version: draft.version, text: draft.comment.comment, isNew: false)
     }
 
     var lines: String { ArtifactWords.lines(start, end) }
+}
+
+/// Cancel for a sheet you write in: while there's something typed, it asks before dropping it, and swiping down
+/// doesn't close the sheet.
+private struct CancelKeepingWords: ViewModifier {
+    let typed: Bool
+    let discard: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var asking = false
+
+    func body(content: Content) -> some View {
+        content
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { if typed { asking = true } else { dismiss() } }
+                        .confirmationDialog("Discard what you typed?", isPresented: $asking, titleVisibility: .visible) {
+                            Button("Discard", role: .destructive) {
+                                discard()
+                                dismiss()
+                            }
+                            Button("Keep Writing", role: .cancel) {}
+                        }
+                }
+            }
+            .interactiveDismissDisabled(typed)
+    }
+}
+
+private extension View {
+    func cancelKeepingWords(_ typed: Bool, discard: @escaping () -> Void = {}) -> some View {
+        modifier(CancelKeepingWords(typed: typed, discard: discard))
+    }
 }
 
 /// Write or change one comment, with the lines it's about above it.
 struct CommentSheet: View {
     let target: CommentTarget
     let agentName: String
+    /// The newest version: a comment made on an older one says so.
+    let newest: Int?
     let save: (String) -> Void
     let delete: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -1065,9 +1212,10 @@ struct CommentSheet: View {
     /// Long hints are cut off in a field at the largest text.
     private var big: Bool { typeSize.isAccessibilitySize }
 
-    init(target: CommentTarget, agentName: String, save: @escaping (String) -> Void, delete: @escaping () -> Void) {
+    init(target: CommentTarget, agentName: String, newest: Int?, save: @escaping (String) -> Void, delete: @escaping () -> Void) {
         self.target = target
         self.agentName = agentName
+        self.newest = newest
         self.save = save
         self.delete = delete
         _text = State(initialValue: target.text)
@@ -1079,7 +1227,8 @@ struct CommentSheet: View {
         NavigationStack {
             LKPage {
                 VStack(alignment: .leading, spacing: LK.Spacing.md) {
-                    ArtifactQuote(lines: target.lines, quote: target.quote.trimmingCharacters(in: .newlines), limit: 6)
+                    ArtifactQuote(lines: target.lines, version: target.version == newest ? nil : target.version,
+                                  quote: target.quote.trimmingCharacters(in: .newlines), limit: 6)
                     TextField(big ? "Your comment" : "What should change here?", text: $text, axis: .vertical)
                         .lineLimit(3...10)
                         .focused($focused)
@@ -1109,7 +1258,7 @@ struct CommentSheet: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .cancelKeepingWords(target.isNew ? !clean.isEmpty : clean != target.text)
             .onAppear { focused = true }
         }
         .tint(LK.Palette.accent)
@@ -1119,12 +1268,17 @@ struct CommentSheet: View {
 /// The lines a comment is about: which ones, and what they read.
 private struct ArtifactQuote: View {
     let lines: String
+    /// The version it was made on, when there's a newer one.
+    var version: Int?
     let quote: String
     let limit: Int
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(lines).font(LK.Typography.captionStrong).foregroundStyle(KanbanBoard.ocean)
+            LKFlow(spacing: 8, lineSpacing: 4) {
+                Text(lines).font(LK.Typography.captionStrong).foregroundStyle(KanbanBoard.ocean)
+                if let version { LKTag("On version \(version)", symbol: "clock.arrow.circlepath", tint: KanbanBoard.sand) }
+            }
             if !quote.isEmpty {
                 Text(quote)
                     .font(.system(.footnote, design: .monospaced))
@@ -1142,14 +1296,17 @@ private struct ArtifactQuote: View {
 struct ReviewSheet: View {
     let title: String
     let agentName: String
-    @Binding var comments: [ReviewComment]
-    let edit: (String) -> Void
-    let send: (String) async -> Void
+    let newest: Int
+    @Binding var comments: [CommentDraft]
+    /// Kept by the viewer: it's still here after Back, or after changing a comment.
+    @Binding var note: String
+    let send: () async -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var note = ""
+    /// A comment being changed, over the review, so closing it comes back here.
+    @State private var changing: CommentTarget?
     @State private var sending = false
-    @State private var pendingDelete: ReviewComment?
+    @State private var pendingDelete: CommentDraft?
 
     var body: some View {
         NavigationStack {
@@ -1170,13 +1327,21 @@ struct ReviewSheet: View {
                     LKPrimaryButton(sending ? "Sending…" : "Send to \(agentName)", systemImage: "paperplane.fill") {
                         sending = true
                         Task {
-                            await send(note)
+                            await send()
                             sending = false
                             dismiss()
                         }
                     }
                     .disabled(sending)
                 }
+            }
+            .sheet(item: $changing) { target in
+                CommentSheet(target: target, agentName: agentName, newest: newest) { text in
+                    comments.keep(target, text: text)
+                } delete: {
+                    comments.removeAll { $0.id == target.id }
+                }
+                .presentationDetents([.medium, .large])
             }
             .alert("Delete this comment?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
                    presenting: pendingDelete) { comment in
@@ -1195,20 +1360,21 @@ struct ReviewSheet: View {
         .tint(LK.Palette.accent)
     }
 
-    private func card(_ comment: ReviewComment) -> some View {
+    private func card(_ draft: CommentDraft) -> some View {
         HStack(alignment: .top, spacing: LK.Spacing.xs) {
-            Button { edit(comment.id) } label: {
+            Button { changing = CommentTarget(draft) } label: {
                 VStack(alignment: .leading, spacing: LK.Spacing.sm) {
-                    ArtifactQuote(lines: comment.lines,
-                                  quote: comment.quote.split(separator: "\n").first?.trimmingCharacters(in: .whitespaces) ?? "", limit: 1)
-                    Text(comment.comment).foregroundStyle(.primary).multilineTextAlignment(.leading)
+                    ArtifactQuote(lines: draft.comment.lines, version: draft.madeOn(otherThan: newest),
+                                  quote: draft.comment.quote.split(separator: "\n").first?.trimmingCharacters(in: .whitespaces) ?? "",
+                                  limit: 1)
+                    Text(draft.comment.comment).foregroundStyle(.primary).multilineTextAlignment(.leading)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityHint("Changes it")
-            Button { pendingDelete = comment } label: {
+            Button { pendingDelete = draft } label: {
                 Image(systemName: "trash").foregroundStyle(.secondary)
                     .dynamicTypeSize(...DynamicTypeSize.xxLarge)
                     .frame(width: 44, height: 44)
@@ -1217,12 +1383,12 @@ struct ReviewSheet: View {
             .buttonStyle(.plain)
             .padding(.top, -12)
             .padding(.trailing, -10)
-            .accessibilityLabel("Delete the comment on \(comment.lines.lowercased())")
+            .accessibilityLabel("Delete the comment on \(draft.comment.lines.lowercased())")
         }
         .lkSoftCard(padding: 16)
         .contextMenu {
-            Button("Change", systemImage: "pencil") { edit(comment.id) }
-            Button("Delete…", systemImage: "trash", role: .destructive) { pendingDelete = comment }
+            Button("Change", systemImage: "pencil") { changing = CommentTarget(draft) }
+            Button("Delete…", systemImage: "trash", role: .destructive) { pendingDelete = draft }
         }
     }
 }
@@ -1235,7 +1401,9 @@ private struct SharedFile: Identifiable {
 /// "Edit Myself": the text or code; Save makes a new version by you.
 struct ArtifactEditor: View {
     let detail: ArtifactDetail
-    let save: (String) async throws -> Void
+    @StateObject private var version: ArtifactSaving
+    /// The version it became.
+    let saved: (Int) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var text: String
     @State private var saving = false
@@ -1252,15 +1420,17 @@ struct ArtifactEditor: View {
         }
     }
 
-    init(detail: ArtifactDetail, save: @escaping (String) async throws -> Void) {
+    init(detail: ArtifactDetail, saving: @autoclosure @escaping () -> ArtifactSaving, saved: @escaping (Int) -> Void) {
         self.detail = detail
-        self.save = save
+        self.saved = saved
+        _version = StateObject(wrappedValue: saving())
         _text = State(initialValue: detail.content)
     }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                if version.conflict { conflictCard }
                 if let failure {
                     LKNotice(.warning, failure).padding(LK.Spacing.lg)
                 }
@@ -1280,7 +1450,7 @@ struct ArtifactEditor: View {
             }
             .background(LK.Canvas.page.ignoresSafeArea())
             .navigationTitle("Edit \(detail.title)")
-            .navigationSubtitle("Saves as version \(detail.version + 1)")
+            .navigationSubtitle(version.conflict ? "Not saved yet" : "Saves as version \(detail.version + 1)")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -1296,24 +1466,45 @@ struct ArtifactEditor: View {
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        saving = true
-                        Task {
-                            defer { saving = false }
-                            do {
-                                try await save(text)
-                                dismiss()
-                            } catch let error as HostError where error.code == "ARTIFACT_CHANGED" {
-                                failure = "\(error.reason) Your text is still here: copy what you need, then edit the latest."
-                            } catch {
-                                failure = "Couldn't save: \(error.localizedDescription)"
-                            }
-                        }
-                    }
-                    .disabled(saving || text == detail.content || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("Save") { save { try await version.save(text) } }
+                    // With a newer version there, only the choice on the card saves.
+                    .disabled(saving || version.conflict || text == detail.content || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             .interactiveDismissDisabled(text != detail.content)
+        }
+    }
+
+    /// Someone else saved a version while this was open.
+    private var conflictCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: LK.Spacing.sm) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(LK.Palette.warning).accessibilityHidden(true)
+                Text(version.newer.map { "Version \($0) came in meanwhile" } ?? "A newer version came in meanwhile")
+            }
+            .font(LK.Typography.subheadline.weight(.semibold))
+            Text("Your text is still here. If you save it as the newest, the other version stays under Versions.")
+                .font(LK.Typography.footnote).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            LKPillButton(saving ? "Saving…" : "Save Mine as Newest", filled: true) { save { try await version.saveAsNewest(text) } }
+                .disabled(saving)
+        }
+        .floatingCard(tint: LK.Palette.warning)
+    }
+
+    private func save(_ send: @escaping () async throws -> Int?) {
+        guard !saving else { return }
+        saving = true
+        failure = nil
+        Task {
+            defer { saving = false }
+            do {
+                guard let became = try await send() else { return }  // the card says why
+                saved(became)
+                dismiss()
+            } catch {
+                failure = "Couldn't save: \(error.localizedDescription)"
+            }
         }
     }
 }
@@ -1322,10 +1513,11 @@ struct ArtifactEditor: View {
 struct AskToChangeSheet: View {
     let title: String
     let agentName: String
+    /// Kept by the viewer until it's sent or discarded.
+    @Binding var request: String
     let send: (String) async -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var request = ""
     @FocusState private var focused: Bool
 
     private var clean: String { request.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -1343,6 +1535,7 @@ struct AskToChangeSheet: View {
             .lkBottomBar {
                 LKPrimaryButton("Send to \(agentName)", systemImage: "paperplane.fill") {
                     let text = request
+                    request = ""
                     Task {
                         dismiss()
                         await send(text)
@@ -1355,7 +1548,7 @@ struct AskToChangeSheet: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .cancelKeepingWords(!clean.isEmpty) { request = "" }
             .onAppear { focused = true }
         }
         .tint(LK.Palette.accent)
@@ -1369,6 +1562,19 @@ enum ArtifactWords {
     static func lines(_ start: Int, _ end: Int) -> String { start == end ? "Line \(start)" : "Lines \(start)–\(end)" }
 
     static func comments(_ count: Int) -> String { "\(count) comment\(count == 1 ? "" : "s")" }
+
+    /// The note for the whole review with which version the comments were made on, as a fact: the plugin names the
+    /// newest one, which may not be it. Comments from an older Lekora didn't keep theirs.
+    static func reviewNote(_ note: String, on drafts: [CommentDraft]) -> String {
+        let note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let versions = Set(drafts.compactMap(\.version)).sorted()
+        guard !versions.isEmpty else { return note }
+        let every = versions.count == 1 && drafts.allSatisfy { $0.version != nil }
+        let fact = every ? "version \(versions[0])" : versions.map { version in
+            "version \(version) (" + drafts.filter { $0.version == version }.map { $0.comment.lines.lowercased() }.joined(separator: ", ") + ")"
+        }.joined(separator: " and ")
+        return (note.isEmpty ? "" : note + "\n\n") + "Comments made on \(fact)."
+    }
 
     /// "By you · Today 4:42 PM"
     static func madeBy(_ version: ArtifactVersionInfo, agentName: String, now: Date = Date()) -> String {
@@ -1468,7 +1674,13 @@ struct ArtifactsListView: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .task { if artifacts == nil { await load() } }
-            .onChange(of: connected) { _, now in if now { Task { await load() } } }
+            .onChange(of: connected) { _, now in
+                guard now else { return }
+                #if canImport(UIKit)
+                ArtifactPreviews.shared.tryAgain()
+                #endif
+                Task { await load() }
+            }
             // One changed (the agent, another phone, you): its card moves to the top.
             .onChange(of: gateway.artifactVersions) { _, _ in Task { await load() } }
             .sensoryFeedback(.selection, trigger: chosen)
@@ -1553,7 +1765,7 @@ struct ArtifactsListView: View {
             LKKeyboard.dismiss()
             opened = artifact
         } label: {
-            ArtifactTile(artifact: artifact, gateway: gateway, profileId: profileId)
+            ArtifactTile(artifact: artifact, gateway: gateway, profileId: profileId, connected: connected)
         }
         .buttonStyle(.lkPressable)
         .accessibilityElement(children: .ignore)
@@ -1583,6 +1795,7 @@ private struct ArtifactTile: View {
     let artifact: ArtifactCard
     let gateway: GatewayClient
     let profileId: String
+    let connected: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -1590,7 +1803,7 @@ private struct ArtifactTile: View {
             // The picture's own shape, so nothing at its sides is cut off.
             Color.clear
                 .aspectRatio(ArtifactPreviews.size.width / ArtifactPreviews.size.height, contentMode: .fit)
-                .overlay { ArtifactThumbnail(card: artifact, gateway: gateway, profileId: profileId) }
+                .overlay { ArtifactThumbnail(card: artifact, gateway: gateway, profileId: profileId, connected: connected) }
                 .clipped()
                 .allowsHitTesting(false)
             Divider()

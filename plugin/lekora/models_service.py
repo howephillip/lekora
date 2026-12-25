@@ -77,14 +77,19 @@ class ModelsService:
                     no_training: bool = False) -> dict:
         if not self.knows_openrouter_model(model_id):
             raise RoutingError("UNKNOWN_MODEL", "That isn't an OpenRouter model")
+        config = self._config(profile_id)
+        if mode == "custom":  # made by hand: kept, with only "no training" changed
+            return self.routing.save(profile_id, config, model_id, self.routing.custom(config, model_id, no_training))
         chosen = list(dict.fromkeys(hosts or []))
         if chosen:
+            # A host saved earlier that stopped running it may stay (or be taken out); no new unknown ones.
             offered = {h["tag"] for h in self.openrouter.hosts(model_id)["hosts"]}
+            offered.update(self.routing.saved_hosts(config, model_id))
             unknown = [h for h in chosen if h not in offered]
             if unknown:
                 raise RoutingError("INVALID_ROUTING", f"Not hosting this model: {', '.join(unknown)}")
         setting = routing_for(mode, chosen, no_training)
-        return self.routing.save(profile_id, self._config(profile_id), model_id, setting)
+        return self.routing.save(profile_id, config, model_id, setting)
 
     def _config(self, profile_id: str) -> Path:
         return Path(self._profile_home(profile_id)) / "config.yaml"

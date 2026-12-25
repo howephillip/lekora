@@ -34,7 +34,8 @@ struct McpDetailView: View {
             } message: {
                 Text("Its settings are backed up on the Hermes instance first.")
             }
-            .task { await load() }
+            // Again when the connection is back: what's shown may be old by then.
+            .task(id: gateway.isOnline) { if gateway.isOnline || server == nil { await load(quietly: true) } }
             .refreshable { await load() }
             .sensoryFeedback(.success, trigger: changes)
             .lkToast($toast)
@@ -181,13 +182,15 @@ struct McpDetailView: View {
 
     // MARK: - Doing it
 
-    private func load() async {
+    /// `quietly`: nobody asked, so a failure isn't worth a message while there's something to show.
+    private func load(quietly: Bool = false) async {
         do {
             server = try await gateway.mcpServers().first { $0.name == name }
             gone = server == nil
             failure = nil
+        } catch is CancellationError {
         } catch {
-            if server == nil { failure = LKMcpText.problem(error) } else { toast = LKToast(text: "Couldn't refresh. \(LKMcpText.problem(error))") }
+            if server == nil { failure = LKMcpText.problem(error) } else if !quietly { toast = LKToast(text: "Couldn't refresh. \(LKMcpText.problem(error))") }
         }
     }
 

@@ -306,9 +306,16 @@ def test_a_call_model_changes_only_hermes_voice_chat_slot(tmp_path):
     assert saved["model"] == {"default": "big"}, "nothing else changed"
     assert list((tmp_path / "backups").rglob("*")), "backed up first"
     assert cm.set("default", "") == {} and "voice_chat" not in read(home / "config.yaml")["auxiliary"]
+    latest = "~google/gemini-neon-latest"
+    assert cm.set("default", latest, "openrouter") == {"model": latest, "provider": "openrouter"}, 'OpenRouter\'s "…Latest"'
     import pytest
-    with pytest.raises(CallModelError):
-        cm.set("default", "bad model; rm -rf")
+    for bad in ("bad model; rm -rf", "~", "~~google/x", "google/~x", "~/.ssh/id $x", "x" * 201):
+        with pytest.raises(CallModelError):
+            cm.set("default", bad, "openrouter")
+    with pytest.raises(CallModelError) as batch:
+        cm.set("default", "google/gemini-3-flash:batch", "openrouter")
+    assert "batches" in batch.value.reason
+    assert cm.get("default")["model"] == latest, "a refused one changes nothing"
 
 
 async def test_the_phone_sets_a_call_model(fgw, store, tmp_path):

@@ -130,7 +130,16 @@ public enum KanbanBoard {
         }
     }
 
+    /// What Lekora calls the statuses that need you, everywhere (Hermes: Triage, Blocked, Review).
+    private static let names = ["triage": "To Sort Out", "blocked": "Waiting for Your Answer", "review": "To Review"]
+
+    /// A status in a sentence: "Ready", “To Review”.
+    public static func place(_ status: String, in board: KanbanBoardResult? = nil) -> String {
+        names[status].map { "“\($0)”" } ?? label(status, in: board)
+    }
+
     public static func label(_ status: String, in board: KanbanBoardResult? = nil) -> String {
+        if let name = names[status] { return name }
         if let column = board?.columns.first(where: { $0.key == status }) { return column.label }
         if status == archived { return "Archived" }
         return status.prefix(1).uppercased() + status.dropFirst()
@@ -144,11 +153,23 @@ public enum KanbanBoard {
         return order.filter(allowed.contains)
     }
 
-    /// "Move to Ready", "Archive", "Restore to Todo".
+    /// "Move to Ready", "Move to “To Review”", "Archive", "Restore to Todo".
     public static func moveTitle(_ status: String, from current: String, in board: KanbanBoardResult) -> String {
         if status == archived { return "Archive" }
-        if current == archived { return "Restore to \(label(status, in: board))" }
-        return "Move to \(label(status, in: board))"
+        if current == archived { return "Restore to \(place(status, in: board))" }
+        return "Move to \(place(status, in: board))"
+    }
+
+    /// The task just added, when its reply was lost: the same words for the same agent, not there before
+    /// (`before`: the board as it was) and no older than what was.
+    public static func added(_ title: String, for assignee: String?, priority: Int, among tasks: [KanbanCard],
+                             before: [KanbanCard]) -> KanbanCard? {
+        let known = Set(before.map(\.id)), newest = before.compactMap(\.created_at).max() ?? 0
+        let words = title.split(whereSeparator: \.isWhitespace)
+        return tasks.first {
+            !known.contains($0.id) && ($0.created_at ?? newest) >= newest && $0.priority == priority
+                && ($0.assignee ?? "") == (assignee ?? "") && $0.title.split(whereSeparator: \.isWhitespace) == words
+        }
     }
 
     public static func symbol(_ status: String) -> String {

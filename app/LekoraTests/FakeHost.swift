@@ -343,7 +343,7 @@ final class FakeHost: @unchecked Sendable {
                 return result
             }
             guard status == "triage" else {
-                throw KanbanRefusal(code: "MOVE_REFUSED", reason: "Hermes does that only while a task is in Triage")
+                throw KanbanRefusal(code: "MOVE_REFUSED", reason: "Hermes does that only while a task is in “To Sort Out”")
             }
             _ = try updateKanban(taskId) { $0["status"] = "todo" }
             if action == "decompose" { result["made"] = 2 }
@@ -880,6 +880,13 @@ final class FakeHost: @unchecked Sendable {
         return _received
     }
 
+    /// Requests whose work is done but whose reply never arrives: the connection drops instead (once each).
+    var loseReplies: Set<String> = []
+    /// Skill files by "agent/name" (skill.get, skill.save).
+    var skillFiles: [String: String] = [:]
+    /// false: a plugin that saves an edit whatever version it started from.
+    var checksSkillVersions = true
+
     func received(type: String) -> [[String: Any]] {
         received.filter { $0["type"] as? String == type }
     }
@@ -1189,6 +1196,24 @@ final class FakeHost: @unchecked Sendable {
                              "enabled": skill["enabled"] ?? true, "essential": skill["essential"] ?? false]]]
             }
             send(type: "skills.all.result", id: id, data: ["skills": shared], on: connection)
+        case "skill.get", "skill.save":
+            let type = message["type"] as? String ?? "", agent = message["profile_id"] as? String ?? ""
+            let content = data["content"] as? String ?? ""
+            let name = data["name"] as? String ?? SkillDocument(content)?.value("name") ?? ""
+            let key = "\(agent)/\(name)", there = skillFiles[key]
+            let skill: [String: Any] = ["name": name, "description": "", "source": "local", "enabled": true]
+            if type == "skill.get" {
+                guard let there else { return send(error: "UNKNOWN_SKILL", reason: "That skill isn't there any more", id: id, on: connection, close: false) }
+                return send(type: "skill.get.result", id: id, data: ["skill": skill, "content": there], on: connection)
+            }
+            if data["create"] as? Bool == true, there != nil {
+                return send(error: "SKILL_EXISTS", reason: "\(name) already exists; pick another name", id: id, on: connection, close: false)
+            }
+            if checksSkillVersions, let base = data["base"] as? String, let there, there != content, SkillDocument.fingerprint(there) != base {
+                return send(error: "SKILL_CHANGED", reason: "\(name) has changed since you opened it", id: id, on: connection, close: false)
+            }
+            skillFiles[key] = content
+            send(type: "skill.save.result", id: id, data: ["skill": skill], on: connection)
         case "skill.copy":
             let name = data["name"] as? String ?? ""
             let to = data["to"] as? [String] ?? []
@@ -1667,6 +1692,10 @@ final class FakeHost: @unchecked Sendable {
     }
 
     private func send(type: String, id: String? = nil, data: [String: Any], profileId: String? = nil, on connection: NWConnection) {
+        if type.hasSuffix(".result"), loseReplies.remove(String(type.dropLast(".result".count))) != nil {
+            connection.cancel()
+            return
+        }
         var envelope: [String: Any] = [
             "v": 1, "id": id ?? UUID().uuidString, "type": type,
             "instance_id": pretendInstanceId ?? instanceId, "ts": "2026-11-07T21:05:00Z", "data": data,
@@ -1695,6 +1724,17 @@ private final class OnceFlag: @unchecked Sendable {
         if claimed { return false }
         claimed = true
         return true
+    }
+}
+
+extension GatewayClient {
+    /// After a dropped connection: waits until it's noticed, then connects again.
+    @MainActor
+    func comesBack() async -> Bool {
+        minimumRetryInterval = 0
+        _ = await waitUntil { !isOnline }
+        await resumeSavedSession()
+        return isOnline
     }
 }
 

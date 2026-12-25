@@ -328,6 +328,8 @@ Answers use `prompt.respond`:
 - model: `{card_id, model, provider, confirmed?}`. The ack may be `needs_confirmation` with `message` (why Hermes wants you to confirm); answer again with `confirmed: true`.
 - choice: `{card_id, choice: value}`.
 
+Several answers to model cards in one chat are handled one at a time, in order; the phone's other requests don't wait for them.
+
 Statuses: `pending`, `chosen` (model cards add `chosen: {model, provider, provider_name}`, choice cards add `answer`), `failed`, `closed`, `expired`.
 
 ### The Model button: `model.picker` (Client -> Host) / `model.picker.result` (Host -> Client)
@@ -351,12 +353,18 @@ Plain requests, each answered with `<type>.result` (same `id`):
   - Sent: `{model}`.
   - Answer: `{model, hosts: [{name, tag, input?, output?, cache_read?, discount?, context?, max_output?, quantization?, uptime?}], routing: {mode, hosts}}`.
 - `models.routing.set`
-  - Sent: `{model, mode: balanced|cheapest|fastest|one|prefer|only, hosts?: [tag…], no_training?: bool}`.
+  - Sent: `{model, mode: balanced|cheapest|fastest|one|prefer|only|custom, hosts?: [tag…], no_training?: bool}`.
   - Answer: `{mode, hosts, no_training, backup}`, where `backup` is null when nothing changed.
   - `models.hosts` routing also carries `no_training`, and hosts carry `country`, `privacy_url` and `terms_url`.
-  - Errors: `INVALID_ROUTING` (no hosts for prefer/only, or a host not serving the model) and `UNKNOWN_MODEL`.
+  - `custom` keeps a setting made by hand and changes only its `data_collection` (`no_training`).
+  - Errors: `INVALID_ROUTING` (no hosts for prefer/only, a new host not serving the model, or `custom` with nothing made by hand) and `UNKNOWN_MODEL`.
 
-`prompt.respond` for a model card also accepts any model from OpenRouter's catalog when the provider is `openrouter`, and `scope`: `session` | `global`. With a scope, the host sends Hermes `/model <id> --provider <slug> --<scope>` as if typed, and `chosen` carries the `scope`.
+`prompt.respond` for a model card also accepts any model from OpenRouter's catalog when the provider is `openrouter`, and `scope`: `session` | `global`. With a scope, the host sends Hermes `/model <id> --provider <slug> --<scope>` under its own message id, waits for Hermes' reply (up to 25 seconds), and `chosen` carries the `scope`. The ack's `status` (since 2026-12-24):
+- `needs_confirmation` with `message`: Hermes' own question (price, training on your data, a long chat). `confirmed: true` for the same model, provider and scope answers it; another choice or `cancel` answers it no.
+- `switched`: Hermes said it switched (the Model button's list). A card in the chat gets `chosen`.
+- `asked`: Hermes hasn't said anything in time. What it says later shows in the chat, a question as a `confirm` card.
+- An `error` `UNAVAILABLE` with Hermes' words when it refuses; the list stays open for another choice.
+- Older plugins answer `chosen` as soon as the command was passed on, so with a scope it only means Hermes was asked.
 
 ## 9. Per-chat settings (Phase 2; spec: `chat-settings.md`)
 Plain requests with `profile_id` set, each answered with `<type>.result` (same `id`):
@@ -443,6 +451,8 @@ Requests with `profile_id` set, answered with `<type>.result`:
 - `chat.resume` `{session_id}` → `chat.resume.result` `{session_id}`: the plugin sends Hermes' own `/resume <id>`. Error `UNKNOWN_CHAT` for a conversation that isn't this agent's.
 
 ## 20. Board (spec: `kanban.md`)
+
+**Trying again.** `kanban.create`, `kanban.comment`, `kanban.answer`, `kanban.attach` and `schedule.create` take `request_id?` (8 to 100 characters, the same on every try of one form). The plugin does a request once and answers a repeat with the first result; refusals aren't remembered. It keeps the newest 200 in memory. An older plugin ignores the field, so the app also looks at the list before it sends again.
 No `profile_id`: boards are shared by every agent on the instance. `board` is a board slug; omitted or empty means Hermes' current (main) board. Times are seconds since 1970. Fields marked † are new with the rebuilt Board: an older plugin leaves them out, and answers the message types marked † with `INVALID_MESSAGE`.
 
 **Reading**
@@ -482,8 +492,8 @@ Errors: `KANBAN_UNAVAILABLE` (Hermes without a board, or without that feature), 
 - `schedules.list` `{}` (no `profile_id`: every agent's) → `schedules.list.result` `{jobs: [job]}`. A job: `{id, profile_id, name, prompt, schedule: {kind: cron|interval|once, display, expr?, minutes?, run_at?}, state (scheduled|paused|completed|error|running), enabled, next_run_at?, last_run_at?, last_status?, last_error?, deliver, repeat: {times?, completed}, model?, skills: [], script: bool}` (times ISO 8601 with offset).
 - `schedule.preview` `{schedule}` → `{kind, display, expr?, minutes?, run_at?, next: [ISO…] (up to 3)}`; error `INVALID_SCHEDULE` with Hermes' hint.
 - `schedule.draft` `{description}` (up to 2000 characters) → `{name?, prompt, schedule, preview}` (preview as `schedule.preview`): a cron job drafted by Hermes' model from the user's words; nothing is created. Errors `DRAFT_UNAVAILABLE`, `DRAFT_FAILED`.
-- `schedule.create` `{name?, prompt, schedule, deliver? ("lekora" = this agent's Lekora chat, the default; "local"; or a Hermes target), repeat? (int), model?, skills?}` → `{job}`.
-- `schedule.update` `{job_id, changes: {name?, prompt?, schedule?, deliver?, repeat? (null = forever), model? (null = default), skills?}}` → `{job}`.
+- `schedule.create` `{name?, prompt, schedule, deliver? ("lekora" = this agent's Lekora chat, the default; "local"; or a Hermes target), repeat? (int), model?, provider?, skills?, request_id?}` → `{job}`.
+- `schedule.update` `{job_id, changes: {name?, prompt?, schedule?, deliver?, repeat? (null = forever), model? (null = default), skills?}, provider?}` → `{job}`. `provider` goes with a changed `model` ("" = none chosen); it sits beside `changes` because an older plugin refuses changes it doesn't know.
 - `schedule.pause` / `schedule.resume` / `schedule.run` `{job_id}` → `{job}` (`schedule.run`: the next scheduler tick; refused while paused).
 - `schedule.delete` `{job_id}` → `{job_id}`.
 - `schedule.runs` `{job_id}` → `{runs: [{id, started_at, ended_at?, status: ok|failed|running, title}]}`, newest first (up to 30).
@@ -522,7 +532,7 @@ A group's chat key is `group:<group_id>`; it is used as `profile_id` on every me
 - `skill.install` `{identifier}` → `{skill}`; error `INSTALL_REFUSED` with Hermes' reason.
 - `skill.remove` `{name}` → `{name, backup?}`.
 - `skill.draft` `{description}` → `{name, description, category?, content}` (nothing saved).
-- `skill.save` `{name, content, category?, create: bool}` → `{skill}`; errors `INVALID_SKILL`, `SKILL_EXISTS`, `UNKNOWN_SKILL`.
+- `skill.save` `{name, content, category?, create: bool, base?}` → `{skill}`; errors `INVALID_SKILL`, `SKILL_EXISTS`, `UNKNOWN_SKILL`, `SKILL_CHANGED`. `base`: SHA-256 (hex) of the content an edit started from; when the file is different now, nothing is saved. Without it, saved as before.
 - Errors: `UNKNOWN_PROFILE`, `UNKNOWN_SKILL`, `SKILLS_UNAVAILABLE`, `DRAFT_UNAVAILABLE`, `DRAFT_FAILED`.
 
 ## 26. MCP servers (spec: `mcp.md`)
@@ -535,7 +545,7 @@ A group's chat key is `group:<group_id>`; it is used as `profile_id` on every me
 - `mcp.enable` `{name, enabled}` → `{name, enabled}`. `mcp.remove` `{name}` → `{name}` (confirmed in the app). Both back up the agent's config first.
 - `mcp.test` `{name}` → `{ok, tools?: [{name, description}], failure?, error?, sign_in?}`.
 - `mcp.signin.start` `{name, redirect_uri: lekora://mcp-oauth | http://127.0.0.1:<port>/callback, share_with?: [profile_id]}` → `{flow_id, status: starting|authorization_required|approved|error, authorization_url?, error?}`.
-- `mcp.signin.finish` `{flow_id, callback_url}` → `{status, tools?, error?}` (on approval the sign-in is also copied to `share_with`). `mcp.signin.cancel` `{flow_id}` → `{cancelled}`.
+- `mcp.signin.finish` `{flow_id, callback_url}` → `{status, tools?, error?}` (on approval the sign-in is also copied to `share_with`). Sent again within 10 minutes, it gets the same outcome. `mcp.signin.cancel` `{flow_id}` → `{cancelled}`.
 - Errors: `UNKNOWN_PROFILE`, `UNKNOWN_SERVER`, `UNKNOWN_FLOW`, `REJECTED` (Hermes' safety check), `MCP_UNAVAILABLE`, `MCP_FAILED`.
 
 ## 27. Calls, polished (spec: `voice.md` §3)

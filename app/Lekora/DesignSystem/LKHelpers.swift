@@ -2,7 +2,7 @@ import SwiftUI
 
 // The Delegated card (docs/delegation.md): work an agent handed to other agents (board tasks)
 // or to sub-agent copies of itself, as a live tree. It only shows: the chat stays free, and
-// results come back through the agent. Content, so a solid surface like the other cards.
+// results come back through the agent. A soft card, like the others in the chat.
 
 public struct LKDelegationCard: View {
     private let tree: HelpersTree
@@ -33,7 +33,7 @@ public struct LKDelegationCard: View {
         HStack {
             VStack(alignment: .leading, spacing: LK.Spacing.md) {
                 header
-                VStack(alignment: .leading, spacing: LK.Spacing.sm) {
+                VStack(alignment: .leading, spacing: LK.Spacing.md) {
                     ForEach(tree.rows) { row in
                         Button { opened = row.helper } label: {
                             LKDelegationRow(helper: row.helper, depth: row.depth, nameFor: nameFor)
@@ -42,15 +42,10 @@ public struct LKDelegationCard: View {
                         .accessibilityHint("Shows the whole task and what came back")
                     }
                 }
-                if let failure {
-                    Text(failure)
-                        .font(LK.Typography.footnote)
-                        .foregroundStyle(LK.Palette.danger)
-                }
+                if let failure { LKCardProblem(failure) }
             }
-            .padding(LK.Spacing.lg)
+            .lkSoftCard(padding: LK.Spacing.lg)
             .frame(maxWidth: 420, alignment: .leading)
-            .background(LK.Surface.raised, in: RoundedRectangle(cornerRadius: LK.Radius.card, style: .continuous))
             Spacer(minLength: LK.Spacing.xl)
         }
         .sheet(item: $opened) { helper in
@@ -61,23 +56,12 @@ public struct LKDelegationCard: View {
     }
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: LK.Spacing.xxs) {
-                Label("\(agentName) delegated", systemImage: "arrow.triangle.branch")
-                    .font(LK.Typography.headline)
-                Text(LKDelegationText.summary(tree))
-                    .font(LK.Typography.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: LK.Spacing.sm)
-            let stoppable = tree.helpers.filter(\.canStop).count
-            if stoppable > 1, stop != nil {
-                Button(role: .destructive) { run(nil) } label: {
-                    if stopping.contains("") { ProgressView().controlSize(.small) } else { Text("Stop All") }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(stopping.contains(""))
+        LKHeadRow {
+            LKCardHead("\(agentName) delegated", "arrow.triangle.branch", tint: KanbanBoard.plum, words: LKDelegationText.summary(tree))
+        } button: {
+            if tree.helpers.filter(\.canStop).count > 1, stop != nil {
+                LKPillButton(stopping.contains("") ? "Stopping…" : "Stop All", tint: LK.Palette.danger) { run(nil) }
+                    .disabled(stopping.contains(""))
             }
         }
     }
@@ -190,47 +174,36 @@ struct LKDelegationDetail: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: LK.Spacing.lg) {
-                    HStack(alignment: .top, spacing: LK.Spacing.sm) {
-                        LKDelegationStatusIcon(status: helper.status)
-                        TimelineView(.periodic(from: .now, by: 1)) { context in
-                            Text(LKDelegationText.detail(helper, now: context.date))
-                                .font(LK.Typography.subheadline)
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                        }
-                    }
-                    section("Task") { Text(helper.goal).textSelection(.enabled) }
-                    if let summary = helper.summary, !summary.isEmpty {
-                        section(helper.isOpen ? "Latest" : "What came back") {
-                            Text(LKMessageBubble.markdown(summary)).textSelection(.enabled)
-                        }
-                    } else if !helper.isOpen {
-                        Text("Nothing came back.")
-                            .font(LK.Typography.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    HStack(spacing: LK.Spacing.md) {
-                        if let task = helper.task, let taskView {
-                            NavigationLink {
-                                taskView(helper.board ?? "", task)
-                            } label: {
-                                Label("Open in Board", systemImage: "rectangle.split.3x1")
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                        if helper.canStop, let stop {
-                            Button(role: .destructive, action: stop) {
-                                if stopping { ProgressView() } else { Label("Stop", systemImage: "stop.fill") }
-                            }
-                            .buttonStyle(.bordered)
-                            .disabled(stopping || helper.doing == "Stopping")
-                        }
+            LKPage {
+                HStack(alignment: .firstTextBaseline, spacing: LK.Spacing.sm) {
+                    LKDelegationStatusIcon(status: helper.status)
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        Text(LKDelegationText.detail(helper, now: context.date))
+                            .font(LK.Typography.headline)
+                            .monospacedDigit()
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(LK.Spacing.lg)
+                .lkSoftCard(tint: helper.status == "blocked" ? LK.Palette.warning : nil)
+                LKFlow(spacing: LK.Spacing.sm, lineSpacing: 0) {
+                    if let task = helper.task, let taskView {
+                        NavigationLink {
+                            taskView(helper.board ?? "", task)
+                        } label: {
+                            LKPillLabel("Open in Board", systemImage: "rectangle.split.3x1")
+                        }
+                        .buttonStyle(.lkPressable)
+                    }
+                    if helper.canStop, let stop {
+                        LKPillButton(stopping ? "Stopping…" : "Stop", systemImage: "stop.fill", tint: LK.Palette.danger, action: stop)
+                            .disabled(stopping || helper.doing == "Stopping")
+                    }
+                }
+                section("Task") { Text(helper.goal) }
+                if let summary = helper.summary, !summary.isEmpty {
+                    section(helper.isOpen ? "Latest" : "What Came Back") { Text(LKMessageBubble.markdown(summary)) }
+                } else if !helper.isOpen {
+                    LKSectionNote("Nothing came back.")
+                }
             }
             .navigationTitle(LKDelegationText.who(helper, nameFor: nameFor))
             .navigationBarTitleDisplayMode(.inline)
@@ -240,16 +213,13 @@ struct LKDelegationDetail: View {
                 }
             }
         }
+        .tint(LK.Palette.accent)
     }
 
+    @ViewBuilder
     private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: LK.Spacing.xs) {
-            Text(title)
-                .font(LK.Typography.captionStrong)
-                .foregroundStyle(.secondary)
-            content()
-                .font(LK.Typography.body)
-        }
+        LKSectionTitle(title)
+        content().textSelection(.enabled).lkSoftCard(padding: LK.Spacing.lg)
     }
 }
 

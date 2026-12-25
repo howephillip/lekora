@@ -130,7 +130,8 @@ struct HandsFreeView: View {
                 Button {
                     choosingModel = true
                 } label: {
-                    Label(callModel?.model.map { "Call model: \(LKCallModelSheet.short($0))" } ?? "Call model: main model",
+                    // Only what's known: until Hermes says which, just "Call model".
+                    Label(callModel.map { "Call model: \($0.model.map(LKCallModelSheet.short) ?? "main model")" } ?? "Call model",
                           systemImage: "bolt.fill")
                         .font(LK.Typography.caption)
                         .foregroundStyle(.white.opacity(0.75))
@@ -247,25 +248,39 @@ struct LKCallModelSheet: View {
     @ObservedObject var gateway: GatewayClient
     let profileId: String
     let agentName: String
-    let current: CallModelData?
+    /// What the call screen knows already (nil: not loaded).
+    var current: CallModelData?
     let changed: (CallModelData) -> Void
+    /// The one in use, once Hermes said so (no model in it: the main one).
+    @State private var inUse: CallModelData?
+    @State private var inUseProblem: String?
     @Environment(\.dismiss) private var dismiss
     /// OpenRouter's (nil: still on their way, or `failure`).
     @State private var models: [CatalogModel]?
     @State private var failure: String?
     @State private var problem: String?
     @State private var query = LKModelQuery()
-    @State private var found: [LKModelSection] = []
+    /// nil: still looking.
+    @State private var found: [LKModelSection]?
     @State private var browsing = false
+    /// From OpenRouter's whole list or a search: asks first, with the price.
+    @State private var confirming: CatalogModel?
     /// The model being saved ("" the main one).
     @State private var saving: String?
 
     static func short(_ model: String) -> String { model.split(separator: "/").last.map(String.init) ?? model }
 
+    /// Whether that's the one answering calls: the same id from another provider isn't. nil: not known yet.
+    static func isInUse(_ model: String, _ provider: String, _ inUse: CallModelData?) -> Bool? {
+        guard let inUse else { return nil }
+        guard let current = inUse.model, !current.isEmpty else { return model.isEmpty }
+        return current == model && inUse.provider == provider
+    }
+
     private struct Asked: Equatable { let query: LKModelQuery; let models: Int }
 
     var body: some View {
-        // The failure message is on the stack, so it shows over OpenRouter's list too.
+        // The question and the failure message is on the stack, so it shows over OpenRouter's list too.
         NavigationStack {
             VStack(spacing: 0) {
                 if models != nil {
@@ -283,8 +298,8 @@ struct LKCallModelSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
             .navigationDestination(isPresented: $browsing) {
-                LKOpenRouterBrowser(models: models, problem: failure, current: current?.model, switching: saving,
-                                    retry: { Task { await load() } }) { save($0.id, provider: "openrouter") }
+                LKOpenRouterBrowser(models: models, problem: failure, current: inUse?.provider == "openrouter" ? inUse?.model : nil, switching: saving,
+                                    retry: { Task { await load() } }) { ask($0) }
             }
             .task(id: Asked(query: query, models: models?.count ?? 0)) {
                 guard query.isSearching, let models else { return }
@@ -294,6 +309,14 @@ struct LKCallModelSheet: View {
             }
         }
         .task { await load() }
+        .task { await loadInUse() }
+        .alert(confirming.map { "Use \($0.name ?? $0.id) for Calls?" } ?? "",
+               isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }), presenting: confirming) { model in
+            Button("Use for Calls") { save(model.id, provider: "openrouter") }
+            Button("Cancel", role: .cancel) {}
+        } message: { model in
+            Text("\(LKModelText.priceToAskAbout(model)) \(agentName) answers calls with it until you change it.")
+        }
         .alert("Couldn't Change the Call Model", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -303,25 +326,59 @@ struct LKCallModelSheet: View {
 
     @ViewBuilder
     private var choices: some View {
-        if let id = current?.model {
-            LKModelInUseCard(title: "In Use for Calls", model: models?.first { $0.id == id } ?? CatalogModel(id: id, name: Self.short(id)),
-                             from: nil)
-            mainModel
+        if let inUse {
+            if let id = inUse.model, !id.isEmpty {
+                let known = inUse.provider == "openrouter" ? models?.first { $0.id == id } : nil
+                LKModelInUseCard(title: "In Use for Calls", model: known ?? CatalogModel(id: id, name: Self.short(id)), from: Self.from(inUse.provider))
+            } else {
+                LKModelInUseCard(title: "In Use for Calls", model: CatalogModel(id: "", name: "Main Model"), from: "The same model as chats")
+            }
+        } else if let inUseProblem {
+            notKnown(inUseProblem)
         } else {
-            LKModelInUseCard(title: "In Use for Calls", model: CatalogModel(id: "", name: "Main Model"), from: "The same model as chats")
+            HStack(spacing: LK.Spacing.md) {
+                ProgressView()
+                Text("Asking Hermes which model answers calls…").font(LK.Typography.subheadline).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .accessibilityElement(children: .combine)
+            .lkSoftCard(padding: 16)
         }
+        if Self.isInUse("", "main", inUse) != true { mainModel }
         LKSectionNote("Calls feel fast when the agent starts talking quickly. A quick model here answers words said in calls; typed chats keep \(agentName)'s main model. Same agent, same voice, same tools.")
         LKSectionTitle("Quick Picks")
         if let models {
-            ForEach(LKModelList.quickPicks(models).filter { $0.id != current?.model }) { model in
-                row(LKModelEntry(model: model, provider: "openrouter"))
+            ForEach(LKModelList.quickPicks(models).filter { Self.isInUse($0.id, "openrouter", inUse) != true }) { model in
+                row(LKModelEntry(model: model, provider: "openrouter")) { save(model.id, provider: "openrouter") }
             }
             LKModelBrowseCard(count: models.count) { browsing = true }
             LKSectionNote(LKModelText.legend)
         } else if let failure {
             LKEmpty.failed("OpenRouter's List Didn't Load", failure) { Task { await load() } }
+                .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // "OpenRouter's" stays whole
         } else {
             LKLoading("Loading OpenRouter's models…")
+        }
+    }
+
+    /// Which one is in use didn't load. The way back to the main model stays below.
+    private func notKnown(_ reason: String) -> some View {
+        VStack(alignment: .leading, spacing: LK.Spacing.xs) {
+            Label("Can't Tell Which Model Is in Use", systemImage: "exclamationmark.triangle").font(LK.Typography.headline)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(reason).font(LK.Typography.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            LKPillButton("Try Again", systemImage: "arrow.clockwise") { Task { await loadInUse() } }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .lkSoftCard(padding: 16, tint: LK.Palette.warning)
+    }
+
+    /// Where a model that isn't OpenRouter's comes from.
+    static func from(_ provider: String?) -> String? {
+        switch provider {
+        case nil, "openrouter": return nil
+        case "main", "auto", "": return "From the main model's provider"
+        case let provider?: return "From \(provider)"
         }
     }
 
@@ -343,23 +400,42 @@ struct LKCallModelSheet: View {
 
     @ViewBuilder
     private var results: some View {
-        if let entries = found.first?.entries {
-            ForEach(entries) { row($0, showsMaker: true) }
+        if let found {
+            if found.isEmpty { LKModelsNotFound(query: query) }
+            ForEach(found.first?.entries ?? []) { entry in row(entry, showsMaker: true) { ask(entry.model) } }
         } else {
-            LKModelsNotFound(query: query)
+            LKLoading("Looking…")
         }
     }
 
-    private func row(_ entry: LKModelEntry, showsMaker: Bool = false) -> some View {
-        LKModelRow(entry, showsMaker: showsMaker, isCurrent: entry.model.id == current?.model, busy: saving == entry.model.id) {
-            save(entry.model.id, provider: "openrouter")
+    private func row(_ entry: LKModelEntry, showsMaker: Bool = false, use: @escaping () -> Void) -> some View {
+        LKModelRow(entry, showsMaker: showsMaker, isCurrent: Self.isInUse(entry.model.id, entry.provider, inUse) == true,
+                   busy: saving == entry.model.id, pick: use)
+    }
+
+    private func ask(_ model: CatalogModel) {
+        guard saving == nil else { return }
+        LKKeyboard.dismiss()
+        if Self.isInUse(model.id, "openrouter", inUse) == true { dismiss() } else { confirming = model }
+    }
+
+    private func loadInUse() async {
+        if inUse == nil { inUse = current }
+        inUseProblem = nil
+        do {
+            let answer = try await gateway.callModel(for: profileId)
+            guard saving == nil else { return }  // one was just chosen
+            inUse = answer
+            changed(answer)
+        } catch {
+            if !Task.isCancelled { inUseProblem = error.localizedDescription }
         }
     }
 
     private func load() async {
         failure = nil
         do {
-            let all = try await gateway.modelCatalog(provider: "openrouter", in: profileId).models
+            let all = LKModelList.chatting(try await gateway.modelCatalog(provider: "openrouter", in: profileId).models)
             if all.isEmpty { failure = "OpenRouter didn't answer. Try again in a moment." } else { models = all }
         } catch {
             failure = error.localizedDescription
@@ -368,17 +444,25 @@ struct LKCallModelSheet: View {
 
     private func save(_ model: String, provider: String) {
         guard saving == nil else { return }
-        guard model != current?.model else { return dismiss() }  // already the one
+        guard Self.isInUse(model, provider, inUse) != true else { return dismiss() }  // already the one
         saving = model
         Task {
             defer { saving = nil }
             do {
                 let result = try await gateway.setCallModel(model, provider: provider, for: profileId)
+                inUse = result
                 changed(result)
                 dismiss()
             } catch {
-                problem = error.localizedDescription
+                problem = Self.why(error.localizedDescription, model)
             }
         }
+    }
+
+    /// Plugins before 2026-12-24 refuse OpenRouter's "…Latest" models, whose ids start with "~".
+    static func why(_ reason: String, _ model: String) -> String {
+        model.hasPrefix("~") && reason == "That isn't a model name"
+            ? "The Lekora plugin on your Hermes instance needs an update before calls can use a “Latest” model. Until then, pick one by its version."
+            : reason
     }
 }

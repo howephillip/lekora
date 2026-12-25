@@ -1,5 +1,6 @@
 """The board (docs/kanban.md), with a stand-in for Hermes' kanban code."""
 
+import asyncio
 import base64
 import json
 import time
@@ -347,7 +348,8 @@ async def test_watching_tells_phones_what_changed_elsewhere():
 
 def test_history_lines_are_plain_words():
     assert describe_event("status", {"status": "ready"}) == "Moved to Ready"
-    assert describe_event("blocked", {"reason": "needs a key"}) == "Blocked: needs a key"
+    assert describe_event("blocked", {"reason": "needs a key"}) == "Waiting for your answer: needs a key"
+    assert describe_event("status", {"status": "triage"}) == "Moved to “To Sort Out”"
     assert describe_event("claimed", {"profile": "coder"}) == "Picked up by coder"
     assert describe_event("workspace_cleanup_deferred_shared", None) == "Workspace cleanup deferred shared"
 
@@ -510,3 +512,44 @@ async def test_a_running_task_moves_to_another_agent_only_when_stopped():
         await kanban.change("kanban.assign", {"task_id": made["id"], "assignee": "coder"})
     got = (await kanban.change("kanban.assign", {"task_id": made["id"], "assignee": "coder", "stop": True}))["task"]
     assert got["assignee"] == "coder" and got["status"] == "ready"
+
+
+# ---- trying again after a lost reply (docs/protocol.md) ----
+
+async def test_a_request_sent_again_is_done_once():
+    kanban, boards, published = service()
+    ask = {"title": "Water the plants", "request_id": "req-0001"}
+    first, again = await asyncio.gather(kanban.change("kanban.create", dict(ask)), kanban.change("kanban.create", dict(ask)))
+    assert first == again and len(boards.tasks_) == 1 and len(published) == 1
+    other = await kanban.change("kanban.create", {**ask, "request_id": "req-0002"})
+    assert other["task"]["id"] != first["task"]["id"], "the same words from a new form are a new task"
+    task_id = first["task"]["id"]
+    for _ in range(2):
+        await kanban.change("kanban.comment", {"task_id": task_id, "body": "Hi", "request_id": "req-0003"})
+    assert len(boards.comments[task_id]) == 1
+    boards.tasks_[task_id].update(status="blocked", needs="Which ones?")
+    for _ in range(2):  # the second would be refused: the task isn't waiting any more
+        got = await kanban.change("kanban.answer", {"task_id": task_id, "text": "All", "request_id": "req-0004"})
+    assert got["task"]["status"] == "ready" and len(boards.comments[task_id]) == 2
+
+
+async def test_a_refused_request_can_be_tried_again_and_old_apps_send_no_id():
+    kanban, boards, _ = service()
+    with pytest.raises(KanbanError):
+        await kanban.change("kanban.create", {"title": " ", "request_id": "req-0001"})
+    await kanban.change("kanban.create", {"title": "Now with a title", "request_id": "req-0001"})
+    await kanban.change("kanban.create", {"title": "Same"})
+    await kanban.change("kanban.create", {"title": "Same"})
+    assert len(boards.tasks_) == 3
+
+
+async def test_only_the_newest_requests_are_remembered():
+    from lekora.once import Once
+    once, done = Once(limit=2), []
+
+    async def work():
+        done.append(1)
+        return len(done)
+    for n in (1, 2, 3):
+        await once.do("x", f"request-{n}", work)
+    assert await once.do("x", "request-3", work) == 3 and await once.do("x", "request-1", work) == 4

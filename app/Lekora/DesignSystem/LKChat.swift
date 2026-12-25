@@ -85,9 +85,12 @@ public struct LKMessageBubble: View {
                         .font(LK.Typography.caption)
                         .foregroundStyle(.secondary)
                 case .failed(let reason):
-                    Label("Not delivered: \(reason)", systemImage: "exclamationmark.circle")
-                        .font(LK.Typography.caption)
-                        .foregroundStyle(LK.Palette.danger)
+                    Label {
+                        Text("Not delivered: \(reason)").foregroundStyle(.secondary)
+                    } icon: {
+                        Image(systemName: "exclamationmark.circle.fill").foregroundStyle(LK.Palette.danger)
+                    }
+                    .font(LK.Typography.caption)
                 }
             }
 
@@ -118,6 +121,9 @@ public struct LKComposer: View {
     private let onPaste: (([NSItemProvider]) -> Void)?
     /// Goes up each time the chat wants the keyboard.
     private let focusRequest: Int
+    /// The text field's width, once it's on screen.
+    @State private var width: CGFloat?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     public init(_ placeholder: String, text: Binding<String>, canSend: Bool,
                 focus: FocusState<Bool>.Binding, accessory: AnyView? = nil, replacement: AnyView? = nil,
@@ -147,9 +153,10 @@ public struct LKComposer: View {
             } else {
                 HStack(alignment: .bottom, spacing: LK.Spacing.sm) {
                     if let accessory { accessory }
-                    LKTextField(placeholder, text: $text, style: .glass, axis: .vertical,
+                    LKTextField(shownPlaceholder, text: $text, style: .glass, axis: .vertical,
                                 trailing: action ?? AnyView(sendButton), focus: focus, focusRequest: focusRequest,
                                 onPaste: onPaste)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
                 }
                 .transition(.scale(scale: 0.96, anchor: .trailing).combined(with: .opacity))
             }
@@ -161,6 +168,27 @@ public struct LKComposer: View {
     private var sendButton: some View {
         LKSendArrow(enabled: canSend, action: onSend)
     }
+
+    /// "Message Research Assistant", or "Message" when that would run under the mic (VoiceOver keeps the name).
+    private var shownPlaceholder: String {
+        #if canImport(UIKit)
+        // The field's own edges, and the round button inside it.
+        guard let width else { return placeholder }
+        return Self.placeholder(placeholder, room: width - LK.Spacing.lg - LK.Spacing.xs * 2 - LK.Spacing.xxs - 32, typeSize: typeSize)
+        #else
+        return placeholder
+        #endif
+    }
+
+    #if canImport(UIKit)
+    /// The whole placeholder, or only its first word when it doesn't fit on one line.
+    static func placeholder(_ whole: String, room: CGFloat, typeSize: DynamicTypeSize) -> String {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(typeSize))
+        let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
+        let needed = (whole as NSString).size(withAttributes: [.font: font]).width
+        return needed <= room ? whole : String(whole.prefix { $0 != " " })
+    }
+    #endif
 }
 
 /// The round Send arrow (inside the message bar, and on a recorded voice note).
@@ -300,7 +328,7 @@ public struct LKSystemNotice: View {
 
 // MARK: - Unread dot (docs/chat-history.md)
 
-/// The blue "new messages" dot, as in Messages.
+/// The "new messages" dot, as in Messages, in the app's teal.
 public struct LKUnreadDot: View {
     public init() {}
 
@@ -311,11 +339,11 @@ public struct LKUnreadDot: View {
     }
 
     /// The dot for menu rows. Menus draw SF Symbols in the text colour, so the image is
-    /// pre-coloured to stay blue.
+    /// pre-coloured.
     public static var menuIcon: Image {
         #if canImport(UIKit)
         if let dot = UIImage(systemName: "circle.fill")?
-            .withTintColor(.systemBlue, renderingMode: .alwaysOriginal) {
+            .withTintColor(UIColor(LK.Palette.accent), renderingMode: .alwaysOriginal) {
             return Image(uiImage: dot)
         }
         #endif
@@ -407,6 +435,7 @@ struct LKSelectTextView: View {
         NavigationStack {
             SelectableText(text: text)
                 .padding(.horizontal, LK.Spacing.lg)
+                .background(LK.Canvas.page.ignoresSafeArea())
                 .navigationTitle("Select Text")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -419,6 +448,7 @@ struct LKSelectTextView: View {
                     }
                 }
         }
+        .tint(LK.Palette.accent)
         .presentationDetents([.medium, .large])
     }
 

@@ -175,4 +175,46 @@ final class McpTests: XCTestCase {
     func testAServerKeepsItsColour() {
         XCTAssertEqual(McpTile.colour("linear"), McpTile.colour("linear"))
     }
+
+    // MARK: - Back from the sign-in page without a connection
+
+    @MainActor
+    func testASignInGoesOnWhenTheConnectionReturns() async throws {
+        let host = try FakeHost()
+        try await host.start()
+        defer { host.stop() }
+        let store = InMemoryCredentialStore()
+        try SavedHost(instanceId: host.instanceId, instanceName: host.instanceName, deviceId: "dev_1",
+                      deviceToken: host.acceptedDeviceToken, endpoints: [host.endpoint],
+                      enabledProfileIds: ["default"], activeProfileId: "default").save(to: store)
+        let gateway = GatewayClient(keychain: store, requireTLS: false)
+        gateway.minimumRetryInterval = 0
+        let callback = URL(string: "lekora://mcp-oauth?code=c1&state=s1")!
+
+        // Not connected at all when the page returns.
+        var waited: [Bool] = []
+        let first = await McpReturn.finish("f1", callback, name: "linear", for: "default", on: gateway, pause: .milliseconds(20)) { waited.append($0) }
+        XCTAssertEqual(first.status, "approved")
+        XCTAssertEqual(waited.first, true)
+        XCTAssertEqual(waited.last, false)
+
+        // The reply is lost: the same sign-in is handed over again, not started again.
+        host.loseReplies = ["mcp.signin.finish"]
+        let second = await McpReturn.finish("f1", callback, name: "linear", for: "default", on: gateway, pause: .milliseconds(20))
+        XCTAssertEqual(second.status, "approved")
+        XCTAssertEqual(host.received(type: "mcp.signin.finish").count, 3)
+        XCTAssertEqual(host.received(type: "mcp.signin.start").count, 0)
+    }
+
+    @MainActor
+    func testASignInGivesUpPlainlyWithoutShowingTheCode() async throws {
+        let store = InMemoryCredentialStore()
+        try SavedHost(instanceId: "inst", instanceName: "Gone", deviceId: "dev_1", deviceToken: "t",
+                      endpoints: ["ws://127.0.0.1:9"], enabledProfileIds: ["default"], activeProfileId: "default").save(to: store)
+        let gateway = GatewayClient(keychain: store, requireTLS: false)
+        let result = await McpReturn.finish("f1", URL(string: "lekora://mcp-oauth?code=c1&state=s1")!, name: "linear", for: "default",
+                                            on: gateway, patience: 0.1, pause: .milliseconds(20))
+        XCTAssertEqual(result.status, "error")
+        XCTAssertFalse(result.error?.contains("c1") ?? true)
+    }
 }
