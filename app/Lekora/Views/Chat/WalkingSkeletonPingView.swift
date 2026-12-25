@@ -170,7 +170,7 @@ public struct WalkingSkeletonPingView: View {
     private func artifactCard(_ artifact: ArtifactCard, entry: ChatEntry) -> some View {
         let compact = newestArtifactCards[artifact.artifact_id] != entry.id
         #if canImport(UIKit)
-        LKArtifactCard(artifact: artifact, fromUser: entry.role == .user, compact: compact,
+        LKArtifactCard(artifact: artifact, fromUser: entry.role == .user, compact: compact, connected: isConnected,
                        preview: { [gateway] in
                            await ArtifactPreviews.shared.image(for: artifact, gateway: gateway, profileId: gateway.activeProfileId)
                        }) { openedArtifact = artifact }

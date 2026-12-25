@@ -485,7 +485,8 @@ struct LKCallState: Equatable {
             let hint = !connected ? "Reconnecting to Hermes…" : liveVoice || muted ? nil : "Talk to interrupt"
             self.init(.speaking, "Speaking", hint, alsoMuted: muted)
         } else if !connected {
-            self.init(.reconnecting, "Reconnecting…", "\(agentName) can't hear you until it's back.")
+            self.init(.reconnecting, "Reconnecting…",
+                      liveVoice || muted ? "\(agentName) can't hear you until it's back." : "What you say now goes to \(agentName) once it's back.")
         } else if phase == .thinking {
             self.init(.thinking, doing.isEmpty ? "Thinking" : "Working", doing.isEmpty ? nil : doing,
                       since: workingSince, alsoMuted: muted)
