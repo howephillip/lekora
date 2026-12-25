@@ -10,6 +10,10 @@ from types import SimpleNamespace
 
 import pytest
 
+# Importing gateway.run fixes the Hermes home for the whole process and reads its .env: only in a process of
+# its own, started with a throwaway HERMES_HOME (docs/HANDOFF.md).
+if os.environ.get("LEKORA_TEST_ALONE") != "1":
+    pytest.skip("needs a process of its own (LEKORA_TEST_ALONE=1 and a throwaway HERMES_HOME)", allow_module_level=True)
 pytest.importorskip("tools.approval_gateway_wait")
 os.environ["HERMES_DISABLE_LAZY_INSTALLS"] = "1"
 

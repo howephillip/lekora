@@ -74,7 +74,7 @@ All approved exceptions are in AGENTS.md (added 2026-12-24, at the owner's OK).
 - **Real-Hermes tests:**
   - Hermes' Python has no pytest. Copy a pure-Python pytest folder there (`pip install --target /tmp/lk-pytest pytest` locally, then rsync it).
   - rsync `plugin/` to a folder of your own under `/tmp`.
-  - Run: `cd /tmp/<yours> && PYTHONPATH=/tmp/lk-pytest HERMES_DISABLE_LAZY_INSTALLS=1 ~/.hermes/hermes-agent/.venv/bin/python -m pytest -q -p no:cacheprovider tests/test_*_hermes.py`.
+  - Run: `cd /tmp/<yours> && PYTHONPATH=/tmp/lk-pytest HERMES_DISABLE_LAZY_INSTALLS=1 ~/.hermes/hermes-agent/.venv/bin/python -m pytest -q -p no:cacheprovider tests/test_*_hermes.py`. Better, one file at a time, each with its own throwaway home: `LEKORA_TEST_ALONE=1 HERMES_HOME=$(mktemp -d)` in front (`test_prompts_hermes.py` runs only that way: it loads `gateway.run`, which fixes the home for the whole process).
   - The tests use throwaway Hermes homes. Remove your `/tmp` folder afterwards.
 - **Updating the plugin** (after pushing to GitHub):
   1. `hermes plugins update lekora-platform`. It pulls from GitHub.
