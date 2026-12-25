@@ -155,6 +155,8 @@ final class FakeHost: @unchecked Sendable {
     var kanbanFiles: [String: [(meta: [String: Any], data: Data)]] = [:]
     var kanbanLogs: [String: String] = [:]
     var kanbanWarnings: [String: [[String: Any]]] = [:]
+    /// A task's history, after "Created".
+    var kanbanEvents: [String: [[String: Any]]] = [:]
     var kanbanBoards: [[String: Any]] = [["slug": "default", "name": "Default"]]
     var kanbanCurrent = "default"
     /// Copies of deleted tasks (the plugin keeps one before deleting).
@@ -480,13 +482,14 @@ final class FakeHost: @unchecked Sendable {
             ids.compactMap { other in kanbanTasks.first { $0["id"] as? String == other } }
                 .map { ["id": $0["id"] ?? "", "title": $0["title"] ?? "", "status": $0["status"] ?? ""] }
         }
+        let history: [[String: Any]] = [["id": 1, "kind": "created", "created_at": 1_794_700_000, "summary": "Created"]]
         var detail: [String: Any] = [
             "comments": kanbanComments[taskId] ?? [],
             "runs": [["id": 1, "profile": "default", "status": "done", "outcome": "completed", "started_at": 1_794_700_000,
                       "ended_at": 1_794_700_600, "summary": "Did the thing", "error": NSNull()]],
             "parents": brief(kanbanLinks.filter { $0.child == taskId }.map(\.parent)),
             "children": brief(kanbanLinks.filter { $0.parent == taskId }.map(\.child)),
-            "events": [["id": 1, "kind": "created", "created_at": 1_794_700_000, "summary": "Created"]]]
+            "events": history + (kanbanEvents[taskId] ?? [])]
         if !olderBoardPlugin {
             for key in ["provider", "effort", "skills", "max_minutes", "created_by"] { card[key] = task[key] ?? NSNull() }
             card["goal"] = task["goal"] as? Bool ?? false
@@ -632,6 +635,9 @@ final class FakeHost: @unchecked Sendable {
     var mcpServers: [[String: Any]] = [["name": "deepwiki", "description": "Public repos", "source": "catalog", "kind": "url",
                                         "url": "https://mcp.deepwiki.com/mcp", "auth": "none",
                                         "agents": [["profile_id": "default", "enabled": true, "tools": "all"]]]]
+
+    /// An older plugin: a sign-in it has finished is forgotten, so handing it over again is refused.
+    var forgetsSignIns = false
 
     /// An agent's skills (docs/skills.md).
     var skillList: [[String: Any]] = [["name": "golf", "description": "My golf notes", "source": "local", "enabled": true, "essential": false],
@@ -1230,6 +1236,9 @@ final class FakeHost: @unchecked Sendable {
             send(type: "mcp.signin.start.result", id: id, data: ["flow_id": "f1", "status": "authorization_required",
                                                                  "authorization_url": "https://auth.example/authorize?state=s1"], on: connection)
         case "mcp.signin.finish":
+            if forgetsSignIns, received(type: "mcp.signin.finish").count > 1 {
+                return send(error: "UNKNOWN_FLOW", reason: "That sign-in isn't open any more", id: id, on: connection, close: false)
+            }
             let ok = (data["callback_url"] as? String ?? "").contains("state=s1")
             send(type: "mcp.signin.finish.result", id: id, data: ok ? ["status": "approved", "tools": [["name": "forecast", "description": ""]]]
                  : ["status": "error", "error": "The sign-in didn't match"], on: connection)

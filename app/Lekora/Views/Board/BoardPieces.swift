@@ -50,6 +50,9 @@ final class TaskWords {
     let continues: Bool
     private let adding = OneAdd()
     private var before: Set<Int>?
+    /// They arrived the first time and the task went on, and it has stopped with something new since. These
+    /// words were never about that, so nothing is answered with them.
+    private(set) var askedAgain = false
 
     init(_ text: String, continues: Bool) {
         self.text = text
@@ -58,6 +61,27 @@ final class TaskWords {
 
     var unsure: Bool { adding.unsure }
     static let unsureWords = "The connection dropped before Hermes answered. Send it again: Lekora looks at the task first, so it isn't there twice."
+    static let askedAgainWords = "Your answer arrived the first time, and the task went on. It's waiting for something new now: have a look, then send your answer."
+
+    /// The task has loaded again: did these words arrive after all, so there's nothing left to send?
+    func settled(by now: KanbanTaskResult, on gateway: GatewayClient) -> Bool {
+        guard unsure, let comment = arrived(in: now, on: gateway) else { return false }
+        return !continues || Self.wentOn(now, since: comment)
+    }
+
+    /// The comment an earlier try left.
+    private func arrived(in now: KanbanTaskResult, on gateway: GatewayClient) -> KanbanComment? {
+        guard let before else { return nil }
+        return now.comments.first { !before.contains($0.id) && $0.body == text && gateway.isMe($0.author) }
+    }
+
+    /// Whether the task has gone on since that answer, even if it's waiting again now.
+    nonisolated static func wentOn(_ now: KanbanTaskResult, since answer: KanbanComment) -> Bool {
+        if !["blocked", "review"].contains(now.task.status) { return true }
+        return now.events.contains {
+            ["unblocked", "review_reopened", "status", "claimed"].contains($0.kind) && $0.created_at >= answer.created_at
+        }
+    }
 
     /// `known`: the comments there now, when the page shows them.
     @discardableResult
@@ -67,15 +91,16 @@ final class TaskWords {
                 before = Set(try await gateway.kanbanTask(taskId, board: board).comments.map(\.id))
             }
         }
-        let old = before ?? []
         return try await adding.add(on: gateway) { () -> KanbanCard? in
             let now = try await gateway.kanbanTask(taskId, board: board)
-            guard now.comments.contains(where: { !old.contains($0.id) && $0.body == text && gateway.isMe($0.author) }) else { return nil }
-            // Said, but the connection dropped before it went on.
-            if continues, ["blocked", "review"].contains(now.task.status) {
-                return try await gateway.moveTask(taskId, on: board, to: "ready")
+            guard let comment = arrived(in: now, on: gateway) else { return nil }
+            guard continues, ["blocked", "review"].contains(now.task.status) else { return now.task }
+            if Self.wentOn(now, since: comment) {
+                askedAgain = true
+                return now.task
             }
-            return now.task
+            // Said, but it never went on.
+            return try await gateway.moveTask(taskId, on: board, to: "ready")
         } send: { id in
             try await continues ? gateway.answerTask(taskId, on: board, text, requestId: id)
                 : gateway.commentOnTask(taskId, on: board, text, requestId: id)
@@ -119,6 +144,8 @@ struct EditClash: Identifiable, Equatable {
 struct EditClashSheet: View {
     /// "This task".
     let what: String
+    /// Several copies, which may have differed all along: then nobody need have changed anything.
+    var copies = false
     let clashes: [EditClash]
     /// The ids where the newer one stays.
     let done: (Set<String>) -> Void
@@ -129,7 +156,8 @@ struct EditClashSheet: View {
     var body: some View {
         NavigationStack {
             LKPage {
-                Text("\(what) was changed somewhere else while you were editing. Which one should stay?")
+                Text(copies ? "What's there now isn't the version you opened. Which one should stay?"
+                     : "\(what) was changed somewhere else while you were editing. Which one should stay?")
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 4)
                 ForEach(clashes) { clash in
@@ -146,7 +174,7 @@ struct EditClashSheet: View {
                 .disabled(keepsMine.count < clashes.count)
                 .dynamicTypeSize(...DynamicTypeSize.accessibility1)  // always in reach, without covering the page
             }
-            .navigationTitle("Changed Elsewhere")
+            .navigationTitle(copies ? "Different Version" : "Changed Elsewhere")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -157,13 +185,14 @@ struct EditClashSheet: View {
     private func choice(_ clash: EditClash, mine: Bool) -> some View {
         let on = keepsMine[clash.id] == mine
         let text = mine ? clash.mine : clash.newer
+        let title = mine ? "Keep Mine" : copies ? "Keep What's There" : "Keep the Newer One"
         return VStack(alignment: .leading, spacing: LK.Spacing.sm) {
             Button { keepsMine[clash.id] = mine } label: {
                 HStack(spacing: LK.Spacing.md) {
                     Image(systemName: on ? "checkmark.circle.fill" : "circle").font(.title3)
                         .foregroundStyle(on ? AnyShapeStyle(LK.Palette.accent) : AnyShapeStyle(.tertiary))
                         .contentTransition(.symbolEffect(.replace))
-                    Text(mine ? "Keep Mine" : "Keep the Newer One").font(LK.Typography.headline).foregroundStyle(.primary)
+                    Text(title).font(LK.Typography.headline).foregroundStyle(.primary)
                         .multilineTextAlignment(.leading)
                     Spacer(minLength: 0)
                 }
@@ -171,7 +200,7 @@ struct EditClashSheet: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(mine ? "Keep Mine" : "Keep the Newer One")\(clash.title.isEmpty ? "" : ", \(clash.title)")")
+            .accessibilityLabel("\(title)\(clash.title.isEmpty ? "" : ", \(clash.title)")")
             .accessibilityAddTraits(on ? .isSelected : [])
             if text.isEmpty { Text("Empty").foregroundStyle(.secondary) } else { ScheduleLongText(text: text, lines: 8) }
         }
@@ -440,6 +469,8 @@ struct TaskAnswerSheet: View {
     @State private var problem: String?
     /// The answer on its way, kept while it's unsure whether it arrived.
     @State private var words: TaskWords?
+    /// The task as it is now, when it's waiting for something new.
+    @State private var asked: KanbanCard?
     @FocusState private var focused: Bool
 
     private var clean: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -458,7 +489,7 @@ struct TaskAnswerSheet: View {
                             }
                         }
                     }
-                    if let needs = task.needs, !needs.isEmpty {
+                    if let needs = (asked ?? task).needs, !needs.isEmpty {
                         Text(LKMessageBubble.markdown(needs))
                             .font(LK.Typography.callout)
                             .textSelection(.enabled)
@@ -500,12 +531,72 @@ struct TaskAnswerSheet: View {
         Task {
             defer { sending = false }
             do {
-                answered(try await say.send(to: task.id, on: board, through: gateway))
-                dismiss()
+                let card = try await say.send(to: task.id, on: board, through: gateway)
+                if say.askedAgain {
+                    asked = card
+                    problem = TaskWords.askedAgainWords
+                } else {
+                    answered(card)
+                    dismiss()
+                }
             } catch {
                 problem = say.unsure ? "It may have been added. \(TaskWords.unsureWords)" : error.localizedDescription
             }
         }
+    }
+}
+
+/// Moving or archiving a task that's being worked on stops that work: asked first, like giving it away.
+struct TaskStop: Equatable {
+    let title: String
+    let words: String
+    /// "Stop and Move".
+    let button: String
+
+    /// nil when nobody is stopped: none of them is being worked on.
+    static func question(_ tasks: [KanbanCard], to status: String, in board: KanbanBoardResult?, name: (String?) -> String?) -> TaskStop? {
+        let stopped = tasks.filter { $0.status == "running" }
+        guard status != "running", let first = stopped.first else { return nil }
+        let who = workers(stopped, name: name)
+        let archive = status == KanbanBoard.archived
+        let it = stopped.count == 1 ? "it" : "them"
+        let doing = archive ? "Archiving \(it)" : "Moving \(it) to \(KanbanBoard.place(status, in: board))"
+        let now = stopped.count == 1 ? "\(who) is working on “\(first.title)” now."
+            : "\(stopped.count) of these tasks are being worked on now, by \(who)."
+        return TaskStop(title: "Stop \(who)?", words: "\(now) \(doing) stops that work.", button: archive ? "Stop and Archive" : "Stop and Move")
+    }
+
+    /// Moving to “Waiting for Your Answer” asks what it waits for. With `stop`, about stopping the work in the
+    /// same question.
+    static func waitingTitle(_ stop: TaskStop?) -> String { stop?.title ?? "What Is It Waiting For?" }
+    static func waitingWords(_ stop: TaskStop?) -> String {
+        stop?.words ?? "It goes under “Waiting for Your Answer” until you answer it or move it on."
+    }
+
+    /// "Ada and Bo".
+    static func workers(_ tasks: [KanbanCard], name: (String?) -> String?) -> String {
+        tasks.map { name($0.assignee) ?? "An agent" }
+            .reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+            .formatted(.list(type: .and))
+    }
+}
+
+/// A move that waits for the answer to "Stop Ada?".
+struct TaskStopping {
+    let question: TaskStop
+    let go: @MainActor () -> Void
+}
+
+struct TaskStopQuestion: ViewModifier {
+    @Binding var asking: TaskStopping?
+
+    func body(content: Content) -> some View {
+        content
+            .alert(asking?.question.title ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
+                   presenting: asking) { stopping in
+                Button(stopping.question.button, role: .destructive) { stopping.go() }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text($0.question.words) }
     }
 }
 
@@ -531,8 +622,7 @@ struct TaskAgentSheet: View {
     static func handover(_ tasks: [KanbanCard], to agent: String?, name: (String?) -> String?) -> Handover? {
         let stopped = tasks.filter { $0.status == "running" && $0.assignee != agent }
         guard let first = stopped.first else { return nil }
-        let workers = stopped.map { name($0.assignee) ?? "An agent" }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-        let who = workers.formatted(.list(type: .and))
+        let who = TaskStop.workers(stopped, name: name)
         let next = agent.flatMap { name($0) }
         let after = next.map { "\($0) starts over from what's on the task." } ?? "Nobody picks it up until you choose an agent."
         if tasks.count == 1 {

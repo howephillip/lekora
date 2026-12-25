@@ -7,7 +7,7 @@ struct TaskWordsEdit: Equatable {
     var body: String
 
     init(title: String, body: String) {
-        self.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.title = title.split(whereSeparator: \.isWhitespace).joined(separator: " ")  // on one line, as the board keeps it
         self.body = body.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -25,6 +25,15 @@ struct TaskWordsEdit: Equatable {
             guard mine != opened[keyPath: field], newer != opened[keyPath: field], newer != mine else { return nil }
             return EditClash(id: id, title: name, mine: mine, newer: newer)
         }
+    }
+
+    /// What you opened, brought up to what your own last save (`sent`) changed on the board: its reply may have
+    /// been lost, and it isn't someone else's change. Words you hadn't touched stay as you opened them, so a
+    /// newer version of those is left alone.
+    func after(_ sent: TaskWordsEdit?, now: TaskWordsEdit) -> TaskWordsEdit {
+        guard let sent else { return self }
+        return TaskWordsEdit(title: sent.title != title && now.title == sent.title ? now.title : title,
+                             body: sent.body != body && now.body == sent.body ? now.body : body)
     }
 
     /// Yours on top of what's on the board now, except where the newer one stays.
@@ -51,6 +60,8 @@ struct TaskEditorView: View {
     @State private var details = ""
     /// Editing: the words as they were when you opened them (the page behind may load newer ones meanwhile).
     @State private var opened: TaskWordsEdit?
+    /// Editing: your words as they were last sent, while the reply hasn't come.
+    @State private var sent: TaskWordsEdit?
     /// Changed on the board too, since: which to keep?
     @State private var clash: Clash?
     @State private var assignee: String?
@@ -157,7 +168,7 @@ struct TaskEditorView: View {
                 TaskPickSheet(gateway: gateway, board: board, chosen: waitsOn) { waitsOn = $0 }
             }
             .sheet(isPresented: $choosingModel) {
-                TaskModelSheet(gateway: gateway, current: model?.model) { model = $0 }
+                TaskModelSheet(gateway: gateway, current: model) { model = $0 }
             }
             .sheet(isPresented: $choosingSkills) {
                 if let assignee { TaskSkillsSheet(gateway: gateway, profileId: assignee, chosen: skills) { skills = $0 } }
@@ -169,6 +180,7 @@ struct TaskEditorView: View {
                     title = kept.title
                     details = kept.body
                     self.opened = clash.now
+                    sent = nil
                     save()
                 }
             }
@@ -363,14 +375,23 @@ struct TaskEditorView: View {
 
     /// Sends only the words you changed, after a look at the task as it is now.
     private func change(_ id: String) async {
-        guard let opened else { return }
+        guard let start = opened else { return }
+        let mine = words
         do {
-            guard words != opened else { return dismiss() }
+            guard sent != nil || mine != start else { return dismiss() }
             let fresh = try await gateway.kanbanTask(id, board: board.board).task
             let now = TaskWordsEdit(fresh)
-            let clashes = words.clashes(opened: opened, now: now)
+            let base = start.after(sent, now: now)
+            opened = base
+            let clashes = mine.clashes(opened: base, now: now)
             guard clashes.isEmpty else { return clash = Clash(now: now, clashes: clashes) }
-            saved(try await gateway.editTask(id, on: board.board, words.edit(from: opened)))
+            let edit = mine.edit(from: base)
+            if edit == KanbanEdit() {
+                saved(fresh)  // an earlier try got it all there
+            } else {
+                sent = mine
+                saved(try await gateway.editTask(id, on: board.board, edit))
+            }
             dismiss()
         } catch {
             problem = OneAdd.replyLost(error) ? "The connection dropped, so this may not be saved yet. Your words are still here: tap Save again."
@@ -484,8 +505,22 @@ struct TaskFetchingRow: View {
 
 struct TaskModelChoice: Equatable {
     let model: String
+    /// "" when only the ID is known.
     let provider: String
     var name: String { model.split(separator: "/").last.map(String.init) ?? model }
+
+    /// In the list, from this very provider (several can have the same model).
+    func isListed(in providers: [KanbanModelProvider]) -> Bool {
+        providers.contains { $0.slug == provider && $0.models.contains(model) }
+    }
+}
+
+extension TaskModelChoice {
+    /// What a task or cron job has now; nil: the agent's own.
+    init?(_ model: String?, provider: String?) {
+        guard let model, !model.isEmpty else { return nil }
+        self.init(model: model, provider: provider ?? "")
+    }
 }
 
 /// Which model does this one task, or this cron job (nil: the agent's own).
@@ -494,7 +529,8 @@ struct TaskModelSheet: View {
     var title = "Model for This Task"
     /// Any model's ID can be typed too.
     var takesIDs = false
-    let current: String?
+    let current: TaskModelChoice?
+    /// Only when it's another one than now.
     let pick: (TaskModelChoice?) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var providers: [KanbanModelProvider]?
@@ -520,22 +556,25 @@ struct TaskModelSheet: View {
                     LKSearchField(takesIDs ? "Search, or type a model's ID" : "Search models", text: $query).padding(.bottom, 4)
                     if query.isEmpty {
                         row("The agent's own", nil, picked: current == nil)
+                        // Not one of the list's, or from another provider: it stays as it is, provider and all.
+                        if let current, providers != nil || problem != nil, !current.isListed(in: providers ?? []) {
+                            LKDayHeader("Chosen Now")
+                            row(current.provider.isEmpty ? current.model : "\(current.model) (\(providerName(current.provider)))", current, picked: true)
+                        }
                     }
                     ForEach(providers ?? []) { provider in
                         let models = provider.models.filter { LKModelText.matches(query, in: [$0, provider.name]) }
                         if !models.isEmpty {
                             LKDayHeader(provider.name)
                             ForEach(models, id: \.self) { model in
-                                row(model, TaskModelChoice(model: model, provider: provider.slug), picked: model == current)
+                                let choice = TaskModelChoice(model: model, provider: provider.slug)
+                                row(model, choice, picked: choice == current)
                             }
                         }
                     }
                     if let typed {
                         LKDayHeader("By ID")
-                        row("Use “\(typed)”", TaskModelChoice(model: typed, provider: ""), picked: typed == current)
-                    } else if takesIDs, query.isEmpty, let current, let providers, !providers.contains(where: { $0.models.contains(current) }) {
-                        LKDayHeader("By ID")
-                        row(current, TaskModelChoice(model: current, provider: ""), picked: true)
+                        row("Use “\(typed)”", TaskModelChoice(model: typed, provider: ""), picked: typed == current?.model)
                     }
                     if nothing { Text("No models with “\(query)”.").foregroundStyle(.secondary).padding(.vertical, LK.Spacing.xl) }
                     if let problem { LKNotice(.warning, problem) }
@@ -560,9 +599,11 @@ struct TaskModelSheet: View {
         }
     }
 
+    private func providerName(_ slug: String) -> String { providers?.first { $0.slug == slug }?.name ?? slug }
+
     private func row(_ title: String, _ choice: TaskModelChoice?, picked: Bool) -> some View {
         Button {
-            pick(choice)
+            if !picked { pick(choice) }  // the one it has already: nothing changes, nor its provider
             dismiss()
         } label: {
             HStack {

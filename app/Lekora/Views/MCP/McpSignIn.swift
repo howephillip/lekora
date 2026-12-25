@@ -21,6 +21,8 @@ struct McpSignInButton: View {
     @State private var working = false
     /// Back from the sign-in page with no connection: it goes on when there is one.
     @State private var waiting = false
+    /// Whether this agent was signed in before, asked while the sign-in page is open.
+    @State private var before: Task<Bool?, Never>?
     @State private var loopback: LoopbackSignIn?
 
     static let appReturn = "lekora://mcp-oauth"
@@ -83,6 +85,7 @@ struct McpSignInButton: View {
                 // Some services only accept a return to this machine's own address.
                 started = try await gateway.startMcpSignIn(name, for: profileId, redirect: Self.loopbackReturn, shareWith: shareWith)
                 if let address = started.authorization_url.flatMap(URL.init(string:)), let flowId = started.flow_id {
+                    lookBefore()
                     loopback = LoopbackSignIn(flowId: flowId, url: address)
                     return
                 }
@@ -91,6 +94,7 @@ struct McpSignInButton: View {
             guard let address = started.authorization_url.flatMap(URL.init(string:)), let flowId = started.flow_id else {
                 return finished(started)
             }
+            lookBefore()
             do {
                 let callback = try await webAuthenticationSession.authenticate(using: address, callbackURLScheme: "lekora",
                                                                                preferredBrowserSession: .shared)
@@ -104,8 +108,12 @@ struct McpSignInButton: View {
         }
     }
 
+    private func lookBefore() {
+        before = Task { await McpReturn.signedIn(name, profileId, gateway) }
+    }
+
     private func finish(_ flowId: String, _ callback: URL) async {
-        finished(await McpReturn.finish(flowId, callback, name: name, for: profileId, on: gateway) { waiting = $0 })
+        finished(await McpReturn.finish(flowId, callback, name: name, for: profileId, on: gateway, before: before) { waiting = $0 })
         waiting = false
     }
 
@@ -120,8 +128,9 @@ struct McpSignInButton: View {
 /// What the page returned is never shown, kept or logged.
 @MainActor
 enum McpReturn {
+    /// `before`: whether the agent was signed in already, before this one was handed over (nil: not known).
     static func finish(_ flowId: String, _ callback: URL, name: String, for profileId: String, on gateway: GatewayClient,
-                       patience: TimeInterval = 120, pause: Duration = .seconds(1), waiting: (Bool) -> Void = { _ in }) async -> McpSignIn {
+                       before: Task<Bool?, Never>? = nil, patience: TimeInterval = 120, pause: Duration = .seconds(1), waiting: (Bool) -> Void = { _ in }) async -> McpSignIn {
         func failed(_ words: String) -> McpSignIn {
             McpSignIn(flow_id: flowId, status: "error", authorization_url: nil, error: words, tools: nil)
         }
@@ -146,23 +155,29 @@ enum McpReturn {
                     try? await Task.sleep(for: pause)
                     continue
                 }
-                if lost, await signedIn(name, profileId, gateway, pause) {
+                guard lost || OneAdd.replyLost(error) else { return failed(error.localizedDescription) }
+                // An older sign-in says nothing about this one.
+                if lost, await before?.value == false, await becameSignedIn(name, profileId, gateway, pause) {
                     return McpSignIn(flow_id: flowId, status: "approved", authorization_url: nil, error: nil, tools: nil)
                 }
-                return failed(OneAdd.replyLost(error) ? "The connection dropped before Hermes answered. Look here in a moment, and sign in again if it still asks."
-                              : error.localizedDescription)
+                return failed("The connection dropped before Hermes answered, so Lekora can't tell whether you're signed in. Test Connection on the server's page shows it.")
             }
         }
     }
 
     /// An older plugin forgets a sign-in it finished, so the server itself says whether it worked.
-    private static func signedIn(_ name: String, _ profileId: String, _ gateway: GatewayClient, _ pause: Duration) async -> Bool {
+    private static func becameSignedIn(_ name: String, _ profileId: String, _ gateway: GatewayClient, _ pause: Duration) async -> Bool {
         for _ in 0..<5 {
-            let agent = try? await gateway.mcpServers().first { $0.name == name }?.agents.first { $0.profile_id == profileId }
-            if agent?.signed_in == true { return true }
+            if await signedIn(name, profileId, gateway) == true { return true }
             try? await Task.sleep(for: pause)
         }
         return false
+    }
+
+    /// nil when it can't be told: no answer, or a server this agent doesn't have.
+    static func signedIn(_ name: String, _ profileId: String, _ gateway: GatewayClient) async -> Bool? {
+        guard let servers = try? await gateway.mcpServers(), let server = servers.first(where: { $0.name == name }) else { return nil }
+        return server.agents.first { $0.profile_id == profileId }?.signed_in
     }
 }
 

@@ -15,7 +15,8 @@ struct TaskDetailView: View {
     @State private var detail: KanbanTaskResult?
     @State private var failure: String?
     @State private var problem: String?
-    /// "It may have been added": the reply to a comment or a file was lost.
+    /// "It may have been added": the reply to a comment or a file was lost. Or the answer you sent again had
+    /// arrived, and the task is waiting for something new.
     @State private var unsure: String?
     /// Something worth knowing after an action ("Split into 3 tasks").
     @State private var notice: String?
@@ -39,6 +40,8 @@ struct TaskDetailView: View {
     @State private var pickingWaits = false
     @State private var showingLog = false
     @State private var blocking = false
+    /// A move that would stop an agent's work, until you've said yes.
+    @State private var stopping: TaskStopping?
     @State private var reason = ""
     @State private var confirmingStop = false
     @State private var confirmingDelete = false
@@ -741,19 +744,55 @@ struct TaskDetailView: View {
             defer { sending = false }
             do {
                 try await say.send(to: taskId, on: boardSlug, known: detail?.comments, through: gateway)
-                comment = ""
-                composing = false
-                changes += 1
+                if say.askedAgain {
+                    unsure = TaskWords.askedAgainWords  // your words stay, for you to decide
+                } else {
+                    comment = ""
+                    composing = false
+                    changes += 1
+                }
                 await load()
             } catch {
-                if say.unsure { unsure = TaskWords.unsureWords } else { problem = plain(error) }
+                if say.unsure {
+                    unsure = TaskWords.unsureWords
+                    if gateway.isOnline { await load() }  // it may be there already; else when it's back
+                } else {
+                    problem = plain(error)
+                }
             }
         }
     }
 
+    /// Loaded again after a lost reply: words that arrived after all aren't left in the field, where they'd be
+    /// taken for the answer to the next question.
+    private func settle(_ now: KanbanTaskResult) {
+        guard let said = words, said.settled(by: now, on: gateway) else { return }
+        words = nil
+        if clean(comment) == said.text {
+            comment = ""
+            composing = false
+        }
+        if unsure == TaskWords.unsureWords { unsure = nil }
+        notice = said.continues ? "Your answer arrived." : "Your comment arrived."
+    }
+
     // MARK: - Changes
 
-    private func move(to status: String, note: String? = nil) {
+    private var unsureTitle: String {
+        unsure == TaskWords.askedAgainWords ? "It's Waiting for Something New" : "It May Have Been Added"
+    }
+
+    /// "Stop Ada?", when moving it there stops someone's work.
+    private func stopQuestion(to status: String) -> TaskStop? {
+        TaskStop.question(detail.map { [$0.task] } ?? [], to: status, in: known) { KanbanBoard.agentName($0, among: gateway.profiles) }
+    }
+
+    /// Asks first when it stops an agent's work (`asked`: it has).
+    private func move(to status: String, note: String? = nil, asked: Bool = false) {
+        if !asked, let question = stopQuestion(to: status) {
+            stopping = TaskStopping(question: question) { move(to: status, note: note, asked: true) }
+            return
+        }
         change("move") { try await gateway.moveTask(taskId, on: boardSlug, to: status, note: note) }
     }
 
@@ -850,6 +889,7 @@ struct TaskDetailView: View {
             guard !leaving else { return }
             detail = got
             failure = nil
+            settle(got)
         } catch is CancellationError {
         } catch {
             guard !leaving else { return }
@@ -886,7 +926,7 @@ struct TaskDetailView: View {
             }
             Section {
                 if task.status != KanbanBoard.archived {
-                    Button("Archive", systemImage: "archivebox") { move(to: KanbanBoard.archived) }
+                    Button(task.status == "running" ? "Archive…" : "Archive", systemImage: "archivebox") { move(to: KanbanBoard.archived) }
                 }
                 if task.status != "running" {
                     Button("Delete…", systemImage: "trash", role: .destructive) { confirmingDelete = true }
@@ -920,18 +960,21 @@ struct TaskDetailView: View {
             } message: { file in
                 Text("“\(file.name)” is deleted from the task on the Hermes instance.")
             }
-            .alert("What Is It Waiting For?", isPresented: $blocking) {
-                TextField("In your words (optional)", text: $reason)
+            // One question for one an agent is working on: it says that too.
+            .alert(TaskStop.waitingTitle(stopQuestion(to: "blocked")), isPresented: $blocking) {
+                let stop = stopQuestion(to: "blocked")
+                TextField("What it's waiting for (optional)", text: $reason)
                 Button("Cancel", role: .cancel) { reason = "" }
-                Button("Move") {
+                Button(stop?.button ?? "Move", role: stop == nil ? nil : .destructive) {
                     let words = clean(reason)
                     reason = ""
-                    move(to: "blocked", note: words.isEmpty ? nil : words)
+                    move(to: "blocked", note: words.isEmpty ? nil : words, asked: stop != nil)
                 }
             } message: {
-                Text("It goes under “Waiting for Your Answer” until you answer it or move it on.")
+                Text(TaskStop.waitingWords(stopQuestion(to: "blocked")))
             }
-            .alert("It May Have Been Added", isPresented: Binding(get: { unsure != nil }, set: { if !$0 { unsure = nil } })) {
+            .modifier(TaskStopQuestion(asking: $stopping))
+            .alert(unsureTitle, isPresented: Binding(get: { unsure != nil }, set: { if !$0 { unsure = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: {
                 Text(unsure ?? "")
@@ -965,7 +1008,7 @@ struct TaskDetailView: View {
                 TaskDueSheet(current: detail?.task.due_at) { due in edit(KanbanEdit(due: .some(due))) }
             }
             .sheet(isPresented: $pickingModel) {
-                TaskModelSheet(gateway: gateway, current: detail?.task.model) { choice in
+                TaskModelSheet(gateway: gateway, current: detail.flatMap { TaskModelChoice($0.task.model, provider: $0.task.provider) }) { choice in
                     edit(KanbanEdit(model: .some(choice?.model), provider: choice?.provider))
                 }
             }

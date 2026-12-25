@@ -206,6 +206,36 @@ final class McpTests: XCTestCase {
         XCTAssertEqual(host.received(type: "mcp.signin.start").count, 0)
     }
 
+    /// An older plugin forgets a finished sign-in, so the server list has to say whether it worked. It can't
+    /// for an agent that was signed in before.
+    @MainActor
+    func testAnOlderSignInIsntTakenForThisOne() async throws {
+        for (before, status) in [(false, "approved"), (true, "error"), (nil, "error")] as [(Bool?, String)] {
+            let host = try FakeHost()
+            host.forgetsSignIns = true
+            host.mcpServers = [["name": "linear", "description": "", "source": "catalog", "kind": "url", "url": "https://linear.example/mcp",
+                                "auth": "oauth", "agents": [["profile_id": "default", "enabled": true, "tools": "all", "signed_in": true]]]]
+            try await host.start()
+            defer { host.stop() }
+            let store = InMemoryCredentialStore()
+            try SavedHost(instanceId: host.instanceId, instanceName: host.instanceName, deviceId: "dev_1",
+                          deviceToken: host.acceptedDeviceToken, endpoints: [host.endpoint],
+                          enabledProfileIds: ["default"], activeProfileId: "default").save(to: store)
+            let gateway = GatewayClient(keychain: store, requireTLS: false)
+            gateway.minimumRetryInterval = 0
+            await gateway.resumeSavedSession()
+            let signedIn = await McpReturn.signedIn("linear", "default", gateway)
+            XCTAssertEqual(signedIn, true)
+            let unknown = await McpReturn.signedIn("gone", "default", gateway)
+            XCTAssertNil(unknown)
+            host.loseReplies = ["mcp.signin.finish"]
+            let result = await McpReturn.finish("f1", URL(string: "lekora://mcp-oauth?code=c1&state=s1")!, name: "linear", for: "default",
+                                                on: gateway, before: Task { before }, pause: .milliseconds(20))
+            XCTAssertEqual(result.status, status, "signed in before: \(String(describing: before))")
+            if status == "error" { XCTAssertTrue(result.error?.contains("can't tell") == true) }
+        }
+    }
+
     @MainActor
     func testASignInGivesUpPlainlyWithoutShowingTheCode() async throws {
         let store = InMemoryCredentialStore()
