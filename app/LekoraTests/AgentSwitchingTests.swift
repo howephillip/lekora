@@ -200,3 +200,40 @@ final class AgentSwitchingTests: XCTestCase {
         XCTAssertNil(try JSONDecoder().decode(ProfileData.self, from: Data(without.utf8)).description)
     }
 }
+
+/// The top of a chat (docs/chat-screen.md).
+final class ChatTopBarTests: XCTestCase {
+    func testWhatTheTopSays() {
+        let normal = ChatHeaderDetail(model: "anthropic/claude-sonnet-5.5")
+        XCTAssertEqual(normal.whole, "claude-sonnet-5.5")
+        XCTAssertNil(normal.needed, "the model gives way when there's little room")
+        let several = ChatHeaderDetail(computer: "Mac mini", model: "openai/gpt-5")
+        XCTAssertEqual(several.whole, "Mac mini · gpt-5")
+        XCTAssertEqual(several.needed, "Mac mini")
+        let offline = ChatHeaderDetail(auto: true, connection: "Offline", computer: "Mac mini", model: "openai/gpt-5")
+        XCTAssertEqual(offline.whole, "Offline", "not connected: just that")
+        XCTAssertEqual(offline.needed, "Offline")
+        XCTAssertTrue(offline.auto, "the badge stays")
+        XCTAssertNil(ChatHeaderDetail().whole)
+    }
+
+    func testALongNameBreaksBetweenWords() {
+        let width: (String) -> CGFloat = { CGFloat($0.count) }
+        XCTAssertEqual(ChatHeaderDetail.twoLines("Research Helper", width: width), ["Research", "Helper"])
+        XCTAssertEqual(ChatHeaderDetail.twoLines("My Research Helper", width: width), ["My Research", "Helper"])
+        XCTAssertNil(ChatHeaderDetail.twoLines("Superintendent", width: width), "never inside a word")
+    }
+
+    func testVoiceButtonAndVoiceStyle() {
+        let off = AgentVoiceSettings(speak: "off", style: "personality")
+        XCTAssertEqual(off.replying(in: off.style).speak, "always", "a tap turns it on")
+        XCTAssertTrue(off.replying(in: off.style).isPersonality, "in the style it had")
+        XCTAssertFalse(off.styled("tts").repliesOn, "choosing a style doesn't turn replies on")
+        XCTAssertFalse(off.styled("tts").isPersonality)
+        let notes = AgentVoiceSettings(speak: "voice_notes")
+        XCTAssertEqual(notes.replying(in: "personality").speak, "voice_notes", "To My Voice Notes stays")
+        XCTAssertEqual(notes.styled("personality").speak, "voice_notes")
+        XCTAssertFalse(notes.replying(in: nil).repliesOn)
+        XCTAssertEqual(notes.replying(in: nil).style, "tts")
+    }
+}
