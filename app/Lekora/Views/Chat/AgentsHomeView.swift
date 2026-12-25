@@ -598,7 +598,7 @@ public struct AgentsHomeView: View {
             do {
                 try await client.startNewChat(in: key.profileId, stoppingWork: stoppingWork)
                 newChats += 1
-                client.switchToProfile(key.profileId)
+                client.openAgent(key.profileId)
                 if path.last == .agent(key) {
                     path.append(.chat(key))
                 } else {
@@ -634,7 +634,7 @@ public struct AgentsHomeView: View {
                 AgentPageView(gateway: client, key: key, profile: profile,
                               instanceName: hosts.hasSeveral ? name(of: client) : nil, zoom: zoom,
                               continueChat: {
-                                  client.switchToProfile(key.profileId)
+                                  client.openAgent(key.profileId)
                                   path.append(.chat(key))
                               },
                               newChat: { startNewChat(key) },
@@ -644,13 +644,13 @@ public struct AgentsHomeView: View {
         case .allChats(let key):
             if let client = hosts.client(for: key.instanceId) {
                 PastChatsView(gateway: client, profileId: key.profileId, agentName: agentName(key.profileId, on: client),
-                              openCurrent: { path = [.chat(key)] },
-                              continued: { path = [.chat(key)] })
+                              openCurrent: { open(key, on: client) },
+                              continued: { open(key, on: client) })
             }
         case .read(let chat, _):
             if let key = route.key, let client = hosts.client(for: key.instanceId) {
                 ChatReaderView(gateway: client, profileId: key.profileId, agentName: agentName(key.profileId, on: client),
-                               chat: chat, continued: { path = [.chat(key)] })
+                               chat: chat, continued: { open(key, on: client) })
             }
         }
     }
@@ -770,7 +770,7 @@ public struct AgentsHomeView: View {
     }
 
     private func open(_ key: AgentKey, on client: GatewayClient) {
-        client.switchToProfile(key.profileId)
+        client.openAgent(key.profileId)
         path = [.chat(key)]
     }
 

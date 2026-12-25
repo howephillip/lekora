@@ -114,6 +114,18 @@ final class AgentSwitchingTests: XCTestCase {
         XCTAssertEqual(gateway.activeProfileId, "work")
     }
 
+    /// Search and All Chats show agents that are off here too: opening one must not write to another.
+    func testOpeningAnAgentThatIsOffSwitchesItOn() async {
+        let gateway = await pairedGateway()
+        gateway.chooseProfiles(["work"])
+        gateway.openAgent("coder")
+        XCTAssertEqual(gateway.activeProfileId, "coder")
+        XCTAssertEqual(Set(gateway.enabledProfiles.map(\.profile_id)), ["work", "coder"])
+        XCTAssertNotNil(gateway.news)
+        gateway.openAgent("nobody")
+        XCTAssertEqual(gateway.activeProfileId, "coder")
+    }
+
     func testActiveAgentIsRememberedAcrossLaunches() async {
         let store = InMemoryCredentialStore()
         let gateway = await pairedGateway(store)
