@@ -30,7 +30,6 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 - **Forget** now also deletes this phone's copies of that instance's photos, files, voice notes and artifact pictures. Your other instances' stay, and so does everything on the instance itself.
 - **Artifacts stay on their own page.** Links still open in Safari, but a page can't swap itself for another website. A button that sends you elsewhere by script now does nothing.
 - **Left as it is:** an artifact's small picture still loads the page's online parts when its card comes into sight, before you open it. Limiting that would leave online images and fonts out of the pictures.
-- **Not checked:** not built, tests written but not run, nothing seen on screen (the pairing question over an open sheet or call needs a look). App only: no Hermes update needed.
 - **Checked:** all app tests, plugin tests (669) and 49 tests against real Hermes on your instance; two agents read the lost messages fix for mistakes. **Not checked on a phone:** all of the above; losing the connection for real; calls that lose the connection.
 - **Known:** chosen photos and an unsent recording are kept only while the app runs. If the agent is deleted from another phone, messages waiting for it stay hidden here.
 
