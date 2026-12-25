@@ -474,6 +474,17 @@ final class ChatDeleteTests: XCTestCase {
         XCTAssertEqual(ChatSort.allCases.map(\.title), ["Newest", "Most Messages", "Highest Cost"])
     }
 
+    /// All Chats' cards show what they're sorted by, and nothing extra otherwise.
+    func testCardsShowWhatTheyAreSortedBy() {
+        let chat = ChatSessionInfo(session_id: "x", messages: 42, cost: 0.42)
+        XCTAssertNil(ChatCard.measure(chat, sortedBy: .recent))
+        XCTAssertEqual(ChatCard.measure(chat, sortedBy: .messages)?.text, "42")
+        XCTAssertEqual(ChatCard.measure(chat, sortedBy: .messages)?.spoken, "42 messages")
+        XCTAssertEqual(ChatCard.measure(ChatSessionInfo(session_id: "x", messages: 1), sortedBy: .messages)?.spoken, "1 message")
+        XCTAssertEqual(ChatCard.measure(chat, sortedBy: .cost)?.text, "$0.42")
+        XCTAssertNil(ChatCard.measure(ChatSessionInfo(session_id: "x", messages: 3), sortedBy: .cost), "Hermes has no figure")
+    }
+
     func testNoShowAutomatedLeft() throws {
         // The owner dropped Show Automated (2026-12-23): nothing in All Chats offers it any more.
         let source = try String(contentsOf: URL(fileURLWithPath: #filePath)
@@ -602,8 +613,9 @@ final class ChatRenameTests: XCTestCase {
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Lekora/Views/Chat/PastChatsView.swift"), encoding: .utf8)
         XCTAssertTrue(source.contains(".swipeActions(edge: .leading"))
-        XCTAssertTrue(source.contains("{ pendingRename = chat }\n                    .tint(LK.Palette.accent)"))
-        XCTAssertEqual(source.components(separatedBy: "Button(\"Rename\", systemImage: \"pencil\")").count - 1, 2,
-                       "the swipe and the reader's ••• menu")
+        XCTAssertTrue(source.contains("{ pendingRename = chat }\n                .tint(LK.Palette.accent)"))
+        XCTAssertEqual(source.components(separatedBy: "Button(\"Rename\", systemImage: \"pencil\")").count - 1, 3,
+                       "the swipe, press and hold, and the reader's ••• menu")
+        XCTAssertEqual(source.components(separatedBy: "{ pendingDelete = chat }").count - 1, 3, "Delete too, and it always asks")
     }
 }

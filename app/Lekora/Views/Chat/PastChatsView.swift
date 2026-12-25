@@ -1,11 +1,10 @@
 import SwiftUI
 
-/// All Chats (docs/chats.md, docs/continuity.md): an agent's conversations from every app
-/// (Lekora, Desktop, Terminal, …) as Hermes keeps them, grouped Today / Yesterday / This Week /
-/// Earlier, with its own search. Automated runs stay hidden. Sort: Newest (grouped by day), Most
-/// Messages or Highest Cost (one list, with the count or the cost on each row). One can be read
-/// here, continued (Hermes' own /resume), which makes it the Lekora chat, deleted (swipe left) or
-/// renamed (swipe right).
+/// All Chats (docs/chats.md, docs/continuity.md): an agent's conversations from every app (Lekora,
+/// Desktop, Terminal, …) as Hermes keeps them, as Home's cards, by day, with their own search. Automated
+/// runs stay hidden. Sorted by Newest (by day), Most Messages or Highest Cost (one list, with the count or
+/// the cost on each card). One can be read here, continued (Hermes' own /resume), which makes it the Lekora
+/// chat, deleted (swipe left) or renamed (swipe right); both are in press and hold too.
 struct PastChatsView: View {
     @ObservedObject var gateway: GatewayClient
     let profileId: String
@@ -17,146 +16,293 @@ struct PastChatsView: View {
     /// After Continue Here (default: close this list).
     var continued: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pager = ChatPager()
     @State private var loaded = false
     @State private var loadingMore = false
+    /// The next page didn't come: a button instead of the spinner.
+    @State private var moreFailed = false
     @State private var failure: String?
     @State private var query = ""
+    /// What the list on screen was asked for.
+    @State private var shownFor: Asked?
+    /// Goes up with every first page, so a next page asked for before it isn't added after it.
+    @State private var round = 0
+    @State private var opened: ChatSessionInfo?
+    /// Continued a chat: this list goes too, once the chat over it has.
+    @State private var closing = false
     @State private var pendingDelete: ChatSessionInfo?
     @State private var pendingRename: ChatSessionInfo?
+    @State private var toast: LKToast?
+    @State private var deleted = 0
     @AppStorage("chatSort") private var sortChoice = ChatSort.recent.rawValue
 
     private var searchText: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var sort: ChatSort { ChatSort(rawValue: sortChoice) ?? .recent }
     /// Searching is always newest first (the host orders matches by time).
     private var shownSort: ChatSort { searchText.isEmpty ? sort : .recent }
+    private var asked: Asked { Asked(words: searchText, sort: shownSort) }
+    private struct Asked: Equatable { let words: String; let sort: ChatSort }
+    private var connected: Bool {
+        if case .connected = gateway.state { return true }
+        return false
+    }
 
     var body: some View {
-        List {
-            if pager.chats.isEmpty {
-                if let failure {
-                    LKNotice(.warning, failure)
-                } else if !loaded {
-                    HStack { Spacer(); ProgressView(); Spacer() }
-                } else if !searchText.isEmpty {
-                    note("No chats with “\(searchText)”.")
+        content
+            .background(LK.Canvas.page.ignoresSafeArea())
+            .navigationTitle("All Chats")
+            .navigationSubtitle(agentName)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                if standalone {
+                    ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                }
+            }
+            .navigationDestination(isPresented: Binding(get: { opened != nil }, set: { if !$0 { opened = nil } })) {
+                if let opened {
+                    ChatReaderView(gateway: gateway, profileId: profileId, agentName: agentName, chat: opened) {
+                        if let continued { continued() } else { close() }
+                    }
+                }
+            }
+            .onAppear { if closing { dismiss() } }
+            .task(id: asked) {
+                // Coming back from a chat keeps the list where it was.
+                guard shownFor != asked else { return }
+                // A moment after typing stops (straight away the first time, and for another order).
+                if let shownFor, shownFor.words != searchText {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                }
+                guard !Task.isCancelled else { return }
+                await load(reset: true)
+            }
+            .onChange(of: connected) { _, now in
+                if now, pager.chats.isEmpty { Task { await load(reset: true) } }
+            }
+            .onChange(of: gateway.deletedChats) { _, _ in
+                pager.remove { gateway.isDeleted($0) }
+            }
+            .deletingChats($pendingDelete, gateway: { _ in gateway }, profileId: profileId) { chat in
+                pager.remove { $0.session_id == chat.session_id }
+                deleted += 1
+                toast = LKToast(text: "Deleted")
+            }
+            .renamingChats($pendingRename, gateway: { _ in gateway }, profileId: profileId)
+            .sensoryFeedback(.impact(weight: .medium), trigger: deleted)
+            .sensoryFeedback(.selection, trigger: sortChoice)
+            .lkToast($toast)
+    }
+
+    // MARK: - The page
+
+    @ViewBuilder
+    private var content: some View {
+        if loaded && failure == nil {
+            VStack(spacing: 0) {
+                LKSearchField("Search \(agentName)'s chats", text: $query)
+                    .padding(.horizontal, LK.Spacing.lg)
+                    .padding(.bottom, LK.Spacing.xs)
+                // Matches always come newest first, so there's nothing to choose while searching.
+                if searchText.isEmpty { sorts }
+                list
+            }
+            .animation(LK.Motion.respecting(reduceMotion, LK.Motion.snap), value: searchText.isEmpty)
+        } else {
+            LKPage {
+                if !connected {
+                    LKEmpty.notConnected("\(agentName)'s list of chats is", gateway.savedHost?.instanceName)
+                } else if let failure {
+                    LKEmpty.failed("Couldn't Load the Chats", failure) {
+                        self.failure = nil
+                        loaded = false
+                        Task { await load(reset: true) }
+                    }
                 } else {
-                    note("No chats with \(agentName) yet.")
+                    LKLoading()
+                }
+            }
+        }
+    }
+
+    /// The order, always in sight; goes sideways when the words are big.
+    private var sorts: some View {
+        ScrollViewReader { scroller in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(ChatSort.allCases) { choice in
+                        LKChip(title: choice.title, selected: sort == choice) { sortChoice = choice.rawValue }
+                            .accessibilityHint("Sorts the chats")
+                            .id(choice)
+                    }
+                }
+                .padding(.horizontal, LK.Spacing.lg)
+            }
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .onAppear { if sort != .recent { scroller.scrollTo(sort) } }
+        }
+        .transition(.opacity)
+    }
+
+    // A `List` for its swipe actions (owner, 2026-12-23 and 24), dressed as Home's cards.
+    private var list: some View {
+        let cards = pager.chats.map { ChatCard(chat: $0, content: content(for: $0)) }
+        return List {
+            if cards.isEmpty {
+                if searchText.isEmpty {
+                    LKEmpty("No Chats Yet", "Your chats with \(agentName) show here, from every app.", symbol: "bubble.left.and.bubble.right")
+                        .chatRow()
+                } else {
+                    LKEmpty("No chats with “\(searchText)”", "Lekora looks in names and in every message.", symbol: "magnifyingglass")
+                        .chatRow()
                 }
             }
             if shownSort == .recent {
-                ForEach(LKChatSections.group(pager.chats)) { section in
-                    Section(section.title) {
-                        ForEach(section.chats) { chat in listed(chat) }
-                    }
+                ForEach(LKHomeFeed.sections(cards, date: \.content.date)) { section in
+                    LKDayHeader(section.title).chatRow()
+                    ForEach(section.items) { card in row(card) }
                 }
             } else {
-                ForEach(pager.chats) { chat in listed(chat) }
+                ForEach(cards) { card in row(card) }
             }
             if loadingMore {
-                HStack { Spacer(); ProgressView(); Spacer() }
+                ProgressView().frame(maxWidth: .infinity).padding(.vertical, LK.Spacing.sm).chatRow()
+            } else if moreFailed {
+                LKPillButton("Show Older Chats", systemImage: "arrow.clockwise") { Task { await load(reset: false) } }
+                    .frame(maxWidth: .infinity)
+                    .chatRow()
             }
         }
-        .searchable(text: $query, prompt: "Search \(agentName)'s chats")
-        .task(id: "\(searchText)|\(sortChoice)") {
-            // A moment after typing stops (straight away the first time).
-            if loaded { try? await Task.sleep(nanoseconds: 300_000_000) }
-            guard !Task.isCancelled else { return }
-            await load(reset: true)
-        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .environment(\.defaultMinListRowHeight, 1)
+        .contentMargins(.bottom, LK.Spacing.xl, for: .scrollContent)
+        .scrollDismissesKeyboard(.immediately)
+        .animation(LK.Motion.respecting(reduceMotion, LK.Motion.appear), value: cards.map(\.id))
         .refreshable { await load(reset: true) }
-        .navigationTitle("All Chats")
-        .navigationSubtitle(agentName)
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-        .toolbar {
-            if standalone {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    Picker("Sort", selection: $sortChoice) {
-                        ForEach(ChatSort.allCases) { choice in
-                            Label(choice.title, systemImage: choice.systemImage).tag(choice.rawValue)
-                        }
-                    }
-                } label: {
-                    Label("Sort", systemImage: "arrow.up.arrow.down.circle")
-                }
-                .accessibilityLabel("Sort chats")
-                .accessibilityValue(sort.title)
-            }
-        }
-        .onChange(of: gateway.deletedChats) { _, _ in
-            pager.remove { gateway.isDeleted($0) }
-        }
-        .deletingChats($pendingDelete, gateway: { _ in gateway }, profileId: profileId)
-        .renamingChats($pendingRename, gateway: { _ in gateway }, profileId: profileId)
     }
 
-    /// A row, with Delete on a swipe left and Rename on a swipe right, that loads the next page when the last one shows.
-    private func listed(_ chat: ChatSessionInfo) -> some View {
-        row(chat)
-            .onAppear {
-                if chat.id == pager.chats.last?.id { Task { await load(reset: false) } }
-            }
-            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                Button("Delete", systemImage: "trash", role: .destructive) { pendingDelete = chat }
-                    .tint(.red)
-            }
-            .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                Button("Rename", systemImage: "pencil") { pendingRename = chat }
-                    .tint(LK.Palette.accent)
-            }
+    /// Cards stay calm: the count only when sorting by messages, the cost only when sorting by cost.
+    private func content(for chat: ChatSessionInfo) -> LKFeedCard.Content {
+        var chat = chat
+        chat.profile_id = chat.profile_id ?? profileId
+        var card = HomeFeed.card(chat, agentName: agentName, on: gateway, highlighting: searchText.isEmpty ? nil : searchText)
+        card.measure = ChatCard.measure(chat, sortedBy: shownSort)
+        return card
     }
 
-    @ViewBuilder
-    private func row(_ chat: ChatSessionInfo) -> some View {
-        // Rows stay calm: the count only when sorting by messages, the cost only when sorting by cost.
-        let line = LKChatLine(LKChatLine.Content(gateway.retitled(chat), withPreview: true, highlighting: searchText),
-                              showsCount: shownSort == .messages, showsCost: shownSort == .cost)
-        if chat.current, let openCurrent {
-            Button(action: openCurrent) { line }
-                .buttonStyle(.plain)
-        } else {
-            NavigationLink {
-                ChatReaderView(gateway: gateway, profileId: profileId, agentName: agentName, chat: chat) {
-                    if let continued { continued() } else { dismiss() }
-                }
-            } label: {
-                line
+    /// A card, with Delete on a swipe left and Rename on a swipe right, that loads the next page when the last one shows.
+    private func row(_ card: ChatCard) -> some View {
+        let chat = card.chat
+        return Button { open(chat) } label: {
+            LKFeedCard(card.content, showsAgent: false)
+        }
+        .buttonStyle(.lkPressable)
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: LK.Radius.card, style: .continuous))
+        .contextMenu {
+            if chat.current, openCurrent != nil {
+                Button("Continue", systemImage: "arrow.right.circle") { open(chat) }
+            } else {
+                Button("Read", systemImage: "text.bubble") { open(chat) }
             }
+            Button("Rename", systemImage: "pencil") { pendingRename = chat }
+            Button("Delete…", systemImage: "trash", role: .destructive) { pendingDelete = chat }
+        }
+        .chatRow()
+        .onAppear {
+            if chat.id == pager.chats.last?.id { Task { await load(reset: false) } }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            // Not `.destructive`: that takes the card away before the question is answered.
+            Button("Delete", systemImage: "trash") { pendingDelete = chat }
+                .tint(LK.Palette.danger)
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button("Rename", systemImage: "pencil") { pendingRename = chat }
+                .tint(LK.Palette.accent)
         }
     }
 
-    private func note(_ text: String) -> some View {
-        Text(text)
-            .font(LK.Typography.callout)
-            .foregroundStyle(.secondary)
+    private func open(_ chat: ChatSessionInfo) {
+        LKKeyboard.dismiss()
+        if chat.current, let openCurrent { openCurrent() } else { opened = chat }
+    }
+
+    /// Closes this list from the chat open over it. Pushed, it can't go while covered: the chat goes first.
+    private func close() {
+        if !standalone {
+            closing = true
+            opened = nil
+        }
+        dismiss()
     }
 
     /// The first page (`reset`), or the next one while there are more.
     private func load(reset: Bool) async {
         let order = shownSort
+        let wanted = asked
         let before = reset ? nil : pager.nextBefore
         let offset = reset ? 0 : pager.nextOffset
         let hasNext = order == .recent ? before != nil : offset != nil
-        guard reset || (hasNext && !loadingMore) else { return }
-        if !reset { loadingMore = true }
-        defer { loadingMore = false }
+        guard reset || (hasNext && !loadingMore && shownFor == wanted) else { return }
+        if reset { round += 1 }
+        let mine = round
+        loadingMore = !reset
+        moreFailed = false
+        defer { if mine == round { loadingMore = false } }
         do {
             let page = try await gateway.listChats(in: profileId, query: searchText.isEmpty ? nil : searchText,
                                                    before: order == .recent ? before : nil, sort: order,
                                                    offset: order == .recent ? nil : offset)
+            // Another search or order was asked for meanwhile: this answer isn't for it.
+            guard !Task.isCancelled, wanted == asked, mine == round else { return }
             if reset { pager.reset(with: page) } else { pager.append(page) }
+            shownFor = wanted
             failure = nil
-        } catch is CancellationError {
-            return
+            loaded = true
         } catch {
-            if reset, pager.chats.isEmpty { failure = "Couldn't load the chats: \(error.localizedDescription)" }
+            guard !Task.isCancelled, !(error is CancellationError), wanted == asked, mine == round else { return }
+            if !loaded {
+                failure = error.localizedDescription
+            } else {
+                if !reset { moreFailed = true }
+                toast = LKToast(text: "Couldn't load the chats: \(error.localizedDescription)")
+            }
         }
-        loaded = true
+    }
+}
+
+/// A chat in All Chats and what its card shows.
+struct ChatCard: Identifiable {
+    let chat: ChatSessionInfo
+    let content: LKFeedCard.Content
+    var id: String { chat.id }
+
+    /// What the list is sorted by, for the card: nothing for Newest, or when Hermes has no figure.
+    static func measure(_ chat: ChatSessionInfo, sortedBy sort: ChatSort) -> LKFeedCard.Content.Measure? {
+        switch sort {
+        case .recent:
+            return nil
+        case .messages:
+            guard chat.messages > 0 else { return nil }
+            return .init(symbol: "bubble.left", text: "\(chat.messages)", spoken: "\(chat.messages) message\(chat.messages == 1 ? "" : "s")")
+        case .cost:
+            return chat.costLabel.map { .init(text: $0, spoken: "Cost \($0)") }
+        }
+    }
+}
+
+private extension View {
+    /// A row of the `List` that looks like the other pages: the card alone on the canvas.
+    func chatRow() -> some View {
+        frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, LK.Spacing.lg)
+            .padding(.vertical, LK.Spacing.md / 2)
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
     }
 }
 
@@ -210,67 +356,65 @@ struct ChatReaderView: View {
     let chat: ChatSessionInfo
     let continued: () -> Void
     @State private var messages: [ChatMessageData]?
+    /// Why the words aren't here (it keeps trying).
     @State private var failure: String?
+    /// Refreshing stopped working, and it's been said.
+    @State private var behind = false
     @State private var resuming = false
+    /// Over the button: why it couldn't be continued, or what Lekora changed in Hermes' settings.
+    @State private var notice: (kind: LKNotice.Kind, words: String)?
+    @State private var toast: LKToast?
     @State private var pendingDelete: ChatSessionInfo?
     @State private var pendingRename: ChatSessionInfo?
     @Environment(\.dismiss) private var dismissReader
-    /// What Lekora changed in Hermes' settings, shown for a moment.
-    @State private var changed: String?
 
     /// How often an open chat looks for new messages from the other app.
     static let refreshInterval: UInt64 = 4_000_000_000
 
-    private var whereFrom: String {
-        chat.isFromOtherApp ? "From \(chat.sourceTag ?? "another app")" : "Lekora chat"
+    private var title: String { LKChatText.preview(gateway.displayTitle(for: chat)) }
+    private var connected: Bool {
+        if case .connected = gateway.state { return true }
+        return false
     }
 
     var body: some View {
-        ScrollView {
-            LazyVStack(spacing: LK.Spacing.sm) {
-                Text(gateway.displayTitle(for: chat))
-                    .font(LK.Typography.headline)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
-                    .padding(.bottom, LK.Spacing.xs)
-                if let messages {
-                    if messages.isEmpty {
-                        Text("No messages to show in this chat.")
-                            .font(LK.Typography.callout)
-                            .foregroundStyle(.secondary)
-                            .padding()
-                    }
-                    ForEach(Array(messages.enumerated()), id: \.offset) { _, message in
-                        row(message)
-                    }
-                } else if failure == nil {
-                    ProgressView().padding()
+        LKPage(spacing: LK.Spacing.sm) {
+            header
+            if let messages {
+                if messages.isEmpty {
+                    LKEmpty("Nothing to Read", "This chat has no messages to show.", symbol: "bubble.left")
                 }
-                if let failure {
-                    LKNotice(.warning, failure)
+                ForEach(Array(messages.enumerated()), id: \.offset) { _, message in
+                    row(message)
                 }
-                if let changed {
-                    LKNotice(.info, changed)
+            } else if !connected {
+                LKEmpty.notConnected("This chat is", gateway.savedHost?.instanceName)
+            } else if let failure {
+                LKEmpty.failed("Couldn't Load This Chat", failure) {
+                    self.failure = nil
+                    Task { await load() }
                 }
+            } else {
+                LKLoading()
             }
-            .padding(.horizontal, LK.Spacing.lg)
-            .padding(.vertical, LK.Spacing.md)
         }
-        .defaultScrollAnchor(.bottom)
-        .lkScreenBackground()
-        .navigationTitle(gateway.displayTitle(for: chat))
+        .defaultScrollAnchor(messages?.isEmpty == false ? .bottom : .top)
+        .lkToast($toast)
+        .lkBottomBar { bar }
+        .navigationTitle(title)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
             ToolbarItem(placement: .principal) {
                 HStack(spacing: LK.Spacing.sm) {
-                    LKAgentAvatar(id: profileId, palette: gateway.avatarPalettes[profileId], size: 26)
+                    LKAgentAvatar(id: profileId, palette: gateway.avatarPalettes[profileId], size: 28)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(agentName)
+                        Text(title)
                             .font(LK.Typography.headline)
                             .lineLimit(1)
-                        Text(whereFrom)
+                        Text([agentName, chat.sourceTag].compactMap { $0 }.joined(separator: " · "))
                             .font(LK.Typography.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -281,30 +425,14 @@ struct ChatReaderView: View {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Button("Rename", systemImage: "pencil") { pendingRename = chat }
-                    Button("Delete", systemImage: "trash", role: .destructive) { pendingDelete = chat }
+                    Button("Delete…", systemImage: "trash", role: .destructive) { pendingDelete = chat }
                 } label: {
-                    Label("More", systemImage: "ellipsis.circle")
+                    Label("More", systemImage: "ellipsis")
                 }
             }
         }
         .deletingChats($pendingDelete, gateway: { _ in gateway }, profileId: profileId) { _ in dismissReader() }
         .renamingChats($pendingRename, gateway: { _ in gateway }, profileId: profileId)
-        .safeAreaInset(edge: .bottom) {
-            if !chat.current {
-                VStack(spacing: LK.Spacing.xs) {
-                    LKPrimaryButton(resuming ? "Continuing…" : "Continue Here", systemImage: "arrow.uturn.forward") {
-                        continueHere()
-                    }
-                    .disabled(resuming)
-                    Text("Read only. Continue Here to reply from your phone.")
-                        .font(LK.Typography.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, LK.Spacing.lg)
-                .padding(.vertical, LK.Spacing.sm)
-                .background(.bar)
-            }
-        }
         .task {
             await load()
             // New messages from the other app show up while it's open.
@@ -314,14 +442,59 @@ struct ChatReaderView: View {
         }
     }
 
+    // MARK: - The page
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: LK.Spacing.sm) {
+            Text(title)
+                .font(LK.Typography.title)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            LKFlow(spacing: 8, lineSpacing: 6) {
+                if let app = chat.sourceTag {
+                    LKTag(app, symbol: LKAppGlyph.symbol(for: chat.source), tint: KanbanBoard.ocean)
+                }
+                if let date = chat.lastDate {
+                    Text(LKTime.separatorLabel(date)).font(LK.Typography.subheadline).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.horizontal, 4)
+        .padding(.top, LK.Spacing.sm)
+        .padding(.bottom, LK.Spacing.md)
+    }
+
+    @ViewBuilder
+    private var bar: some View {
+        if let notice { LKNotice(notice.kind, notice.words) }
+        if !chat.current {
+            LKPrimaryButton(resuming ? "Continuing…" : "Continue Here", systemImage: "arrow.uturn.forward") {
+                continueHere()
+            }
+            .disabled(resuming || !connected)
+        }
+        Label(chat.current ? "Read only. This is the chat you're in now." : "Read only. Continue Here to reply from your phone.",
+              systemImage: "lock.fill")
+            .font(LK.Typography.caption)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+    }
+
     private func load() async {
         do {
             let fresh = try await gateway.chatHistory(chat.session_id, in: profileId)
+            guard !Task.isCancelled else { return }
             if fresh != messages { messages = fresh }
-            if failure?.hasPrefix("Couldn't load") == true { failure = nil }
-        } catch is CancellationError {
+            failure = nil
+            behind = false
         } catch {
-            if messages == nil { failure = "Couldn't load it: \(error.localizedDescription)" }
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
+            if messages == nil {
+                failure = error.localizedDescription
+            } else if !behind {
+                behind = true  // said once, not every few seconds
+                toast = LKToast(text: "Couldn't refresh: \(error.localizedDescription)")
+            }
         }
     }
 
@@ -349,22 +522,22 @@ struct ChatReaderView: View {
 
     private func continueHere() {
         resuming = true
-        failure = nil
+        notice = nil
         Task {
             defer { resuming = false }
             do {
                 if let note = try await gateway.continueChat(chat.session_id, in: profileId), !note.isEmpty {
                     // Only the first time on an instance. The plugin's note names settings and paths (kept in
                     // Hermes' log); the owner gets plain words, plus the one thing they may need to do.
-                    changed = "Done: your phone can now continue chats from your other apps. Hermes' settings were backed up first."
-                        + (note.localizedCaseInsensitiveContains("restart") ? " Restart Hermes for it to take effect." : "")
+                    notice = (.info, "Done: your phone can now continue chats from your other apps. Hermes' settings were backed up first."
+                        + (note.localizedCaseInsensitiveContains("restart") ? " Restart Hermes for it to take effect." : ""))
                     try? await Task.sleep(nanoseconds: 3_000_000_000)  // long enough to read
                 }
                 continued()
             } catch let error as HostError where error.code == "RESUME_REFUSED" {
-                failure = error.reason  // Hermes' own words
+                notice = (.warning, error.reason)  // Hermes' own words
             } catch {
-                failure = "Couldn't continue it: \(error.localizedDescription)"
+                notice = (.warning, "Couldn't continue it: \(error.localizedDescription)")
             }
         }
     }
