@@ -232,4 +232,60 @@ final class MultipleComputersTests: XCTestCase {
         XCTAssertEqual(SavedHost.loadAll(from: store).map(\.instanceId), ["inst_pi"])
         guard case .connected = try XCTUnwrap(hosts.client(for: "inst_pi")).state else { return XCTFail("Pi unaffected") }
     }
+
+    // MARK: - The side menu
+
+    func testTheMenuKeepsTheChosenInstanceWhileItsThere() {
+        XCTAssertEqual(SideMenuView.chosen("inst_mac", of: ["inst_pi", "inst_mac"]), "inst_mac")
+        XCTAssertEqual(SideMenuView.chosen("inst_gone", of: ["inst_pi", "inst_mac"]), "inst_pi", "forgotten: never nothing")
+        XCTAssertEqual(SideMenuView.chosen("", of: ["inst_pi"]), "inst_pi")
+        XCTAssertNil(SideMenuView.chosen("inst_mac", of: []))
+    }
+
+    func testTheMenuStartsOnThePagesInstance() {
+        let ids = ["inst_pi", "inst_mac"]
+        XCTAssertEqual(SideMenuView.start(page: .board("inst_mac"), remembered: "inst_pi", of: ids), "inst_mac")
+        XCTAssertEqual(SideMenuView.start(page: .home, remembered: "inst_mac", of: ids), "inst_mac")
+        XCTAssertEqual(SideMenuView.start(page: .mcp("inst_gone"), remembered: "inst_mac", of: ids), "inst_mac")
+    }
+
+    func testAPageOfAForgottenInstanceIsLeft() {
+        XCTAssertTrue(SideMenuView.isStranded(.skills("inst_gone"), of: ["inst_pi"]))
+        XCTAssertTrue(SideMenuView.isStranded(.analytics(nil), of: ["inst_pi"]))
+        XCTAssertFalse(SideMenuView.isStranded(.skills("inst_pi"), of: ["inst_pi"]))
+        XCTAssertFalse(SideMenuView.isStranded(.home, of: []))
+    }
+
+    // MARK: - Words
+
+    func testWhatAnInstanceSays() {
+        let on = GatewayConnectionState.connected(instanceName: "Pi", profileName: "Default")
+        XCTAssertEqual(InstanceWords.line(on, via: "wss://192.168.1.20:8790"), "Connected through home Wi-Fi")
+        XCTAssertEqual(InstanceWords.line(on, via: "wss://100.90.1.2:8790"), "Connected through Tailscale")
+        XCTAssertEqual(InstanceWords.line(on, via: nil), "Connected")
+        XCTAssertEqual(InstanceWords.line(.error("x"), via: "wss://100.90.1.2:8790"), "Not connected")
+        XCTAssertEqual(InstanceWords.line(.probing, via: nil), "Connecting…")
+        XCTAssertNil(InstanceWords.why(on))
+        XCTAssertEqual(InstanceWords.why(.error("Can't reach Pi right now.")), "Can't reach Pi right now.")
+        XCTAssertFalse(InstanceWords.why(.error("Handshake rejected by host."))?.contains("host") ?? true)
+        XCTAssertNil(InstanceWords.agents(0))
+        XCTAssertEqual(InstanceWords.agents(1), "1 agent")
+        XCTAssertNil(InstanceWords.down([on, .connecting]))
+        XCTAssertEqual(InstanceWords.down([.disconnected]), "Not connected")
+        XCTAssertEqual(InstanceWords.down([on, .error("x"), .disconnected]), "2 not connected")
+    }
+
+    func testInstancesThatNeedALookComeFirst() {
+        let on = GatewayConnectionState.connected(instanceName: "", profileName: "")
+        let items: [(String, GatewayConnectionState)] = [("a", on), ("b", .error("x")), ("c", on), ("d", .probing)]
+        XCTAssertEqual(InstanceWords.notConnectedFirst(items, state: \.1).map(\.0), ["b", "d", "a", "c"])
+    }
+
+    func testYourNameSaysWhereItIsntSaved() {
+        XCTAssertNil(YourNameWords.notSaved(offline: [], outdated: []))
+        XCTAssertEqual(YourNameWords.notSaved(offline: ["Pi"], outdated: []), "Not saved on Pi right now: it isn't connected.")
+        XCTAssertEqual(YourNameWords.notSaved(offline: ["Pi", "omacron"], outdated: ["Mac"]),
+                       "Not saved on Pi and omacron right now: they aren't connected.\nNot saved on Mac: its Lekora plugin needs updating.")
+        XCTAssertEqual(YourNameWords.cleaned("  Phil   H "), "Phil H")
+    }
 }
