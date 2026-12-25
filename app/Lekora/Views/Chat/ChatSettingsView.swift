@@ -107,7 +107,10 @@ struct ChatSettingsView: View {
     @ViewBuilder
     private func destination(_ page: Page) -> some View {
         switch page {
-        case .pastChats: PastChatsView(gateway: gateway, profileId: profileId, agentName: agentName)
+        case .pastChats:
+            // Straight to the chat, which is under these settings.
+            PastChatsView(gateway: gateway, profileId: profileId, agentName: agentName,
+                          openCurrent: { dismiss() }, continued: { dismiss() })
         case .artifacts: ArtifactsListView(gateway: gateway, profileId: profileId, agentName: agentName)
         case .cronJobs: SchedulesView(gateway: gateway, profileId: profileId)
         case .tools: AgentToolsView(gateway: gateway, profileId: profileId, agentName: agentName)

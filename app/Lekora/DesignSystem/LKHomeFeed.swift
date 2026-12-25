@@ -553,6 +553,7 @@ public struct LKSearchField: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.tertiary)
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)  // stays inside the field
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
