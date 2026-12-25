@@ -400,8 +400,14 @@ public final class HandsFreeSession: ObservableObject {
     }
     /// 0…1, for the listening animation.
     @Published public private(set) var level: Double = 0
+    /// The connection is down: what you say is kept, and goes once it's back (docs/message-delivery.md).
+    @Published public private(set) var isReconnecting = false
+    /// What you said last didn't get to the agent, and waits in the chat with Try Again (until you say something new).
+    @Published public private(set) var lastWordsUndelivered = false
 
     let gateway: GatewayClient
+    /// Whose call it is: words go there, whatever chat is open by the time they're sent.
+    private let chat: String
     let player = VoicePlayer()
     let speaker = ReplySpeaker()
     private let microphone = HandsFreeMicrophone()
@@ -436,6 +442,7 @@ public final class HandsFreeSession: ObservableObject {
 
     public init(gateway: GatewayClient) {
         self.gateway = gateway
+        chat = gateway.activeProfileId
         player.belongsToCall = true
         speaker.belongsToCall = true
     }
@@ -489,6 +496,7 @@ public final class HandsFreeSession: ObservableObject {
         ticker = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 300_000_000)
+                self?.checkDelivery()
                 self?.tick()
             }
         }
@@ -511,6 +519,7 @@ public final class HandsFreeSession: ObservableObject {
         player.stop()
         speaker.stop()
         thinkingCue.stop()
+        gateway.callEnded(in: chat)  // words still on their way go as an ordinary message
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         #endif
@@ -615,7 +624,7 @@ public final class HandsFreeSession: ObservableObject {
                 beginWaiting()
                 turnEnded = ended
                 wordsReady = Date()
-                await gateway.sendMessage(words, handsFree: true, heard: heardOfReply)  // straight to the agent: no upload
+                await gateway.sendMessage(words, handsFree: true, heard: heardOfReply, to: chat)  // straight to the agent: no upload
                 sentAt = Date()
                 return
             }
@@ -635,9 +644,10 @@ public final class HandsFreeSession: ObservableObject {
             note("turn: sent the recording")
             beginWaiting()
             do {
-                try await gateway.sendVoiceNote(at: turn.url, duration: turn.duration, waveform: turn.waveform, handsFree: true)
+                try gateway.sendVoiceNote(at: turn.url, duration: turn.duration, waveform: turn.waveform, handsFree: true, to: chat)
             } catch {
                 note("turn didn't send: \(error.localizedDescription)")
+                lastWordsUndelivered = true
                 phase = .listening
             }
             try? FileManager.default.removeItem(at: turn.url)
@@ -685,12 +695,37 @@ public final class HandsFreeSession: ObservableObject {
         since = Date()
         replyId = nil
         appended = 0
+        lastWordsUndelivered = false
         thinkingTimeout?.cancel()
         thinkingTimeout = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 120_000_000_000)
-            guard !Task.isCancelled, let self, self.phase == .thinking else { return }
-            self.phase = .listening  // no reply after two minutes: your turn again
+            var waited = 0
+            while waited < 120 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled, let self, self.phase == .thinking else { return }
+                if !self.isReconnecting { waited += 1 }  // the agent can't answer while the connection is down
+            }
+            self?.phase = .listening  // no reply after two minutes: your turn again
         }
+    }
+
+    /// A few times a second: is the connection there, and did your words get to the agent?
+    private func checkDelivery() {
+        var connected = false
+        if case .connected = gateway.state { connected = true }
+        if isReconnecting == connected {
+            isReconnecting = !connected
+            if connected { note("the connection is back") }
+        }
+        // The app's own retries pause while the screen is locked; a call goes on.
+        if !connected, !gateway.pairingProblem, gateway.retryDue {
+            Task { [gateway] in await gateway.resumeSavedSession() }
+        }
+        guard phase == .thinking,
+              let last = gateway.outbox.last(where: { $0.profileId == chat && $0.handsFree }),
+              last.createdAt >= since, last.state == .failed || last.state == .unsure else { return }
+        note("your words didn't get to the agent (\(last.state.rawValue)); your turn")
+        lastWordsUndelivered = true
+        phase = .listening
     }
 
     // MARK: - The agent's reply

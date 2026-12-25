@@ -267,7 +267,7 @@ final class MultipleComputersTests: XCTestCase {
         XCTAssertEqual(InstanceWords.line(.probing, via: nil), "Connecting…")
         XCTAssertNil(InstanceWords.why(on))
         XCTAssertEqual(InstanceWords.why(.error("Can't reach Pi right now.")), "Can't reach Pi right now.")
-        XCTAssertFalse(InstanceWords.why(.error("Handshake rejected by host."))?.contains("host") ?? true)
+        XCTAssertFalse(InstanceWords.why(.error(GatewayClient.connectionRefused))?.contains("host") ?? true)
         XCTAssertNil(InstanceWords.agents(0))
         XCTAssertEqual(InstanceWords.agents(1), "1 agent")
         XCTAssertNil(InstanceWords.down([on, .connecting]))

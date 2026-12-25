@@ -77,7 +77,7 @@ public struct ReconnectingView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("This phone will stop connecting to it and ask it to remove this phone from its device list. To connect again you'll need a new pairing code from that Hermes instance.")
+                Text("This phone will stop connecting to it and ask it to remove this phone from its device list. To connect again you'll need a new pairing code from that Hermes instance." + gateway.forgetWarning)
             }
             .padding(.top, LK.Spacing.xl)
     }
@@ -146,7 +146,7 @@ enum ReconnectWords {
                                words: "What answered isn't the \(name) this iPhone was paired with: its security certificate doesn't match. If you reinstalled Lekora there, forget this instance and pair again with a new code.",
                                networkMightHelp: false)
             }
-            if reason.hasPrefix("Handshake rejected") {
+            if reason == GatewayClient.connectionRefused {
                 return Trouble(title: "It Didn't Accept This iPhone",
                                words: "If trying again doesn't help, forget this instance and pair again with a new code.",
                                networkMightHelp: false)

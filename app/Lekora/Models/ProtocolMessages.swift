@@ -152,6 +152,9 @@ public struct HelloAckData: Codable, Equatable {
     /// An agent is being created or deleted right now, so the list is about to change; `profiles.changed`
     /// follows when it's over (docs/agent-lifecycle.md; absent from older plugins).
     public var profile_op_running: Bool? = nil
+    /// The plugin remembers every message id for good, so sending one again is harmless, and says
+    /// `replay.done` after the missed messages (docs/message-delivery.md; absent from older plugins).
+    public var resend_safe: Bool? = nil
 
     public init(
         status: String = "ok",
@@ -177,6 +180,11 @@ public struct HelloAckData: Codable, Equatable {
 }
 
 // MARK: - Walking Skeleton Chat Payloads
+/// `replay.done`: every missed message has been sent (docs/message-delivery.md).
+struct ReplayDoneData: Codable { let rev: Int }
+/// `chat.received`: the instance had this message, and it has been deleted since.
+struct ChatReceivedData: Codable { let client_id: String }
+
 public struct ChatSendData: Codable, Equatable {
     public let text: String
     /// Uploaded files sent with the message (docs/files.md).

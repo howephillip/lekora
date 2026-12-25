@@ -118,7 +118,7 @@ enum InstanceWords {
     static func why(_ state: GatewayConnectionState) -> String? {
         switch state {
         case .error(let reason):
-            if reason.hasPrefix("Handshake rejected") {
+            if reason == GatewayClient.connectionRefused {
                 return "It didn't accept this phone. If trying again doesn't help, add it again with a new pairing code."
             }
             return reason
@@ -309,7 +309,7 @@ private struct ComputerDetailView: View {
                 .confirmationDialog("Forget \(name)?", isPresented: $confirmingForget, titleVisibility: .visible) {
                     Button("Disconnect and Forget", role: .destructive) { forget() }
                 } message: {
-                    Text("This phone will disconnect from \(name) and be removed from its device list. To connect again you'll need a new pairing code from that Hermes instance. Your other instances stay connected.")
+                    Text("This phone will disconnect from \(name) and be removed from its device list. To connect again you'll need a new pairing code from that Hermes instance. Your other instances stay connected." + gateway.forgetWarning)
                 }
                 .padding(.top, LK.Spacing.lg)
             LKSectionNote("Only this instance is removed from the phone; your others stay. Its chats stay on the instance.")

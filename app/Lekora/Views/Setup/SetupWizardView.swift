@@ -280,7 +280,7 @@ enum SetupWords {
             return SetupProblem(kind: .wrongCode, title: "This Code Can't Be Used",
                                 words: "Each code works only once, and this one was used already or isn't right. Run the command in step 1 again and scan the new one.")
         }
-        if reason.hasPrefix("Pairing rejected") {
+        if reason == GatewayClient.pairingRefused {
             return SetupProblem(kind: .wrongCode, title: "Your Hermes Instance Said No",
                                 words: "It didn't accept this code. Run the command in step 1 again and scan the new one.")
         }
