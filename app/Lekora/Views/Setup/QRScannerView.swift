@@ -40,7 +40,7 @@ public struct QRScannerView: UIViewControllerRepresentable {
             if let metadataObject = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
                let stringValue = metadataObject.stringValue {
                 hasScanned = true
-                NSLog("LekoraCamera: QR code scanned successfully: %@", stringValue)
+                NSLog("LekoraCamera: QR code scanned")  // never the code itself: it pairs a phone
                 AudioServicesPlaySystemSound(SystemSoundID(kSystemSoundID_Vibrate))
                 DispatchQueue.main.async {
                     self.parent.onCodeScanned(stringValue)
