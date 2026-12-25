@@ -64,11 +64,14 @@ Errors arrive as `error` with the request's `id` and are recoverable:
 - `PROFILE_OP_FAILED` (the Hermes CLI failed; the reason includes its last output line)
 - `PROFILE_ADMIN_UNAVAILABLE`
 
-## Phone
-The agent selector is the Choose Agents screen, opened at setup or from the chat's title menu → "Choose Agents…".
+## Phone (in Home's look, 2026-12-24)
+**Manage Agents** (side menu) and **Choose Your Agents** (the end of setup, also after adding another Hermes instance) are the same screen.
 
-- **Add Agent:** a sheet with Name (required) and "What is it for?" (optional). Create shows progress, because cloning takes a few seconds. On success the new agent is switched on and becomes the current chat.
-- **Delete:** swipe left on an agent, or long-press → "Delete Agent…". A confirmation dialog follows ("Delete Bruce on Hermes? … A backup is saved on the Hermes computer first."). `default` has no delete action.
+- **A card per agent:** its face, name, what it's for and a switch: does it show on this iPhone? Tapping the card flips the switch. In Manage Agents a switch counts straight away (there's no Cancel; flip it back), and at least one agent stays on. In setup everything starts on and nothing counts until **Continue**. **Show All** turns the rest on.
+- **Setup** also asks what the agents should call you, once.
+- **Add an Agent:** the main button in Manage Agents, under the cards in setup, and + on Home. A name (required) and "What's It For?" (optional). You see the face it will have, and the button says what's missing ("Give It a Name", "That Name Is Taken"). Creating takes a few seconds. The new agent is switched on and becomes the current chat.
+- **Delete:** "…" on the agent's card, or press and hold it, then **Delete Agent…**. It always asks first ("Delete Bruce? This deletes the Bruce agent on Studio, including its settings, memory and chats. A backup is saved on the Hermes instance first."). Swiping is gone from this screen. The default agent has the same menu; Delete explains why Hermes keeps it.
+- Not connected: choosing who shows still works; adding and deleting wait.
 - Other phones update immediately through `profiles.changed`. A deleted agent disappears from their choice; if it was their current chat they move to another chosen agent, or see Choose Agents if none remain.
 
 ## Not included

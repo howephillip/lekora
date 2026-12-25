@@ -2,6 +2,11 @@
 
 ## What the user sees
 - **Groups** sit with the agents on the home screen. **New Group**: a name and two or more agents (any agents: all are equal). A group's settings rename it, add or remove agents at any time, or delete it (confirmed first).
+- **New Group and a group's page (2026-12-24, in Home's look):**
+  - **New Group:** the name, then every agent on the instance as a big face; tap to pick, tap again to take out. One button at the bottom says what's missing ("Pick One More Agent", "Give It a Name") until it says **Create Group**.
+  - **A group's page** (tap the group at the top of its chat): its name (tap to change it), **Members** with each one's side and cost, **Cost So Far** with tokens, **Status Updates**, and **Delete Group** (always asks). **Add or Remove** turns the members into the same faces. **Save** appears only once something has changed.
+  - A group left with fewer than two agents says so and shows the faces straight away. With only one agent on the instance, New Group offers **Add an Agent**.
+  - Not connected: the page says so, and nothing can be saved or deleted until it's back. A refused change keeps what was typed and says why.
 - In a group the user writes as usual. **@name** talks to one or a few agents (autocompletes from the members); **no @mention, or @all / @everyone, is everyone** (owner, 2026-11-19, Hermes' own rule). Each agent's reply is a bubble with its name, and live typing shows who is writing. Agents answer at the same time.
 - **@mention in a one-to-one chat (owner, 2026-11-20):** typing "@" in an agent's chat suggests the other agents. Sending a message that @mentions any of them asks "Start a group with Lauren and Ashlyn?": **Start Group** reuses the group with exactly those agents or makes one ("Lauren & Ashlyn"), adds a note "From your chat with Lauren" and that chat's last 5 messages (with their own times), opens it and sends the message there; **Send to Lauren Only** sends it as it is. The one-to-one chat stays as it was.
 - **One shared conversation:** every agent sees what the user and the other agents said since its last turn. An agent with nothing to add stays quiet. An agent can **@mention** another member to bring it in.

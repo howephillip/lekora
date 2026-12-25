@@ -688,37 +688,6 @@ extension GatewayClient {
     }
 }
 
-/// Status Updates in a form (the group's settings; docs/status-updates.md): Minimal shows only Hermes'
-/// notices that need you (failures and decisions); All shows every one. Saved on the Hermes instance.
-struct StatusUpdatesSection: View {
-    @ObservedObject var gateway: GatewayClient
-    /// An agent's id, or a group's chat key.
-    let chat: String
-    @State private var failure: String?
-
-    private var value: String { gateway.statusUpdates(for: chat) }
-
-    var body: some View {
-        Section {
-            Picker("Status Updates", selection: Binding(get: { value }, set: { change($0) })) {
-                ForEach(ChatSettingsWords.statusUpdatesChoices) { Text($0.title).tag($0.value) }
-            }
-            if let failure {
-                Text(failure).font(LK.Typography.footnote).foregroundStyle(LK.Palette.danger)
-            }
-        } footer: {
-            Text(value == StatusUpdates.all
-                 ? "Every update from Hermes shows in the chat: task board updates, memory, restarts, interruptions and more."
-                 : "Only what needs you shows: failures and decisions. Task board progress is in the Delegated card. Switch to All to see everything, including earlier updates.")
-        }
-    }
-
-    private func change(_ new: String) {
-        failure = nil
-        Task { failure = await gateway.saveStatusUpdates(new, for: chat) }
-    }
-}
-
 // MARK: - The Model button
 
 // The Model button (in a chat's toolbar and in Chat Settings): straight to the model list,
