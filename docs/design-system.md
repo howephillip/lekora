@@ -3,15 +3,15 @@
 Code: `app/Lekora/DesignSystem/`. Targets iOS 26 minimum (Liquid Glass), built with the iOS 27 SDK.
 
 ## Principle
-Following Apple's guidance, **Liquid Glass is for the control layer** that floats above content: the message bar, buttons, status badges, toolbars, blocking progress. **Content uses solid surfaces**: message bubbles, cards, notices. This keeps chats calm and legible and the glass meaningful.
+Following Apple's guidance, **Liquid Glass is for the control layer** that floats above content: the message bar, buttons, toolbars, blocking progress. **Content uses solid surfaces**: message bubbles, cards, notices. This keeps chats calm and legible and the glass meaningful.
 
 ## Tokens (`LKTheme.swift`, namespace `LK`)
 | Group | Values |
 |---|---|
 | `LK.Palette` | `accent` (the icon's teal, adaptive; also the app's tint), `onAccent` (white / ink navy), `warm` (apricot), `success`, `warning`, `danger`. `LK.Brand`, `LK.Canvas` and values: [home-feed.md](home-feed.md) |
 | `LK.Motion` | `appear`, `snap`, `panel` springs; `respecting(reduceMotion, _)` |
-| `LK.Surface` | `base` (screen), `raised` (cards, notices), `inset` (agent bubbles, form fields), `accent` (user bubbles, solid). All adapt to dark mode. |
-| `LK.Glass` | `bar` (badges, overlays), `control` (interactive, e.g. the composer field) |
+| `LK.Surface` | `inset` (agent bubbles, form fields), `accent` (user bubbles, solid). `base` and `raised` are no longer used: pages and cards take `LK.Canvas.page` and `LK.Canvas.card`. |
+| `LK.Glass` | `bar` (floating bars, overlays), `control` (interactive, e.g. the composer field) |
 | `LK.Typography` | `largeTitle`, `title`, `headline`, `body`, `callout`, `caption`, `captionStrong`, `footnote`, `code`. All Dynamic Type text styles. |
 | `LK.Spacing` | 2, 4, 8, 12, 16, 24, 32 (`xxs` … `xxl`) |
 | `LK.Radius` | `small` 10, `bubble` 20, `card` 22, `field` 22 |
@@ -19,15 +19,15 @@ Following Apple's guidance, **Liquid Glass is for the control layer** that float
 ## Components
 | Component | Use |
 |---|---|
-| `LK.Canvas.page` (through `LKPage`) | Every page's background. `lkScreenBackground()` (the teal wash) stays only on setup and the screens not moved yet (look-rollout.md) |
-| `LKCard`, `LKNotice` (progress / warning / info) | Grouped content and connection messages |
+| `LK.Canvas.page` (mostly through `LKPage`) | Every page's plain background, setup and Reconnecting too. Two exceptions: the call screen and an agent's page add the agent's own colour from the top; the camera page is the camera. |
+| `LKNotice` (progress / warning / info) | A short message inside a page: something in progress, a problem, a tip |
 | `LKPrimaryButton` (glass prominent, accent), `LKSecondaryButton` (glass, optional destructive role) | Actions |
 | `LKTextField` (`.surface` in forms, `.glass` in bars) | Text input |
-| `LKStatusBadge` (connected / connecting / offline / problem) | Connection state on the Reconnecting screen. Not used in chat: "connected" is the normal state and needs no badge. |
+| `InstanceStateLine` (`ComputersView.swift`) | An instance's connection in words with a small dot, on Hermes Instances, Reconnecting and the side menu. Not in a chat: "connected" is the normal state and needs no badge. |
 | `LKMessageBubble` (user / agent, sending / failed) | Chat content |
 | `LKPromptCard`, `LKDelegationCard` (heading `LKCardHead`, trouble `LKCardProblem`) | Cards in the chat: approvals, questions, choices, delegated work |
 | `LKComposer` | Message bar: glass field + send button in one `GlassEffectContainer`, placed with `safeAreaBar` so messages scroll under it with the system edge blur |
-| `LKBlockingProgress` | "Forgetting host…" style overlays |
+| `LKBlockingProgress` | Covers the page while something must finish first ("Forgetting …", "Deleting …") |
 
 ## Pages (`LKPage.swift`, `LKAgentPieces.swift`)
 Every page looks like Home and the Board: soft cards on the plain canvas, what matters first, plain words.
@@ -51,7 +51,20 @@ Every page looks like Home and the Board: soft cards on the plain canvas, what m
 
 Rules: a form's main button is pinned at the bottom (`.lkBottomBar`), once; Done is at the top right, Cancel at the top left; "Delete…" (with the dots) when a question follows; no "are you sure" for harmless things, always one before a delete; swipe actions get a visible or press-and-hold twin when a list becomes cards; everything tappable is at least 44 points; nothing is cut off at the largest text; colours come from the icon's family.
 
-Previews of the components above, plus the setup screen, are in `LKPreviews.swift` (checked in light, dark, and AX3 text size).
+Previews of the basic components and the setup screen are in `LKPreviews.swift`; cards, Home's pieces, bots and the model header have theirs in their own files.
 
-## Applied to
-Setup wizard, Reconnecting screen, Chat (profile name as title, host as subtitle, a "…" menu with Forget Host in the toolbar; no connection badge, since any problem switches to the Reconnecting screen). The chat's debug "Seq #" counter is no longer shown.
+## Pieces for one part of the app
+| Part | Pieces |
+|---|---|
+| Choosing a model (`LKModelBrowser.swift`) | `LKModelPickerSheet` (the list), `LKModelButtonSheet` (the Model button's list), `LKOpenRouterBrowser` (OpenRouter's whole list), `LKModelDetail` (one model). Made of `LKModelInUseCard`, `LKModelRow` with `LKModelFacts`, `LKModelFilterBar`, `LKModelBrowseCard`, `LKModelsNotFound` |
+| A call (`LKVoice.swift`; `live-calls.md`, "The call screen") | `LKCallScreen` (the whole screen), `LKCallState` (which big words, and the line under them), `LKCallFace` (the agent's face with its state around it), `LKCallControls` made of `LKCallTile` (Engine, Voice, Call Model) |
+| Can't connect (`ReconnectingView.swift`) | `LKTailscaleHelp`: what to do when the instance can't be reached. Also on Hermes Instances |
+
+## Setup and Reconnecting (2026-12-24)
+- **Setup:** two numbered cards ("Get a Code", "Scan It") and one main button at the bottom. When something goes wrong, a card says what in plain words; if the same code may still work, the main button becomes Try Again, with Scan a New Code under it.
+- **The camera page:** a frame to aim with; Paste Code is always there.
+- **Reconnecting:** the instance's name and state, then a card with what's wrong and what to do. Try Again stays at the bottom after a failure. Forget This Instance shows only when connecting fails or takes longer than 5 seconds, and asks first.
+
+## No longer used
+- The teal wash (`lkScreenBackground()`), `LKStatusBadge` and `LKCard`: only the previews still draw them. Don't use them on a page.
+- The chat's connection badge and its debug "Seq #" counter are gone. Forget This Instance is on Hermes Instances and Reconnecting, not in the chat's "…" menu.

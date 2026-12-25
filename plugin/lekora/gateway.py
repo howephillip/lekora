@@ -15,7 +15,9 @@ import contextlib
 import hashlib
 import json
 import logging
+import sqlite3
 import time
+import traceback
 import uuid
 from pathlib import Path
 from collections import OrderedDict
@@ -31,6 +33,25 @@ if TYPE_CHECKING:
     from .prompts import Prompts
 
 log = logging.getLogger(__name__)
+
+
+def _what_failed(exc: BaseException) -> str:
+    """For the log: which error, and where. Never a message's text, which an error's own words may quote."""
+    frames = traceback.extract_tb(exc.__traceback__)
+    place = f"{Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else "?"
+    said = f" ({exc})" if isinstance(exc, sqlite3.Error) else ""  # e.g. "database or disk is full"
+    return f"{type(exc).__name__}{said} at {place}"
+
+
+@contextlib.contextmanager
+def _agent_still_gets_it(step: str):
+    """Around what happens between saving a message and giving it to the agent: the phone was told it
+    arrived, so nothing here may keep it from the agent (docs/message-delivery.md)."""
+    try:
+        yield
+    except Exception as exc:
+        log.error("Lekora: %s failed, the agent gets the message anyway: %s", step, _what_failed(exc))
+
 
 PROTO_VERSION = 1
 AUTH_TIMEOUT_SECONDS = 5.0
@@ -828,65 +849,78 @@ class Gateway:
 
     async def _chat_send(self, conn: _Conn, msg_id: Optional[str],
                          profile_id: Any, data: dict) -> None:
-        if await self._already_received(conn, msg_id):
-            return
-        profile_id = self._known_profile(profile_id, msg_id)
-        group = self.groups.group_for_key(profile_id) if self.groups is not None else None
-        if group is not None and data.get("voice"):
-            raise _Reject("UNAVAILABLE", "Voice notes aren't available in group chats yet", True, False, msg_id)
-        text = data.get("text")
-        from .artifacts import clean_review
-        review = clean_review(data.get("review")) if isinstance(data.get("about"), dict) else None
-        if text is None and (data.get("files") or review):
-            text = ""
-        file_ids = data.get("files") or []
-        if not isinstance(text, str) or (not text.strip() and not file_ids and not review):
-            raise _Reject("INVALID_MESSAGE", "chat.send needs non-empty text",
-                          True, False, msg_id)
-        files = self._message_files(profile_id, file_ids, msg_id)
-        voice = self._voice_details(data.get("voice"), files, msg_id)
-        payload: dict[str, Any] = {"role": "user", "text": text}
-        if files:
-            payload["files"] = [self.files.describe(row) for row in files]  # type: ignore[union-attr]
-        if voice:
-            payload["voice"] = voice
-        about = None
-        if isinstance(data.get("about"), dict) and self.artifacts is not None:
-            # "Ask to change" an artifact (docs/artifacts.md): which one it's about.
-            about = self.artifacts.describe_for_agent(profile_id, data["about"].get("artifact_id"))
-            if about is not None:
-                payload["about"] = about
-                if review:
-                    payload["review"] = review  # comments on lines (docs/artifacts.md)
-        if msg_id:
-            payload["client_id"] = msg_id
-        seq = self.store.append_event(profile_id, "chat.message", payload)
-        # Every phone gets it, the sender too: client_id tells it which bubble now has this seq.
-        await self._broadcast(self.store.get_event(seq))
-        if group is not None:
-            # A group: every addressed member gets its turn (docs/group-chats.md).
+        try:
+            if await self._already_received(conn, msg_id):
+                return
+            profile_id = self._known_profile(profile_id, msg_id)
+            group = self.groups.group_for_key(profile_id) if self.groups is not None else None
+            if group is not None and data.get("voice"):
+                raise _Reject("UNAVAILABLE", "Voice notes aren't available in group chats yet", True, False, msg_id)
+            text = data.get("text")
+            from .artifacts import clean_review
+            review = clean_review(data.get("review")) if isinstance(data.get("about"), dict) else None
+            if text is None and (data.get("files") or review):
+                text = ""
+            file_ids = data.get("files") or []
+            if not isinstance(text, str) or (not text.strip() and not file_ids and not review):
+                raise _Reject("INVALID_MESSAGE", "chat.send needs non-empty text",
+                              True, False, msg_id)
+            files = self._message_files(profile_id, file_ids, msg_id)
+            voice = self._voice_details(data.get("voice"), files, msg_id)
+            payload: dict[str, Any] = {"role": "user", "text": text}
+            if files:
+                payload["files"] = [self.files.describe(row) for row in files]  # type: ignore[union-attr]
+            if voice:
+                payload["voice"] = voice
+            about = None
+            if isinstance(data.get("about"), dict) and self.artifacts is not None:
+                # "Ask to change" an artifact (docs/artifacts.md): which one it's about.
+                about = self.artifacts.describe_for_agent(profile_id, data["about"].get("artifact_id"))
+                if about is not None:
+                    payload["about"] = about
+                    if review:
+                        payload["review"] = review  # comments on lines (docs/artifacts.md)
+            # Ready for the agent before it's saved: whatever fails up to here is answered as not delivered.
             attachments = [{"path": str(self.files.path_of(row)), "name": row["name"], "mime": row["mime"]}  # type: ignore[union-attr]
                            for row in files]
+            for_agent = text
+            if voice:
+                attachments[0]["voice"] = True  # Hermes transcribes it (docs/voice.md)
+            if about is not None and payload.get("review"):
+                # A review: every comment with its lines, as the user's card in the chat shows them.
+                from .artifacts import review_text
+                for_agent = review_text(about, payload["review"], text)
+            elif about is not None:
+                # The agent learns which artifact (its id), as the user's card in the chat shows it.
+                for_agent = f'{text}\n\n(About the artifact "{about["title"]}", id {about["artifact_id"]}, version {about["version"]}.)'
+            if msg_id:
+                payload["client_id"] = msg_id
+            seq = self.store.append_event(profile_id, "chat.message", payload)
+        except (_Reject, ConnectionClosed):
+            raise
+        except Exception as exc:
+            # Answered, with the connection kept: closing it would have the phone send this message again
+            # and again (docs/message-delivery.md).
+            log.error("Lekora: couldn't save a message: %s", _what_failed(exc))
+            raise _Reject("UNAVAILABLE", "Your Hermes instance couldn't save this message. Try again in a moment.",
+                          True, False, msg_id) from None
+        # Every phone gets it, the sender too: client_id tells it which bubble now has this seq.
+        with _agent_still_gets_it("showing a message on the phones"):
+            await self._broadcast(self.store.get_event(seq))
+        if group is not None:
+            # A group: every addressed member gets its turn (docs/group-chats.md).
             self._spawn(self.groups.user_said(profile_id, seq, text, attachments))
             return
         if self.prompts is not None:  # a typed /approve or reply answers waiting cards
-            await self.prompts.user_message(profile_id, text)
-        attachments = [{"path": str(self.files.path_of(row)), "name": row["name"], "mime": row["mime"]}  # type: ignore[union-attr]
-                       for row in files]
+            with _agent_still_gets_it("updating the waiting cards"):
+                await self.prompts.user_message(profile_id, text)
         if voice:
-            attachments[0]["voice"] = True  # Hermes transcribes it (docs/voice.md)
             self._awaiting_transcript[profile_id] = seq
         if self.voice_replies is not None:
-            self.voice_replies.user_message(profile_id, bool(voice), bool(data.get("hands_free")))
-        if about is not None and payload.get("review"):
-            # A review: every comment with its lines, as the user's card in the chat shows them.
-            from .artifacts import review_text
-            text = review_text(about, payload["review"], text)
-        elif about is not None:
-            # The agent learns which artifact (its id), as the user's card in the chat shows it.
-            text = f'{text}\n\n(About the artifact "{about["title"]}", id {about["artifact_id"]}, version {about["version"]}.)'
+            with _agent_still_gets_it("preparing the voice reply"):
+                self.voice_replies.user_message(profile_id, bool(voice), bool(data.get("hands_free")))
         heard = data.get("heard") if bool(data.get("hands_free")) and isinstance(data.get("heard"), str) else None
-        task = asyncio.create_task(self._run_dispatch(conn, msg_id, profile_id, text, attachments,
+        task = asyncio.create_task(self._run_dispatch(conn, msg_id, profile_id, for_agent, attachments,
                                                       spoken=bool(data.get("hands_free")) and not voice,
                                                       in_call=bool(data.get("hands_free")), heard=heard))
         self._tasks.add(task)
@@ -1019,6 +1053,13 @@ class Gateway:
             except _Reject as r:
                 await self._send(conn, self._envelope(
                     "error", {"code": r.code, "reason": r.reason, "recoverable": r.recoverable}, msg_id=r.msg_id))
+            except ConnectionClosed:
+                raise
+            except Exception:  # in the background nobody else would answer the phone
+                log.exception("Lekora: answering a card failed")
+                await self._send(conn, self._envelope(
+                    "error", {"code": "UNAVAILABLE", "reason": "Couldn't reach Hermes for this right now",
+                              "recoverable": True}, msg_id=msg_id))
 
     async def _model_picker(self, conn: _Conn, msg_id: Optional[str], profile_id: Any) -> None:
         """The Model button (docs/model-picker.md): Hermes' own model list, for this phone only;
@@ -1622,7 +1663,12 @@ class Gateway:
         self.reply_listeners.setdefault(profile_id, []).append(listener)
         try:
             seq = self.store.append_event(profile_id, "chat.message", {"role": "user", "text": request})
-            await self._broadcast(self.store.get_event(seq))
+            with _agent_still_gets_it("showing a message on the phones"):
+                await self._broadcast(self.store.get_event(seq))
+            if self.prompts is not None:
+                # As with a typed message: a spoken "yes" never answers an older question (e.g. a model's cost).
+                with _agent_still_gets_it("updating the waiting cards"):
+                    await self.prompts.user_message(profile_id, request)
             if self.voice_replies is not None:
                 self.voice_replies.user_message(profile_id, False, False)
             self._spawn(self._dispatch(profile_id, request, str(uuid.uuid4()), instructions=LIVE_NOTE))

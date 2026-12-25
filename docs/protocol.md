@@ -1,4 +1,4 @@
-# Protocol (draft)
+# Protocol
 
 One persistent WebSocket between app and plugin. Messages are JSON envelopes.
 
@@ -7,16 +7,41 @@ One persistent WebSocket between app and plugin. Messages are JSON envelopes.
 ```
 
 ## Rules
-- **Versioning:** on connect the app sends its supported range; the plugin replies with the chosen version or `incompatible` with a plain-language reason. Compatible across a window of versions.
-- **Ordering and replay:** every server event has a monotonically increasing `seq` per instance. On reconnect the app sends `last_seq` and the plugin replays what was missed.
-- **Acks:** client commands are acknowledged by `id`; commands are idempotent.
+- **Versioning:** there is one version, 1. The app says so in `pair.request` (`supported_proto_versions`), in `hello` (`proto_version`) and in every envelope (`v`). A plugin that doesn't speak it answers `error` `INCOMPATIBLE_VERSION` and closes the connection. New things are optional fields and new message types, so an older app or plugin keeps working.
+- **Ordering and replay:** every saved chat message has a `seq` that only goes up, per instance. On reconnect the app says what it has (`last_seq`, `since_rev`) and the plugin sends what it missed (§5). Only `chat.message` is sent again this way. Everything else the plugin sends by itself (`chat.draft`, `chat.typing`, `voice.*`, the `….changed` messages and so on) goes only to the phones connected at that moment.
+- **Answers:** a request is answered with the same `id`: `<type>.result`, or where its section says so `.ack` or another name, or else `error`. `chat.send` has no result of its own: its saved `chat.message` comes back with `client_id`. No answer at all: `chat.read`, `voice.log`, `voice.timing`, `live.audio`.
 - **Auth:** pairing produces a per-device key stored in the Keychain; revocable from the plugin.
 - **Ports/addresses:** the plugin chooses a free port and advertises it during pairing. Nothing is hard-coded.
 
-## Message families (to be specified one by one as each feature starts)
-`hello/pair`, `chat.*` (send, delta, final, tool activity), `profile.*`, `settings.*`, `model.*`, `approval.*`, `file.*`, `artifact.*`, `voice.*`, `kanban.*`, `cron.*`, `group.*`, `delegation.*`, `skill.*`, `mcp.*`, `analytics.*`, `slash.*`.
+## Message families
+| Messages | Section |
+|---|---|
+| `pair.*`, `hello`, `device.unpair`, `profile.*`, `profiles.changed` | 1 |
+| `chat.send`, `chat.message`, `chat.draft`, `chat.typing` | 2 |
+| `error` | 3 |
+| `history.*`, `chat.read` | 5 |
+| `prompt.*` | 6 |
+| `commands.*` | 7 |
+| `model.picker`, `models.*` | 8 |
+| `settings.*` | 9 |
+| `instance.*` | 10 |
+| `file.*`, `files.usage` | 11 |
+| `voice.*` | 13, 15, 17, 27 |
+| `agent.tools.*` | 14 |
+| `user.name.set` | 16 |
+| `artifact.*`, `artifacts.list` | 18 |
+| `chats.*`, `chat.history`, `chat.resume`, `chat.delete`, `chat.rename`, `continuity.allow` | 19, 30 |
+| `kanban.*` | 20 |
+| `schedule.*`, `schedules.*` | 21 |
+| `delegation.stop` | 22 |
+| `group.*`, `groups.*` | 23 |
+| `analytics.get` | 24 |
+| `skill.*`, `skills.*` | 25 |
+| `mcp.*` | 26 |
+| `live.*` | 28 |
+| `status_updates.*` | 29 |
 
-Each family gets its own section here before any code is written for it.
+A new family gets its section here before any code is written for it.
 
 ---
 
@@ -112,6 +137,10 @@ The plugin verifies the credentials against its store:
     "status": "ok",
     "current_seq": 150,
     "instance_name": "Primary Hermes",
+    "user_name": "Sam",
+    "continuity_allowed": false,
+    "endpoints": ["wss://192.168.1.50:48123"],
+    "profile_op_running": false,
     "profiles": [
       { "profile_id": "default", "name": "Default", "avatar": "sparkles" },
       { "profile_id": "work", "name": "Work", "avatar": "sparkles", "description": "Email and calendar" }
@@ -121,13 +150,17 @@ The plugin verifies the credentials against its store:
 ```
 `profiles` are the real Hermes profiles on the host, discovered live on every `hello` (`default` first, then named profiles alphabetically; deleted and parked profiles are left out). `profile_id` is the Hermes profile name; `name` is its `display_name` from `profile.yaml`, else a readable form of the id; `description` (optional) comes from `profile.yaml`. A `profile_id` on `chat.send` is checked against this list at send time, so a profile deleted since `hello` gets `UNKNOWN_PROFILE`.
 
+Also in `hello.ack`:
+- to every phone: `user_name` (§16), `continuity_allowed` (§30), `endpoints` (left out when the instance can't list its addresses), `profile_op_running` (below);
+- only to a phone that sent `since_rev`: `rev`, `replay`, `read` and `message_times` (§5), `status_updates` (§29).
+
 `profile_op_running` (bool, 2026-12-24), in `hello.ack` and in `profiles.changed` next to `profiles`: the instance is creating or deleting an agent right now, so the list is about to change. A phone told `true` in `hello.ack` gets a `profiles.changed` when that's over, also when it failed; that's how a phone whose connection dropped meanwhile learns how it ended (docs/agent-lifecycle.md). Optional both ways: an older app ignores it, and an older plugin leaves it out, which the app reads as "can't say" (it goes by the list alone, and says so when that doesn't settle it).
 
 Immediately following `hello.ack`, the plugin replays all events with `seq > last_seq` (events 143 through 150) so the phone's cache catches up completely.
 
 ---
 
-### Step 6: `device.unpair` (Client -> Host) — the app's "Forget Host"
+### Step 6: `device.unpair` (Client -> Host): the app's "Forget This Instance"
 Sent on a fresh socket, **without** `hello` (no replay): it carries its own credentials.
 ```json
 {
@@ -146,12 +179,17 @@ The host verifies the token, revokes the device, replies `device.unpair.ack` wit
 ```
 A wrong or already-revoked token gets `error` `AUTH_FAILED` (the app treats "already revoked" as done). If the host can't be reached the app forgets locally anyway and points the user to `hermes lekora devices`.
 
-## 2. `chat.*` (Walking Skeleton Ping/Pong)
+### Adding and deleting agents: `profile.create`, `profile.delete` (spec: `agent-lifecycle.md`)
+- `profile.create` `{name, description?}` → `profile.create.ack` `{status: "ok", profile}` (`profile` as in `hello.ack`).
+- `profile.delete` `{profile_id, confirm}` (`confirm` repeats the `profile_id`) → `profile.delete.ack` `{status: "ok", profile_id, backup}` (where the copy made first is kept).
+- `profiles.changed` (Host -> Client) `{profiles, profile_op_running}`: the new list, to every connected phone, the asking one too.
+- These can take minutes; the phone's other messages don't wait for them.
+- Errors, all recoverable: `INVALID_NAME`, `PROFILE_EXISTS`, `UNKNOWN_PROFILE`, `CANNOT_DELETE_DEFAULT`, `CONFIRMATION_REQUIRED`, `BACKUP_FAILED` (nothing was deleted), `PROFILE_OP_FAILED` (Hermes couldn't do it), `PROFILE_ADMIN_UNAVAILABLE` (not allowed on this instance).
 
-In Phase 1 (Walking Skeleton), chat messages confirm bidirectional end-to-end communication between the mobile app and the Hermes agent via the native platform hook.
+## 2. Chat messages: `chat.send`, `chat.message`
 
 ### `chat.send` (Client -> Host)
-The mobile app dispatches a user message to the specified agent profile:
+What the user says to an agent, or to a group (`profile_id: "group:<id>"`, §23):
 ```json
 {
   "v": 1,
@@ -161,13 +199,14 @@ The mobile app dispatches a user message to the specified agent profile:
   "profile_id": "assistant",
   "ts": "2026-11-07T21:05:00Z",
   "data": {
-    "text": "Ping"
+    "text": "What's on tomorrow?"
   }
 }
 ```
+It may also carry `files` (§11), `voice` (§12), `hands_free` (§15), `heard` (§27), `about` and `review` (§18).
 
 ### `chat.message` (Host -> Client)
-The host delivers the sequenced response from the Hermes agent:
+A saved message, from either side:
 ```json
 {
   "v": 1,
@@ -179,17 +218,19 @@ The host delivers the sequenced response from the Hermes agent:
   "data": {
     "seq": 106,
     "role": "assistant",
-    "text": "Pong from Hermes"
+    "text": "Two meetings: 10:00 and 14:30."
   }
 }
 ```
+- `role`: `user`, `assistant`, `system` (one of Hermes' own lines, §29), or a card: `approval`, `question`, `confirm` (§6), `model`, `choice` (§8), `delegation` (§22).
+- Optional fields, each in its own section: `rev`, `client_id`, `at` (§5), `draft_id` (below), `card` (§6, §8), `files` (§11), `voice`, `transcript` (§12), `voicing`, `spoken`, `voice_key`, `voice_problem`, `spoken_text` (§13), `artifact`, `about`, `review` (§18), `session` (§19), `delegation` (§22), `speaker` (§23), `notice` (§29), `from_app` (§30).
 
 ---
 
 ### Streaming: `chat.draft` and `chat.typing` (Host -> Client)
 See `streaming.md`. Neither is stored or replayed.
-- `chat.draft` `{draft_id, text}`: the full text so far of a reply being written. Empty `text` drops it.
-- `chat.typing` `{active, status?}`: whether the agent is working, and on what.
+- `chat.draft` `{draft_id, text, speaker?, discard?}`: the full text so far of a reply being written. Empty `text` drops it. In a group, `speaker` is the agent writing, and `discard: true` comes with the empty text when it had nothing to add.
+- `chat.typing` `{active, status?, speaker?}`: whether the agent is working, and on what.
 - A saved `chat.message` may carry `draft_id`, so the phone replaces that live bubble.
 - A `chat.message` with a `seq` the phone already has replaces its text (an agent's correction).
 
@@ -214,11 +255,14 @@ Standardized error responses delivered when a request fails or session authentic
 Standard error codes: `TOKEN_EXPIRED`, `TOKEN_INVALID`, `AUTH_FAILED`, `INCOMPATIBLE_VERSION`.
 
 Added by the host gateway (Phase 1):
-- `INVALID_MESSAGE`: malformed JSON, wrong `instance_id`, empty `text`, or unknown message type.
+- `INVALID_MESSAGE`: malformed JSON, a binary frame, wrong `instance_id`, empty `text`, or unknown message type.
 - `UNKNOWN_PROFILE`: `chat.send` named a profile the host does not have (recoverable).
 - `AGENT_ERROR`: the agent could not take the message (recoverable).
+- `UNAVAILABLE`: this instance can't do that, or couldn't reach Hermes or a service for it just now; `reason` says which (recoverable). Features with their own code for this, such as `KANBAN_UNAVAILABLE`, use that one.
 
-Auth-related errors (`TOKEN_*`, `AUTH_FAILED`, `INCOMPATIBLE_VERSION`) close the socket (code 1008) after the error is sent. An unauthenticated socket that sends nothing valid within 5 seconds is closed with code 1008.
+Each feature's own codes are in its section.
+
+Auth-related errors (`TOKEN_*`, `AUTH_FAILED`, `INCOMPATIBLE_VERSION`) close the socket (code 1008) after the error is sent. So does a wrong `instance_id`, and anything malformed sent before signing in. An unauthenticated socket that sends nothing valid within 5 seconds is closed with code 1008.
 
 ## 4. Gateway behaviour notes (Phase 1)
 - A successful `pair.request` also authenticates that socket; the app may send `hello` on the same socket straight afterwards.
@@ -346,18 +390,19 @@ Statuses: `pending`, `chosen` (model cards add `chosen: {model, provider, provid
 Plain requests, each answered with `<type>.result` (same `id`):
 - `models.catalog`
   - Sent: `{provider, models?}` (`profile_id` set).
-  - Answer: `{provider, complete, models: [{id, name?, maker?, maker_name?, created?, context?, input?, output?, cache_read?, free?, reasoning?, vision?}]}`.
+  - Answer: `{provider, complete, models: [{id, name?, maker?, maker_name?, created?, context?, input?, output?, cache_read?, free?, reasoning?, vision?, tools? (can use tools; not from OpenRouter, whose list has only those that can)}]}`.
   - Prices are USD per 1M tokens.
   - For OpenRouter, `models` is the whole tool-capable catalog (`complete: true`); otherwise, details of the given ids where Hermes knows them.
 - `models.hosts`
   - Sent: `{model}`.
-  - Answer: `{model, hosts: [{name, tag, input?, output?, cache_read?, discount?, context?, max_output?, quantization?, uptime?}], routing: {mode, hosts}}`.
+  - Answer: `{model, hosts: [{name, tag, input?, output?, cache_read?, discount?, context?, max_output?, quantization?, uptime?, status (OpenRouter's own number)}], routing: {mode, hosts}}`.
 - `models.routing.set`
   - Sent: `{model, mode: balanced|cheapest|fastest|one|prefer|only|custom, hosts?: [tag…], no_training?: bool}`.
   - Answer: `{mode, hosts, no_training, backup}`, where `backup` is null when nothing changed.
   - `models.hosts` routing also carries `no_training`, and hosts carry `country`, `privacy_url` and `terms_url`.
   - `custom` keeps a setting made by hand and changes only its `data_collection` (`no_training`).
   - Errors: `INVALID_ROUTING` (no hosts for prefer/only, a new host not serving the model, or `custom` with nothing made by hand) and `UNKNOWN_MODEL`.
+- All three: `UNKNOWN_PROFILE`, and `UNAVAILABLE` when OpenRouter or Hermes couldn't be asked. `models.hosts` and `models.routing.set` without a `model`: `INVALID_MESSAGE`.
 
 `prompt.respond` for a model card also accepts any model from OpenRouter's catalog when the provider is `openrouter`, and `scope`: `session` | `global`. With a scope, the host sends Hermes `/model <id> --provider <slug> --<scope>` under its own message id, waits for Hermes' reply (up to 25 seconds), and `chosen` carries the `scope`. The ack's `status` (since 2026-12-24):
 - `needs_confirmation` with `message`: Hermes' own question (price, training on your data, a long chat). `confirmed: true` for the same model, provider and scope answers it; another choice or `cancel` answers it no.
@@ -377,7 +422,7 @@ Plain requests with `profile_id` set, each answered with `<type>.result` (same `
 - `settings.action`
   - Sent: `{action: new|compress|undo|retry}`.
   - Answer: `{action, command}`.
-- Errors: `INVALID_SETTING`.
+- Errors: `INVALID_SETTING`, `UNKNOWN_PROFILE`, `UNAVAILABLE` (Hermes' settings couldn't be reached).
 
 ## 10. Several Hermes instances (Phase 2; spec: `multiple-instances.md`)
 - Each instance is its own connection; every envelope's `instance_id` says which instance it's from. The app ignores envelopes whose `instance_id` isn't the connection's.
@@ -386,7 +431,7 @@ Plain requests with `profile_id` set, each answered with `<type>.result` (same `
   - Sent: `{name}` (1–40 characters, spaces collapsed).
   - Answer: `instance.rename.result` `{instance_name}`.
   - Errors: `INVALID_NAME`.
-- `instance.changed` (Host -> Client): `{instance_name}`, sent to the other connected phones after a rename.
+- `instance.changed` (Host -> Client): `{instance_name, user_name}`, sent to the other connected phones after a rename, or when your name changes (§16).
 
 ## 11. Files (Phase 3; spec: `files.md`)
 A file: `{file_id, name, mime, size, kind: image|video|audio|document}`.
@@ -397,12 +442,13 @@ A file: `{file_id, name, mime, size, kind: image|video|audio|document}`.
   - `file.upload.chunk` `{file_id, offset, data}` (base64, at most `chunk_size` bytes, in order) → `{file_id, received}`.
   - `file.upload.end` `{file_id}` → `{file}`.
 - `file.read` `{file_id, offset}` → `{file_id, offset, data, size, done}` (up to 384 KB per answer).
-- `files.usage` `{}` → `{bytes, count}`.
-- Errors: `FILE_TOO_LARGE` (over 100 MB), `UNKNOWN_FILE`, `INVALID_FILE` (bad offset, size mismatch, too many files).
+- `files.usage` `{}` → `{bytes, count}`. This and `file.read` need no `profile_id`.
+- Errors: `FILE_TOO_LARGE` (over 100 MB), `UNKNOWN_FILE`, `INVALID_FILE` (bad offset, size mismatch, too many files), `UNAVAILABLE` (the instance couldn't store it).
 
 ## 12. Voice notes (Phase 4; spec: `voice.md`)
 - `chat.send` may carry `voice: {duration, waveform}` with exactly one uploaded audio file: a voice note. `duration` in seconds; `waveform` up to 64 levels from 0 to 1.
 - `chat.message` for it carries the same `voice`, and `transcript` (text) once Hermes has transcribed it (the message is resent with a new `rev`).
+- Errors: `INVALID_FILE` (not exactly one audio file, or damaged details), `UNAVAILABLE` in a group chat (no voice notes there yet).
 
 ## 13. Hearing replies (Phase 4; spec: `voice.md` §2)
 Requests with `profile_id` set, answered with `<type>.result`:
@@ -431,28 +477,31 @@ Requests with `profile_id` set, answered with `<type>.result`:
 ## 17. Direct voice (spec: `voice.md` §4)
 - `voice.reply` may carry `streaming: true`: the reply's sound also comes as `voice.stream`.
 - `voice.stream` (plugin → phones, not stored; `profile_id`): `{message_id, index, chunk, rate, data, last?}`: part `index` of the reply, chunk number `chunk`, 16-bit little-endian mono PCM at `rate` Hz (base64). `last: true` (empty `data`) ends the part. The saved part follows as `voice.segment`.
-- `voice.direct.get` → `voice.direct.get.result` `{settings, keys, hermes_streaming}`: `settings` `{source: auto|fish|elevenlabs|openai|off, fish {voice_id, model, speed}, elevenlabs {voice_id, model_id}, openai {base_url, model, voice}}`; `keys` per service: "app", the Hermes `.env` name in use, or ""; `hermes_streaming`: e.g. "Hermes (elevenlabs)" or null.
+- `voice.direct.get` → `voice.direct.get.result` `{settings, keys, hermes_streaming, labels}`: `settings` `{source: auto|fish|elevenlabs|openai|off, fish {voice_id, model, speed}, elevenlabs {voice_id, model_id}, openai {base_url, model, voice}}`; `keys` per service: "app", the Hermes `.env` name in use, or ""; `hermes_streaming`: e.g. "Hermes (elevenlabs)" or null; `labels`: each service's name to show.
 - `voice.direct.set` `{settings, key?: {provider, value}}` (value "" forgets a saved key) → `voice.direct.set.result` (same as get). Keys are never sent to phones.
-- `voice.direct.test` `{text?}` → `voice.direct.test.result` `{file}`: a short sample in the chosen voice.
+- `voice.direct.test` `{text?}` → `voice.direct.test.result` `{file}`: a short sample in the chosen voice. Errors, with the reason in plain words: `VOICE_NOT_STREAMING` (this choice can't stream), `VOICE_NOT_CHOSEN`, `VOICE_NOT_FOUND`, `VOICE_KEY_REFUSED`, `VOICE_NO_CREDIT`, `VOICE_BUSY`, `VOICE_UNREACHABLE`, `VOICE_FAILED`.
+- All three: `UNKNOWN_PROFILE`, `UNAVAILABLE`.
 
 ## 18. Artifacts (spec: `artifacts.md`)
-- `chat.message` may carry `artifact` `{artifact_id, title, kind (html|markdown|code|svg|text), language?, version, action (created|updated|edited)}`: a card. A user message may carry `about` (same fields, no action): "ask to change" this artifact.
+- `chat.message` may carry `artifact` `{artifact_id, title, kind (html|markdown|code|svg|text|mermaid|react), language?, version, updated_at, excerpt?, action (created|updated|edited)}`: a card. `excerpt`: the first lines of code, markdown or text (up to 14 lines, 900 characters), for the card's preview; only here, not in the lists below. A user message may carry `about` (same fields, no action): "ask to change" this artifact.
 - `chat.send` may carry `about` `{artifact_id}` and, with it, `review` `[{line_start, line_end, quote, comment}]` (up to 100; text may be empty): a review. The saved message carries `review`; the agent receives every comment in line order with its lines quoted. Otherwise the plugin adds the artifact's title, id and version to what the agent receives (the saved message stays as typed).
 - `artifacts.list` → `artifacts.list.result` `{artifacts: [{artifact_id, title, kind, language?, version, updated_at}]}` (newest change first).
 - `artifact.get` `{artifact_id, version?}` → `artifact.get.result` `{artifact_id, title, kind, language?, version, shown_version, content, versions: [{version, author (agent|user), note?, created_at, size}], page_state?: {key: value}}` (`page_state`: what the page keeps in localStorage, saved between openings).
-- `artifact.save` `{artifact_id, content, base_version, note?}` → `artifact.save.result` `{artifact}`; error `ARTIFACT_CHANGED` when a newer version exists than `base_version`.
+- `artifact.save` `{artifact_id, content, base_version?, note?}` → `artifact.save.result` `{artifact}`; error `ARTIFACT_CHANGED` when a newer version exists than `base_version` (without it, saved whatever is there). Content is up to 2 million characters.
 - `artifact.changed` (plugin → phones, not stored): `{artifact}` after any new version.
-- `artifact.state.save` `{artifact_id, state: {key: value}}` (text keys and values, up to 1 MB; `{}` clears) → `{artifact_id, saved: true}`; errors `INVALID_ARTIFACT`, `TOO_LARGE`, `UNKNOWN_ARTIFACT`.
+- `artifact.state.save` `{artifact_id, state: {key: value}}` (text keys and values, up to 1 MB; `{}` clears) → `{artifact_id, saved: true}`; error `TOO_LARGE`.
+- Errors: `UNKNOWN_ARTIFACT`, `UNKNOWN_VERSION`, `INVALID_ARTIFACT` (nothing in it, or a field that isn't right), `ARTIFACT_TOO_LARGE`, `UNKNOWN_PROFILE`, `UNAVAILABLE`.
 
 ## 19. Past chats (spec: `chats.md`)
 - `chat.message` may carry `session`: the Hermes conversation it belongs to.
-- `chats.list` `{query?}` → `chats.list.result` `{current, chats: [{session_id, title?, preview?, started_at, last_at, messages, current}]}`, newest first (empty ones left out); with `query`, only chats whose title or messages contain it, each with `match` (the matching words; left out when only the title matches).
-- `chat.history` `{session_id}` → `chat.history.result` `{session_id, messages}` (that conversation's messages, as `chat.message` data).
+- `chats.list`: see §30, which replaced the first version (it now lists every app's chats, in pages). With `query`, only chats whose title or messages contain it, each with `match` (the matching words; left out when only the title matches).
+- `chat.history` `{session_id}` → `chat.history.result` `{session_id, messages}` (that conversation's newest 500 messages, as `chat.message` data).
 - `chat.resume` `{session_id}` → `chat.resume.result` `{session_id}`: the plugin sends Hermes' own `/resume <id>`. Error `UNKNOWN_CHAT` for a conversation that isn't this agent's.
 
 ## 20. Board (spec: `kanban.md`)
 
 **Trying again.** `kanban.create`, `kanban.comment`, `kanban.answer`, `kanban.attach` and `schedule.create` take `request_id?` (8 to 100 characters, the same on every try of one form). The plugin does a request once and answers a repeat with the first result; refusals aren't remembered. It keeps the newest 200 in memory. An older plugin ignores the field, so the app also looks at the list before it sends again.
+
 No `profile_id`: boards are shared by every agent on the instance. `board` is a board slug; omitted or empty means Hermes' current (main) board. Times are seconds since 1970. Fields marked † are new with the rebuilt Board: an older plugin leaves them out, and answers the message types marked † with `INVALID_MESSAGE`.
 
 **Reading**
@@ -481,7 +530,7 @@ No `profile_id`: boards are shared by every agent on the instance. `board` is a 
 - `kanban.delete`† `{board?, task_id}` → `{board, task_id}`. For good; a copy is written on the instance first (`<Hermes>/lekora-backups/tasks/<board>/`), without which nothing is deleted.
 - `kanban.bulk`† `{board?, task_ids: [id] (1–200), change: kanban.move|kanban.assign|kanban.edit|kanban.delete, fields: {…}}` → `{board, results: [{task_id, ok, reason?}]}`: that change with the same fields to each, one refusal not stopping the others.
 - `kanban.assist`† `{board?, task_id, action: specify|decompose|estimate}` → `{board, task_id, action, ok, reason?, made? (decompose: new tasks), tokens?, size? (S, M, L), why? (estimate)}`. Asks a model on the instance, so only when the user taps it; can take a minute or two. `ok: false` with a reason isn't an error. `specify` and `decompose` only in Triage.
-- `kanban.board.create`† `{name (up to 60), description? (up to 500), icon? (up to 8), color?}`, `kanban.board.edit`† `{board, name?, description?, icon?, color?}` (only what is sent; "" clears), `kanban.board.archive`† `{board}`, `kanban.board.use`† `{board}` (makes it the current one), each → `{board, boards: [board info]}`.
+- `kanban.board.create`† `{name (up to 60), description? (up to 500), icon? (up to 16), color?}`, `kanban.board.edit`† `{board, name?, description?, icon?, color?}` (only what is sent; "" clears), `kanban.board.archive`† `{board}`, `kanban.board.use`† `{board}` (makes it the current one), each → `{board, boards: [board info]}`.
 
 `kanban.changed` (plugin → phones, not stored): `{board, task_ids}` after anything changes on a board (a heartbeat doesn't count; `task_ids` is empty when the board itself changed).
 
@@ -489,7 +538,7 @@ Errors: `KANBAN_UNAVAILABLE` (Hermes without a board, or without that feature), 
 
 ## 21. Schedules (spec: `scheduler.md`)
 `profile_id` is the agent the schedule belongs to (every request but `schedules.list` without one and `schedule.preview` needs it).
-- `schedules.list` `{}` (no `profile_id`: every agent's) → `schedules.list.result` `{jobs: [job]}`. A job: `{id, profile_id, name, prompt, schedule: {kind: cron|interval|once, display, expr?, minutes?, run_at?}, state (scheduled|paused|completed|error|running), enabled, next_run_at?, last_run_at?, last_status?, last_error?, deliver, repeat: {times?, completed}, model?, skills: [], script: bool}` (times ISO 8601 with offset).
+- `schedules.list` `{}` (no `profile_id`: every agent's) → `schedules.list.result` `{jobs: [job]}`. A job: `{id, profile_id, name, prompt, schedule: {kind: cron|interval|once, display, expr?, minutes?, run_at?}, state (scheduled|paused|completed|error|running), enabled, next_run_at?, last_run_at?, last_status?, last_error?, deliver, repeat: {times?, completed}, model?, provider?, skills: [], script: bool}` (times ISO 8601 with offset).
 - `schedule.preview` `{schedule}` → `{kind, display, expr?, minutes?, run_at?, next: [ISO…] (up to 3)}`; error `INVALID_SCHEDULE` with Hermes' hint.
 - `schedule.draft` `{description}` (up to 2000 characters) → `{name?, prompt, schedule, preview}` (preview as `schedule.preview`): a cron job drafted by Hermes' model from the user's words; nothing is created. Errors `DRAFT_UNAVAILABLE`, `DRAFT_FAILED`.
 - `schedule.create` `{name?, prompt, schedule, deliver? ("lekora" = this agent's Lekora chat, the default; "local"; or a Hermes target), repeat? (int), model?, provider?, skills?, request_id?}` → `{job}`.
@@ -497,7 +546,7 @@ Errors: `KANBAN_UNAVAILABLE` (Hermes without a board, or without that feature), 
 - `schedule.pause` / `schedule.resume` / `schedule.run` `{job_id}` → `{job}` (`schedule.run`: the next scheduler tick; refused while paused).
 - `schedule.delete` `{job_id}` → `{job_id}`.
 - `schedule.runs` `{job_id}` → `{runs: [{id, started_at, ended_at?, status: ok|failed|running, title}]}`, newest first (up to 30).
-- `schedule.output` `{job_id, run_id}` → `{text}`: what that run produced (its Hermes output document's response, or the whole document).
+- `schedule.output` `{job_id, run_id}` → `{text}`: what that run produced (its Hermes output document's response, or the whole document; up to 60,000 characters).
 - `schedules.changed` (plugin → phones, not stored; `profile_id`): `{}` after any change to that agent's schedules.
 - Errors: `SCHEDULES_UNAVAILABLE`, `UNKNOWN_PROFILE`, `UNKNOWN_SCHEDULE`, `INVALID_SCHEDULE`, `SCHEDULE_REFUSED` (Hermes' reason as text).
 
@@ -507,9 +556,9 @@ Errors: `KANBAN_UNAVAILABLE` (Hermes without a board, or without that feature), 
 
 ## 23. Group chats (spec: `group-chats.md`)
 A group's chat key is `group:<group_id>`; it is used as `profile_id` on every message of the group, both ways.
-- `groups.list` `{}` → `groups.list.result` `{groups: [group]}`. A group: `{group_id, name, members: [profile_id], created_at}`.
+- `groups.list` `{}` → `groups.list.result` `{groups: [group]}`. A group: `{group_id, name (up to 60 characters; a longer one is cut), members: [profile_id], created_at}`.
 - `group.create` `{name, members}` (2+ known agents) → `group.create.result` `{group}`. `group.update` `{group_id, name?, members?}` → `{group}`. `group.delete` `{group_id}` → `{group_id}` (its messages are deleted too).
-- `group.start` `{from, members}` (an agent's id, and the agents @mentioned in its chat) → `{group, created}`: the group with exactly those agents (made when there's none, named after them), which then gets a system message "From your chat with <name>" and that chat's last 5 user/agent messages (`copied_from`, original times).
+- `group.start` `{from, members}` (an agent's id, and the agents @mentioned in its chat) → `{group, created}`: the group with exactly those agents (made when there's none, named after them), which then gets a system message "From your chat with <name>" and that chat's last 5 user/agent messages (at their original times).
 - `group.details` `{group_id}` → `{group, members: [{profile_id, model?, title?, usage: {input_tokens?, output_tokens?, total_tokens?, context_tokens?, context_length?, cost_usd?}}], totals: {cost_usd?, input_tokens?, output_tokens?}}`: each member's side of the group, read from Hermes as for a one-to-one chat's settings.
 - `groups.changed` (plugin → phones, not stored): `{groups}` after any change.
 - `chat.send` with `profile_id: "group:<id>"`: the user's message to the group (text and files as usual). `chat.message`, `chat.draft` and `chat.typing` for a group carry `speaker` (the agent's profile_id) on agent messages. `history.fetch`, `chat.read`, `prompt.respond`, `artifacts.*` and `file.*` take the group key like an agent's id.
@@ -518,22 +567,23 @@ A group's chat key is `group:<group_id>`; it is used as `profile_id` on every me
 
 ## 24. Analytics (spec: `analytics.md`)
 - `analytics.get` `{days: 1|7|30, profile_id?}` → `analytics.get.result` `{days, since (ISO date), totals: {cost_usd, tokens, sessions}, daily: [{day (YYYY-MM-DD), cost_usd, tokens}], by_agent: [{profile_id, cost_usd, tokens, sessions}], by_model: [{model, cost_usd, tokens}], by_source: [{source, cost_usd, tokens}], estimated: bool, accounts: [account]}`. With `profile_id`, only that agent. `source` is Hermes' platform name (`lekora`, `telegram`, `cron`, `subagent`, `kanban`, `cli`, …) or `background` (background tasks).
-- An account: `{provider, title, plan?, windows: [{label, used_percent?, detail?, reset_at?}], details: [line], unavailable_reason?, agents: [profile_id]}`; `available: false` providers carry only `{provider, unavailable_reason}`. As Hermes' own account checks word them.
+- An account: `{provider, title, plan?, windows: [{label, used_percent?, detail?, reset_at?}], details: [line], unavailable_reason?, agents: [profile_id]}`; a provider that reports nothing is only `{provider, unavailable_reason, agents}`. As Hermes' own account checks word them.
+- Errors: `INVALID_REQUEST` (days other than 1, 7 or 30), `UNKNOWN_PROFILE`, `UNAVAILABLE`.
 
 ## 25. Skills (spec: `skills.md`)
 `profile_id` is the agent the skills belong to (not for `skills.search` / `skill.scan`).
-- `skills.list` → `{skills: [skill]}`. A skill: `{name, description, category?, source: builtin|hub|local|external|lekora, enabled, essential, trust?}` (`essential`: can't be turned off; `lekora`: Lekora's own lekora-tools skill, on/off only, docs/agent-command.md).
+- `skills.list` → `{skills: [skill]}`. A skill: `{name, description, category?, source: builtin|hub|local|lekora, enabled, essential, trust?}` (`essential`: can't be turned off; `lekora`: Lekora's own lekora-tools skill, on/off only, docs/agent-command.md).
 - `skills.all` (no `profile_id`) → `{skills: [{name, description, category?, agents: [{profile_id, source, enabled, essential, trust?}]}]}`: every skill across every agent (owner, 2026-11-22: one Skills page).
 - `skill.copy` `{name, to: [profile_id]}` (`profile_id`: an agent that has it) → `{name, added: [profile_id], failed: [{profile_id, reason}]}`: a catalog skill is installed by Hermes for them (same identifier), any other copied.
 - `skill.get` `{name}` → `{skill, content}` (its SKILL.md).
 - `skill.enable` `{name, enabled}` → `{skill}` (backs up the agent's config.yaml first; changes only `skills.disabled`).
 - `skills.search` `{query}` → `{results: [{name, identifier, source, trust_level, description}]}`.
-- `skill.scan` `{identifier}` → `{name, source, trust_level, verdict (safe|caution|dangerous), summary, policy (allow|ask|block), policy_reason, findings: [{severity, category, file, line, description}]}`.
+- `skill.scan` `{identifier}` → `{name, identifier, source, trust_level, verdict (safe|caution|dangerous), summary, policy (allow|ask|block), policy_reason, findings: [{severity, category, file, line, description}] (up to 50)}`.
 - `skill.install` `{identifier}` → `{skill}`; error `INSTALL_REFUSED` with Hermes' reason.
 - `skill.remove` `{name}` → `{name, backup?}`.
 - `skill.draft` `{description}` → `{name, description, category?, content}` (nothing saved).
 - `skill.save` `{name, content, category?, create: bool, base?}` → `{skill}`; errors `INVALID_SKILL`, `SKILL_EXISTS`, `UNKNOWN_SKILL`, `SKILL_CHANGED`. `base`: SHA-256 (hex) of the content an edit started from; when the file is different now, nothing is saved. Without it, saved as before.
-- Errors: `UNKNOWN_PROFILE`, `UNKNOWN_SKILL`, `SKILLS_UNAVAILABLE`, `DRAFT_UNAVAILABLE`, `DRAFT_FAILED`.
+- Errors: `UNKNOWN_PROFILE`, `UNKNOWN_SKILL`, `INVALID_REQUEST` (also: turning off or removing a skill Hermes needs, removing or editing Lekora's own), `REMOVE_FAILED`, `SKILLS_UNAVAILABLE`, `SKILLS_FAILED` (Hermes couldn't do it), `DRAFT_UNAVAILABLE`, `DRAFT_FAILED`.
 
 ## 26. MCP servers (spec: `mcp.md`)
 `profile_id` is the agent concerned (`mcp.enable`, `mcp.remove`, `mcp.test`, `mcp.copy` (the agent that has it), `mcp.signin.start`); the rest have none.
@@ -546,21 +596,22 @@ A group's chat key is `group:<group_id>`; it is used as `profile_id` on every me
 - `mcp.test` `{name}` → `{ok, tools?: [{name, description}], failure?, error?, sign_in?}`.
 - `mcp.signin.start` `{name, redirect_uri: lekora://mcp-oauth | http://127.0.0.1:<port>/callback, share_with?: [profile_id]}` → `{flow_id, status: starting|authorization_required|approved|error, authorization_url?, error?}`.
 - `mcp.signin.finish` `{flow_id, callback_url}` → `{status, tools?, error?}` (on approval the sign-in is also copied to `share_with`). Sent again within 10 minutes, it gets the same outcome. `mcp.signin.cancel` `{flow_id}` → `{cancelled}`.
-- Errors: `UNKNOWN_PROFILE`, `UNKNOWN_SERVER`, `UNKNOWN_FLOW`, `REJECTED` (Hermes' safety check), `MCP_UNAVAILABLE`, `MCP_FAILED`.
+- Errors: `UNKNOWN_PROFILE`, `UNKNOWN_SERVER`, `UNKNOWN_FLOW`, `INVALID_REQUEST`, `REJECTED` (Hermes' safety check), `MCP_UNAVAILABLE`, `MCP_FAILED`.
 
 ## 27. Calls, polished (spec: `voice.md` §3)
 - `chat.send` with `hands_free` may carry `heard`: what of the agent's last reply was actually played when the user cut in. Ignored outside a call.
 - `voice.stream`'s last chunk of a part carries `text`, that part's words.
-- `voice.call_model.get` `{}` → `{model, provider}` or `{}` (calls use the main model). `voice.call_model.set` `{model, provider}` → the same (`""` model: back to the main model). Changes only `auxiliary.voice_chat`, backed up first.
+- `voice.call_model.get` `{}` → `{model, provider}` or `{}` (calls use the main model). `voice.call_model.set` `{model, provider}` → the same (`""` model: back to the main model). Changes only `auxiliary.voice_chat`, backed up first. Errors: `INVALID_REQUEST` (not a model that can answer calls), `UNKNOWN_PROFILE` (a group too: it has no call model), `UNAVAILABLE`.
 
 ## 28. Live calls (spec: `live-calls.md`)
 `profile_id` is the agent.
 - `live.engine.get` `{}` → `{engine: agent|gpt-live|fish-live, engines: [{id, name, available, reason?}]}`. `live.engine.set` `{engine}` → the same (kept until changed).
-- `live.start` `{engine}` → `{engine, session_id?, livekit_url?, token?}` (Fish: a single-use LiveKit pass). Errors `NO_KEY`, `UNAVAILABLE`, `LIVE_FAILED`.
+- `live.start` `{engine}` → `{engine, session_id?, livekit_url?, token?}` (Fish: a single-use LiveKit pass). Errors `NO_KEY` (GPT-Live without an OpenAI key), `UNAVAILABLE` (also Fish without its key), `LIVE_FAILED`.
 - `live.audio` `{data}` both ways, base64 16-bit 24 kHz mono, GPT-Live only. No reply, never stored.
 - `live.event` (plugin → phone) `{kind: transcript|working|done|error|closed, who?, text?}`.
 - `live.ask` `{text}` → `{text}`: Fish's ask_agent tool, answered by the agent within 110 s.
-- `live.mute` `{muted}` → `{muted}`. `live.stop` `{}` → `{stopped}`; a call also ends when its phone disconnects.
+- `live.mute` `{muted}` → `{muted}` (only GPT-Live's sound goes through the instance; Fish is muted on the phone). `live.stop` `{}` → `{stopped: true}`, also when there was no call; a call also ends when its phone disconnects.
+- Any of these: `INVALID_REQUEST`, `UNKNOWN_PROFILE`, `UNAVAILABLE`, `LIVE_FAILED`.
 
 ## 29. Status Updates (spec: `status-updates.md`)
 - `chat.message` with `role: "system"` may carry `notice`: one of Hermes' own notices, by group: `board` (task board pings), `memory` (memory add-ons' recall line), `busy` (interrupted, redirected, steered, queued, compressing, iteration budget), `lifecycle` (Hermes restarting / back online, MCP or skills reloaded), `background` (background task started / finished / still running), `progress` (stray tool activity), `important` (failures, and what needs the user's decision). System lines without `notice` (answers to the user's own commands) always show.
