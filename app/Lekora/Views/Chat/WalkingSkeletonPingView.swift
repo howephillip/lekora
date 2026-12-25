@@ -91,7 +91,8 @@ public struct WalkingSkeletonPingView: View {
     @State private var choosingPhotos = false
     @State private var choosingFiles = false
     @State private var takingPhoto = false
-    @State private var uploading = false
+    /// A message that hasn't reached the instance, about to be deleted: asked first.
+    @State private var deletingUnsent: String?
     @State private var attachmentProblem: String?
     // Voice notes (docs/voice.md).
     @StateObject private var recorder = VoiceRecorder()
@@ -214,11 +215,12 @@ public struct WalkingSkeletonPingView: View {
 
     private var canSend: Bool {
         guard !gateway.activeGroupIsGone else { return false }
-        // Offline, text still goes: it waits on the phone and is sent once connected.
-        if !isConnected { return gateway.canWorkOffline && attachments.isEmpty && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        return !uploading
-            && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
+        // Offline it still goes: it waits on the phone and is sent once connected (docs/message-delivery.md).
+        return canWrite && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
     }
+
+    /// Connected, or offline with messages kept until the connection is back.
+    private var canWrite: Bool { isConnected || gateway.canWorkOffline }
 
     private var isConnected: Bool {
         if case .connected = gateway.state { return true }
@@ -286,7 +288,6 @@ public struct WalkingSkeletonPingView: View {
                         LKAttachmentStrip(attachments) { removed in
                             attachments.removeAll { $0.id == removed.id }
                         }
-                        .disabled(uploading)
                     }
                     LKComposer("Message \(profileName)", text: $draft, canSend: canSend,
                                focus: $inputFocused, accessory: AnyView(attachMenu),
@@ -358,7 +359,7 @@ public struct WalkingSkeletonPingView: View {
                 Button("Stop and Start New", role: .destructive) { newChat(in: profileId, stoppingWork: true) }
                 Button("Keep Working", role: .cancel) {}
             } message: { _ in
-                Text("A new chat stops what it's doing. This chat stays in Past Chats.")
+                Text("A new chat stops what it's doing. This chat stays in All Chats.")
             }
             // New messages count as read only while the chat is on screen with the app in front.
             .onAppear {
@@ -368,7 +369,9 @@ public struct WalkingSkeletonPingView: View {
                     restoredDraft = true
                     draftChat = gateway.activeProfileId
                     draft = gateway.drafts[gateway.activeProfileId] ?? ""
+                    attachments = gateway.draftAttachments[gateway.activeProfileId] ?? []
                 }
+                takeBackRecording()
             }
             .onChange(of: draft) { _, text in
                 gateway.drafts[draftChat ?? gateway.activeProfileId] = text.isEmpty ? nil : text
@@ -421,7 +424,8 @@ public struct WalkingSkeletonPingView: View {
                 isOnScreen = false
                 updateVisibility()
                 player.stop()
-                recorder.discard()
+                gateway.draftAttachments[draftChat ?? gateway.activeProfileId] = attachments.isEmpty ? nil : attachments
+                setRecordingAside(for: draftChat ?? gateway.activeProfileId) { if isOnScreen { takeBackRecording() } }
                 speaker.stop()
             }
             .onChange(of: scenePhase) { _, _ in updateVisibility() }
@@ -457,9 +461,10 @@ public struct WalkingSkeletonPingView: View {
             .onChange(of: photoItems) { _, items in
                 guard !items.isEmpty else { return }
                 photoItems = []
+                let chat = gateway.activeProfileId
                 Task {
                     for (index, item) in items.enumerated() {
-                        do { addAttachment(try await AttachmentImport.fromPhotos(item, index: index)) }
+                        do { addAttachment(try await AttachmentImport.fromPhotos(item, index: index), for: chat) }
                         catch { attachmentProblem = error.localizedDescription }
                     }
                 }
@@ -547,6 +552,8 @@ public struct WalkingSkeletonPingView: View {
                 if !entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     LKMessageBubble(entry.text, from: .user, delivery: delivery(for: entry))
                         .offset(x: -timeReveal)
+                } else {
+                    fileOnlyStatus(for: entry)
                 }
             } else {
                 if let about = entry.about {
@@ -635,6 +642,7 @@ public struct WalkingSkeletonPingView: View {
                     }
                 }
             }
+            if entry.role == .user { undeliveredActions(for: entry) }
     }
 
     // MARK: - Hearing replies (docs/voice.md §2)
@@ -832,7 +840,7 @@ public struct WalkingSkeletonPingView: View {
 
     /// The mic sits in the message bar while there's nothing typed or attached.
     private var showsMic: Bool {
-        isConnected && !uploading && attachments.isEmpty
+        canWrite && attachments.isEmpty
             && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -893,15 +901,32 @@ public struct WalkingSkeletonPingView: View {
         guard let note = recorder.takeDraft() else { return }
         isAtBottom = true
         scrollToBottom(animated: true)
-        let chat = gateway.activeProfileId
-        Task {
-            do {
-                try await gateway.sendVoiceNote(at: note.url, duration: note.duration, waveform: note.waveform, to: chat)
-            } catch {
-                attachmentProblem = "The voice note didn't send: \(error.localizedDescription)"
-            }
+        do {
+            // Kept in the chat until the instance has it; only then is it safe to let go of the recording.
+            try gateway.sendVoiceNote(at: note.url, duration: note.duration, waveform: note.waveform,
+                                      to: draftChat ?? gateway.activeProfileId)
             try? FileManager.default.removeItem(at: note.url)
+        } catch {
+            recorder.putBack(note)
+            attachmentProblem = "The voice note didn't send: \(error.localizedDescription)"
         }
+    }
+
+    /// Leaving the chat: a note being recorded or waiting to be sent stays with the chat it was made in.
+    private func setRecordingAside(for chat: String, then next: @escaping () -> Void = {}) {
+        guard recorder.isRecording || recorder.isFinishing || recorder.draft != nil else { return next() }
+        Task { [recorder, gateway] in
+            if let note = await recorder.setAside() { gateway.draftRecordings[chat] = note }
+            next()
+        }
+    }
+
+    /// Back in the chat: its unsent note is where it was.
+    private func takeBackRecording() {
+        guard let note = gateway.draftRecordings[gateway.activeProfileId],
+              !recorder.isRecording, !recorder.isFinishing, recorder.draft == nil else { return }
+        gateway.draftRecordings[gateway.activeProfileId] = nil
+        recorder.putBack(note)
     }
 
     /// Plays a voice note (fetching it from the instance first if needed), or pauses it.
@@ -954,20 +979,21 @@ public struct WalkingSkeletonPingView: View {
         .menuOrder(.fixed)  // same order every time: Photo Library at the top
         .buttonStyle(.glass)
         .buttonBorderShape(.circle)
-        .disabled(!isConnected || uploading || attachments.count >= GatewayClient.maxFilesPerMessage)
+        .disabled(!canWrite || attachments.count >= GatewayClient.maxFilesPerMessage)
         .accessibilityLabel("Add photos or files")
     }
 
     /// Photos and files pasted into the message bar (docs/files.md), like ones chosen with +.
     private func pasted(_ providers: [NSItemProvider]) {
-        guard isConnected else {
+        guard canWrite else {
             attachmentProblem = "Photos and files go once \(instanceName) is connected."
             return
         }
+        let chat = gateway.activeProfileId
         Task {
             for (index, provider) in providers.enumerated() {
                 do {
-                    addAttachment(try await AttachmentImport.fromPasted(provider, index: index))
+                    addAttachment(try await AttachmentImport.fromPasted(provider, index: index), for: chat)
                 } catch {
                     attachmentProblem = error.localizedDescription
                 }
@@ -975,7 +1001,13 @@ public struct WalkingSkeletonPingView: View {
         }
     }
 
-    private func addAttachment(_ item: LKPendingAttachment) {
+    /// `chat`: where it was chosen (another may be shown by the time it's ready).
+    private func addAttachment(_ item: LKPendingAttachment, for chat: String? = nil) {
+        if let chat, chat != gateway.activeProfileId {
+            let waiting = gateway.draftAttachments[chat] ?? []
+            if waiting.count < GatewayClient.maxFilesPerMessage { gateway.draftAttachments[chat] = waiting + [item] }
+            return
+        }
         guard attachments.count < GatewayClient.maxFilesPerMessage else {
             attachmentProblem = "Up to \(GatewayClient.maxFilesPerMessage) photos or files per message."
             return
@@ -988,12 +1020,55 @@ public struct WalkingSkeletonPingView: View {
     private func fileOnlyStatus(for entry: ChatEntry) -> some View {
         switch delivery(for: entry) {
         case .sending:
-            Text("Sending…").font(LK.Typography.caption).foregroundStyle(.secondary)
+            Text(gateway.uploadProgress[entry.id].map { "Sending… \(Int($0 * 100))%" } ?? "Sending…")
+                .monospacedDigit()
+                .font(LK.Typography.caption).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        case .waiting:
+            Label("Offline · sends when connected", systemImage: "clock")
+                .font(LK.Typography.caption).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         case .failed(let reason):
             Label("Not delivered: \(reason)", systemImage: "exclamationmark.circle")
                 .font(LK.Typography.caption).foregroundStyle(LK.Palette.danger)
                 .frame(maxWidth: .infinity, alignment: .trailing)
+        default:
+            EmptyView()
+        }
+    }
+
+    /// Under a message that wasn't delivered, or may not have arrived (docs/message-delivery.md): what the user can do.
+    @ViewBuilder
+    private func undeliveredActions(for entry: ChatEntry) -> some View {
+        switch entry.status {
+        case .failed, .unconfirmed:
+            VStack(alignment: .trailing, spacing: 0) {
+                if entry.status == .unconfirmed {
+                    Label("May not have arrived", systemImage: "questionmark.circle")
+                        .foregroundStyle(LK.Palette.warning)
+                }
+                HStack(spacing: LK.Spacing.lg) {
+                    if gateway.isOnlyHere(entry.id) {
+                        Button("Delete") { deletingUnsent = entry.id }
+                            .foregroundStyle(.secondary)
+                            .confirmationDialog("Delete this message?", isPresented: Binding(
+                                get: { deletingUnsent == entry.id }, set: { if !$0 { deletingUnsent = nil } }),
+                                titleVisibility: .visible) {
+                                Button("Delete", role: .destructive) { gateway.deleteUnsent(entry.id) }
+                                Button("Cancel", role: .cancel) {}
+                            } message: {
+                                Text("It's removed from this iPhone and won't be sent again.")
+                            }
+                    }
+                    Button("Try Again") { Task { await gateway.sendAgain(entry.id) } }
+                        .foregroundStyle(gateway.canSendAgain(entry.id) ? LK.Palette.accent : Color.secondary)
+                        .disabled(!gateway.canSendAgain(entry.id))
+                }
+                .fontWeight(.semibold)
+                .buttonStyle(LKUnsentButtonStyle())
+            }
+            .font(LK.Typography.caption)
+            .frame(maxWidth: .infinity, alignment: .trailing)
         default:
             EmptyView()
         }
@@ -1016,50 +1091,18 @@ public struct WalkingSkeletonPingView: View {
         }
     }
 
-    /// Uploads every attachment (keeping the text until they're all there), then sends.
-    private func sendWithAttachments(_ text: String) {
-        uploading = true
-        let profileId = gateway.activeProfileId
-        Task {
-            defer { uploading = false }
-            var sent: [ChatFile] = []
-            for index in attachments.indices {
-                if let done = attachments[index].uploaded {
-                    sent.append(done)
-                    continue
-                }
-                attachments[index].failure = nil
-                attachments[index].progress = 0
-                let item = attachments[index]
-                do {
-                    let file = try await gateway.uploadFile(at: item.url, name: item.name, mime: item.mime, to: profileId) { value in
-                        Task { @MainActor in
-                            if let i = attachments.firstIndex(where: { $0.id == item.id }) { attachments[i].progress = value }
-                        }
-                    }
-                    if let i = attachments.firstIndex(where: { $0.id == item.id }) { attachments[i].uploaded = file }
-                    sent.append(file)
-                } catch {
-                    if let i = attachments.firstIndex(where: { $0.id == item.id }) {
-                        attachments[i].failure = error.localizedDescription
-                        attachments[i].progress = nil
-                    }
-                    attachmentProblem = "\(item.name) didn't upload: \(error.localizedDescription). Tap send to try again."
-                    if profileId != gateway.activeProfileId { attachments = [] }  // not for this chat
-                    return
-                }
-            }
-            for item in attachments { try? FileManager.default.removeItem(at: item.url.deletingLastPathComponent()) }
-            attachments = []
-            if draft == text {
-                draft = ""
-                composerID += 1
-            }
-            if gateway.drafts[profileId] == text { gateway.drafts[profileId] = nil }
-            isAtBottom = true
-            scrollToBottom(animated: true)
-            await gateway.sendMessage(text, files: sent, to: profileId)
+    /// Hands the attachments to the client, which keeps its own copies until the instance has them
+    /// (docs/message-delivery.md). False: nothing was sent, and everything stays in the message bar.
+    private func sendAttachments(with text: String, to chat: String) -> Bool {
+        do {
+            try gateway.sendFiles(attachments, text: text, to: chat)
+        } catch {
+            attachmentProblem = "Nothing was sent: \(error.localizedDescription)"
+            return false
         }
+        for item in attachments { try? FileManager.default.removeItem(at: item.url.deletingLastPathComponent()) }
+        attachments = []
+        return true
     }
 
     private func updateVisibility() {
@@ -1089,7 +1132,7 @@ public struct WalkingSkeletonPingView: View {
                 if hasEarlierChats {
                     // Earlier conversations with this agent, folded away (docs/chats.md).
                     Button { showingPastChats = true } label: {
-                        Label("Earlier chats", systemImage: "clock.arrow.circlepath")
+                        Label("All Chats", systemImage: "clock.arrow.circlepath")
                             .font(LK.Typography.footnote.weight(.semibold))
                             .padding(.horizontal, LK.Spacing.md)
                             .padding(.vertical, 6)
@@ -1304,7 +1347,7 @@ public struct WalkingSkeletonPingView: View {
     private func delivery(for entry: ChatEntry) -> LKMessageBubble.Delivery {
         switch entry.status {
         case .sending: return isConnected ? .sending : .waiting
-        case .sent: return .delivered
+        case .sent, .unconfirmed: return .delivered  // unconfirmed: its own line says so (undeliveredActions)
         case .failed(let reason): return .failed(reason)
         case .streaming: return .streaming
         }
@@ -1353,19 +1396,18 @@ public struct WalkingSkeletonPingView: View {
         draftChat = now
         draft = gateway.drafts[now] ?? ""
         composerID += 1
-        if !uploading { attachments = [] }  // on their way: they go where they were meant to
-        recorder.discard()
+        gateway.draftAttachments[was] = attachments.isEmpty ? nil : attachments
+        attachments = gateway.draftAttachments[now] ?? []
+        setRecordingAside(for: was) { takeBackRecording() }
     }
 
     private func sendNow() {
         guard canSend else { return }
         let chat = gateway.activeProfileId
         guard draftChat == nil || draftChat == chat else { return swapDraft() }
-        if !attachments.isEmpty {
-            sendWithAttachments(draft)
-            return
-        }
         let text = draft
+        let onlyText = attachments.isEmpty
+        if !onlyText, !sendAttachments(with: text, to: chat) { return }
         draft = ""
         gateway.drafts[chat] = nil
         // A fresh text box (see composerID), keeping the keyboard up.
@@ -1373,9 +1415,17 @@ public struct WalkingSkeletonPingView: View {
         DispatchQueue.main.async { inputFocused = true; focusRequests += 1 }
         isAtBottom = true          // you just sent something: show it, and the reply
         scrollToBottom(animated: true)
-        Task {
-            await gateway.sendMessage(text, to: chat)
-        }
+        if onlyText { Task { await gateway.sendMessage(text, to: chat) } }
+    }
+}
+
+/// Try Again and Delete under a message that isn't delivered: small words, but easy to hit.
+private struct LKUnsentButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.vertical, LK.Spacing.sm)
+            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.5 : 1)
     }
 }
 

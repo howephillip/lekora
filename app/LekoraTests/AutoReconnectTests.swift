@@ -251,13 +251,15 @@ final class OfflineTests: XCTestCase {
         try SavedHost(instanceId: host.instanceId, instanceName: host.instanceName, deviceId: "dev_1",
                       deviceToken: host.acceptedDeviceToken, endpoints: [host.endpoint],
                       enabledProfileIds: ["default"], activeProfileId: "default").save(to: store)
-        let gateway = GatewayClient(keychain: store, requireTLS: false)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("lk-offline-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let gateway = GatewayClient(keychain: store, requireTLS: false, cacheStore: ChatCacheStore(directory: folder))
         XCTAssertFalse(gateway.pairingProblem, "being offline isn't a pairing problem")
 
         await gateway.sendMessage("written on the train")  // not connected yet
         XCTAssertEqual(gateway.queuedCount, 1)
         // Quitting the app before it goes doesn't lose it.
-        let relaunched = GatewayClient(keychain: store, requireTLS: false)
+        let relaunched = GatewayClient(keychain: store, requireTLS: false, cacheStore: ChatCacheStore(directory: folder))
         XCTAssertEqual(relaunched.queuedCount, 1)
         XCTAssertEqual(relaunched.timeline.entries(for: "default").last?.text, "written on the train")
         relaunched.shutDown()
@@ -268,6 +270,286 @@ final class OfflineTests: XCTestCase {
         await gateway.resumeSavedSession()
         let sent = await waitUntil { host.received(type: "chat.send").contains { ($0["data"] as? [String: Any])?["text"] as? String == "written on the train" } }
         XCTAssertTrue(sent, "sent once the connection is back")
+        let confirmed = await waitUntil { gateway.queuedCount == 0 }
+        XCTAssertTrue(confirmed)
+    }
+}
+
+/// Every message gets there once, or the chat says it didn't (docs/message-delivery.md).
+@MainActor
+final class MessageDeliveryTests: XCTestCase {
+    private var host: FakeHost!
+    private var store: InMemoryCredentialStore!
+    private var folder: URL!
+    private var clients: [GatewayClient] = []
+
+    override func setUp() async throws {
+        try await startHost(answersPings: true)
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("lk-delivery-\(UUID().uuidString)")
+    }
+
+    override func tearDown() async throws {
+        clients.forEach { $0.shutDown() }
+        clients = []
+        host.stop()
+        host = nil
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    private func startHost(answersPings: Bool) async throws {
+        host?.stop()
+        host = try FakeHost(answersPings: answersPings)
+        host.profiles = [["profile_id": "atlas", "name": "Atlas", "avatar": "sparkles"],
+                         ["profile_id": "coder", "name": "Coder", "avatar": "sparkles"]]
+        host.history = [(1, "user", "Hello", "atlas"), (2, "assistant", "Hi!", "atlas")]
+        try await host.start()
+        store = InMemoryCredentialStore()
+        try SavedHost(instanceId: host.instanceId, instanceName: host.instanceName, deviceId: "dev_1",
+                      deviceToken: host.acceptedDeviceToken, endpoints: [host.endpoint],
+                      enabledProfileIds: ["atlas", "coder"], activeProfileId: "atlas").save(to: store)
+    }
+
+    /// The app as it starts, with what earlier launches kept.
+    private func launch() -> GatewayClient {
+        let gateway = GatewayClient(keychain: store, requireTLS: false, cacheStore: ChatCacheStore(directory: folder))
+        gateway.fileCacheRoot = folder.appendingPathComponent("files")
+        gateway.minimumRetryInterval = 0
+        clients.append(gateway)
+        return gateway
+    }
+
+    private func connected() async -> GatewayClient {
+        let gateway = launch()
+        await gateway.resumeSavedSession()
+        let caughtUp = await waitUntil { gateway.timeline.entries(for: "atlas").count == 2 }
+        XCTAssertTrue(caughtUp)
+        return gateway
+    }
+
+    private func entry(_ text: String, in gateway: GatewayClient) -> ChatEntry? {
+        gateway.timeline.entries.last { $0.role == .user && $0.text == text }
+    }
+
+    private func arrived(_ text: String) -> Int { host.history.filter { $0.role == "user" && $0.text == text }.count }
+
+    private func tempFile(_ contents: String, name: String) throws -> URL {
+        let place = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+        let url = place.appendingPathComponent(name)
+        try Data(contents.utf8).write(to: url)
+        return url
+    }
+
+    func testAConnectionThatDiesQuietlyIsNoticedAndTheMessageGoesAgain() async throws {
+        try await startHost(answersPings: false)
+        let gateway = await connected()
+        gateway.confirmationWait = 0.2
+        gateway.pingTimeout = 0.5
+        host.isSilent = true
+
+        await gateway.sendMessage("Are you there?")
+        XCTAssertEqual(entry("Are you there?", in: gateway)?.status, .sending, "not sent until the instance says so")
+        let noticed = await waitUntil { !gateway.isOnline }
+        XCTAssertTrue(noticed, "an unanswered check counts as disconnected")
+        XCTAssertEqual(gateway.queuedCount, 1)
+
+        host.isSilent = false
+        _ = await gateway.comesBack()
+        let confirmed = await waitUntil { self.entry("Are you there?", in: gateway)?.seq != nil }
+        XCTAssertTrue(confirmed)
+        XCTAssertEqual(entry("Are you there?", in: gateway)?.status, .sent)
+        XCTAssertEqual(arrived("Are you there?"), 1)
         XCTAssertEqual(gateway.queuedCount, 0)
+    }
+
+    func testAMessageThatArrivedIsNotSentAgain() async throws {
+        let gateway = await connected()
+        host.losesAnswers = true
+        await gateway.sendMessage("Book a table")
+        let there = await waitUntil { self.arrived("Book a table") == 1 }
+        XCTAssertTrue(there)
+        host.losesAnswers = false
+        host.dropConnections()
+        _ = await gateway.comesBack()
+
+        let confirmed = await waitUntil { gateway.queuedCount == 0 }
+        XCTAssertTrue(confirmed, "the missed messages include it")
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(host.received(type: "chat.send").count, 1)
+        XCTAssertEqual(gateway.timeline.entries.filter { $0.text == "Book a table" }.count, 1)
+    }
+
+    func testAnOlderPluginIsNeverSentTheSameMessageByItself() async throws {
+        host.resendSafe = false
+        let gateway = await connected()
+        host.losesMessages = true
+        await gateway.sendMessage("Pay the bill")
+        let went = await waitUntil { self.host.received(type: "chat.send").count == 1 }
+        XCTAssertTrue(went)
+        host.losesMessages = false
+        host.dropConnections()
+        _ = await gateway.comesBack()
+
+        let asked = await waitUntil { self.entry("Pay the bill", in: gateway)?.status == .unconfirmed }
+        XCTAssertTrue(asked, "May not have arrived")
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(host.received(type: "chat.send").count, 1, "the user decides")
+
+        await gateway.sendAgain(try XCTUnwrap(entry("Pay the bill", in: gateway)).id)
+        let confirmed = await waitUntil { self.entry("Pay the bill", in: gateway)?.seq != nil }
+        XCTAssertTrue(confirmed)
+        XCTAssertEqual(arrived("Pay the bill"), 1)
+    }
+
+    func testMessagesSurviveAQuitAndGoInOrder() async throws {
+        let first = await connected()
+        host.losesMessages = true
+        await first.sendMessage("One")
+        let went = await waitUntil { self.host.received(type: "chat.send").count == 1 }
+        XCTAssertTrue(went)
+        first.disconnect()
+        await first.sendMessage("Two")
+        first.saveCacheNow()
+        first.shutDown()
+        host.losesMessages = false
+
+        let second = launch()
+        XCTAssertEqual(second.queuedCount, 2)
+        XCTAssertEqual(second.timeline.entries(for: "atlas").suffix(2).map(\.text), ["One", "Two"])
+        await second.resumeSavedSession()
+        let confirmed = await waitUntil { second.queuedCount == 0 }
+        XCTAssertTrue(confirmed)
+        XCTAssertEqual(host.history.filter { $0.role == "user" }.map(\.text), ["Hello", "One", "Two"])
+    }
+
+    func testFilesGoToTheChatTheyWereSentIn() async throws {
+        let gateway = await connected()
+        let photo = try tempFile("a photo of a golf course", name: "course.jpg")
+        try gateway.sendFiles([LKPendingAttachment(url: photo, name: "course.jpg", mime: "image/jpeg", size: 24)],
+                              text: "Look", to: "atlas")
+        try FileManager.default.removeItem(at: photo)  // the client has its own copy
+        gateway.switchToProfile("coder")
+        XCTAssertEqual(gateway.activeProfileId, "coder")
+
+        let sent = await waitUntil { self.host.sentFiles.count == 1 }
+        XCTAssertTrue(sent)
+        XCTAssertEqual(host.received(type: "chat.send").first?["profile_id"] as? String, "atlas")
+        let confirmed = await waitUntil { gateway.queuedCount == 0 }
+        XCTAssertTrue(confirmed)
+        XCTAssertTrue(gateway.timeline.entries(for: "coder").isEmpty)
+        let file = try XCTUnwrap(entry("Look", in: gateway)?.files?.first)
+        XCTAssertNotNil(gateway.cachedFileURL(file), "still shown without fetching it")
+    }
+
+    func testAnUploadCutOffGoesOnOnceConnected() async throws {
+        let gateway = await connected()
+        host.cutsUploadAfter = 2
+        let notes = try tempFile("sixteen letters.", name: "notes.txt")
+        try gateway.sendFiles([LKPendingAttachment(url: notes, name: "notes.txt", mime: "text/plain", size: 16)], text: "", to: "atlas")
+        _ = await gateway.comesBack()
+
+        let sent = await waitUntil { gateway.queuedCount == 0 }
+        XCTAssertTrue(sent)
+        let id = try XCTUnwrap(host.sentFiles.first?.first)
+        XCTAssertEqual(host.sentFiles.count, 1)
+        XCTAssertEqual(host.storedFiles[id]?.data, Data("sixteen letters.".utf8))
+    }
+
+    func testAVoiceNoteThatFailsIsKept() async throws {
+        let gateway = await connected()
+        host.failUploads = true
+        let recording = try tempFile("aac audio", name: "Voice note.m4a")
+        try gateway.sendVoiceNote(at: recording, duration: 2, waveform: [0.4], to: "atlas")
+        try FileManager.default.removeItem(at: recording)
+        let failed = await waitUntil { gateway.timeline.entries.last?.status == .failed("Disk full") }
+        XCTAssertTrue(failed)
+        let note = try XCTUnwrap(gateway.timeline.entries.last)
+        XCTAssertNotNil(gateway.cachedFileURL(try XCTUnwrap(note.files?.first)), "it can still be played")
+
+        host.failUploads = false
+        await gateway.sendAgain(note.id)
+        let sent = await waitUntil { self.host.sentVoice.count == 1 && gateway.queuedCount == 0 }
+        XCTAssertTrue(sent)
+    }
+
+    func testACatchUpCutOffLeavesNoGap() async throws {
+        for recent in [false, true] {
+            host.sendsRecent = false
+            let gateway = await connected()
+            gateway.disconnect()
+            for number in 1...3 { host.say(profile: "atlas", text: "missed \(number)") }
+            host.sendsRecent = recent
+            host.cutsReplayAfter = 1
+            await gateway.resumeSavedSession()
+            let cut = await waitUntil { !gateway.isOnline }
+            XCTAssertTrue(cut)
+            XCTAssertEqual(gateway.timeline.entries(for: "atlas").prefix(2).map(\.text), ["Hello", "Hi!"], "what was here stays")
+
+            await gateway.resumeSavedSession()
+            let whole = await waitUntil { gateway.timeline.entries(for: "atlas").count == 5 }
+            XCTAssertTrue(whole, "recent: \(recent)")
+            XCTAssertEqual(gateway.timeline.entries(for: "atlas").map(\.text), ["Hello", "Hi!", "missed 1", "missed 2", "missed 3"])
+            gateway.shutDown()
+            host.history = Array(host.history.prefix(2))
+            try? FileManager.default.removeItem(at: folder)
+        }
+    }
+
+    func testAnApprovalIsNeverSentLaterByItself() async throws {
+        let gateway = await connected()
+        host.losesMessages = true
+        await gateway.sendMessage("/approve")
+        let went = await waitUntil { self.host.received(type: "chat.send").count == 1 }
+        XCTAssertTrue(went)
+        host.losesMessages = false
+        gateway.disconnect()
+        await gateway.sendMessage("/approve always")  // written offline
+        guard case .failed = entry("/approve always", in: gateway)?.status else { return XCTFail("kept from going later") }
+        XCTAssertFalse(gateway.canSendAgain(try XCTUnwrap(entry("/approve always", in: gateway)).id), "not while offline")
+
+        await gateway.resumeSavedSession()
+        let asked = await waitUntil { self.entry("/approve", in: gateway)?.status == .unconfirmed }
+        XCTAssertTrue(asked)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(host.received(type: "chat.send").count, 1)
+
+        gateway.deleteUnsent(try XCTUnwrap(entry("/approve", in: gateway)).id)
+        XCTAssertNil(entry("/approve", in: gateway))
+        XCTAssertEqual(gateway.queuedCount, 1)
+    }
+
+    func testPairingAgainSendsWhatWasWaitingAndForgettingDeletesIt() async throws {
+        let first = await connected()
+        first.disconnect()
+        await first.sendMessage("Still want this")
+        first.shutDown()
+
+        let second = launch()
+        await second.pairAndConnect(pairingToken: host.validPairingToken, instanceId: host.instanceId,
+                                    candidateEndpoints: [host.endpoint])
+        let sent = await waitUntil { self.arrived("Still want this") == 1 }
+        XCTAssertTrue(sent)
+
+        second.disconnect()
+        await second.sendMessage("Never mind", to: "atlas")
+        XCTAssertGreaterThan(second.queuedCount, 0)
+        await second.forgetHost()
+        XCTAssertEqual(second.queuedCount, 0)
+        XCTAssertTrue(DeliveryStore(directory: folder).messages(instanceId: host.instanceId).isEmpty)
+    }
+
+    func testDraftsSurviveAQuit() async throws {
+        let first = launch()
+        first.drafts["coder"] = "Half a thou"
+        first.saveCacheNow()
+        first.shutDown()
+        XCTAssertEqual(launch().drafts, ["coder": "Half a thou"])
+    }
+
+    func testARecordingThatStoppedByItselfIsKept() {
+        XCTAssertNil(VoiceRecorder.length(seen: 0.1, inFile: nil, byItself: false), "a slip of the finger")
+        XCTAssertEqual(VoiceRecorder.length(seen: 2, inFile: nil, byItself: false), 2)
+        XCTAssertEqual(VoiceRecorder.length(seen: 0, inFile: 600, byItself: true), 600, "the recorder says 0 once it stopped")
+        XCTAssertEqual(VoiceRecorder.length(seen: 0.2, inFile: nil, byItself: true), 0.2)
     }
 }

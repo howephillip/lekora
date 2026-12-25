@@ -139,7 +139,7 @@ public final class GatewayClient: ObservableObject {
             // Paired before connections were encrypted: that pairing can't be used any more.
             SavedHost.clear(instanceId: saved.instanceId, from: keychain)
             self.savedHost = nil
-            self.state = .error("Lekora now encrypts the connection to \(saved.instanceName), so this iPhone needs to pair again. On your Hermes computer, run hermes lekora pair and scan the new code.")
+            self.state = .error("Lekora now encrypts the connection to \(saved.instanceName), so this iPhone needs to pair again. On your Hermes instance, run hermes lekora pair and scan the new code.")
         } else {
             self.savedHost = saved
             if let saved {
@@ -243,9 +243,11 @@ public final class GatewayClient: ObservableObject {
     /// A message of this phone's that isn't on the instance yet, as far as it knows.
     public func isOnlyHere(_ messageId: String) -> Bool { outbox.contains { $0.id == messageId } }
 
-    private func saveOutbox() {
-        guard !isShutDown, let instanceId = savedHost?.instanceId else { return }
-        delivery.save(outbox, instanceId: instanceId)
+    /// False: it couldn't be written (no room left on the phone).
+    @discardableResult
+    private func saveOutbox() -> Bool {
+        guard !isShutDown, let instanceId = savedHost?.instanceId else { return true }
+        return delivery.save(outbox, instanceId: instanceId)
     }
 
     /// After a launch or a new pairing: the messages still waiting, back in their chats, and unsent text.
@@ -304,11 +306,12 @@ public final class GatewayClient: ObservableObject {
         }
     }
 
-    private func change(_ id: String, _ edit: (inout OutgoingMessage) -> Void) {
-        guard let index = outbox.firstIndex(where: { $0.id == id }) else { return }
+    @discardableResult
+    private func change(_ id: String, _ edit: (inout OutgoingMessage) -> Void) -> Bool {
+        guard let index = outbox.firstIndex(where: { $0.id == id }) else { return true }
         edit(&outbox[index])
         timeline.updateOutgoing(id: id, status: outbox[index].status, files: Self.shownFiles(outbox[index]))
-        saveOutbox()
+        return saveOutbox()
     }
 
     /// Kept on the phone first and shown in its chat; `sendWaiting` sends it as soon as it can be.
@@ -324,6 +327,10 @@ public final class GatewayClient: ObservableObject {
     }
 
     private static func refuseLater(_ message: inout OutgoingMessage) {
+        guard !message.handedBefore else {
+            message.state = .unsure  // it went out once: it may have arrived
+            return
+        }
         message.state = .failed
         message.reason = "you were offline, and an answer isn't sent later by itself"
     }
@@ -346,6 +353,9 @@ public final class GatewayClient: ObservableObject {
         return messages.first { $0.state == .waiting }
     }
 
+    /// More would make the instance close the connection, again and again.
+    static let maxMessageBytes = 1_000_000
+
     /// Sends a chat's waiting messages in the order they were written, files first.
     private func sendWaiting(in chat: String) async {
         guard !sendingChats.contains(chat) else { return }
@@ -359,10 +369,19 @@ public final class GatewayClient: ObservableObject {
                 text: ready.text, instanceId: ready.instanceId, profileId: ready.profileId,
                 files: ready.files.isEmpty ? nil : ready.files.compactMap { $0.uploaded?.file_id }, voice: ready.voice,
                 handsFree: ready.handsFree, about: ready.about?.artifact_id, review: ready.review, heard: ready.heard, id: ready.id)
+            guard let size = try? JSONEncoder().encode(envelope).count, size <= Self.maxMessageBytes else {
+                fail(ready.id, reason: "it's too long for one message")
+                continue
+            }
             handedNow.insert(ready.id)
-            change(ready.id) {  // on disk before it leaves
+            let written = change(ready.id) {  // on disk before it leaves
                 $0.state = .handed
                 $0.handedBefore = true
+            }
+            guard written || resendSafe else {
+                // After a restart nothing would say it went out, and an older plugin would take it twice.
+                fail(ready.id, reason: "this iPhone has no room left")
+                continue
             }
             do {
                 try await send(envelope, on: wsTask)
@@ -459,8 +478,10 @@ public final class GatewayClient: ObservableObject {
         do {
             _ = try await request(type: "history.fetch", profileId: profiles.first?.profile_id ?? "default",
                                   data: HistoryFetchData(before_seq: 1, limit: 1), reply: HistoryPageData.self, timeout: 600)
-        } catch let error as HostError where error.code != "DISCONNECTED" && error.code != "TIMEOUT" {
+        } catch is DecodingError {
             // Any answer will do.
+        } catch let error as HostError where error.code != "DISCONNECTED" && error.code != "TIMEOUT" {
+            // An error is an answer too.
         } catch {
             dropConnection(wsTask)
             return
@@ -662,6 +683,8 @@ public final class GatewayClient: ObservableObject {
 
     /// Photos and files chosen but not sent yet, per agent, while the app runs.
     public var draftAttachments: [String: [LKPendingAttachment]] = [:]
+    /// A recorded voice note not sent yet, per agent, while the app runs.
+    var draftRecordings: [String: VoiceRecorder.Draft] = [:]
     /// The user's own voice personality per agent while it couldn't be saved (docs/voice.md).
     public var unsavedVoiceWords: [String: String] = [:]
     /// Counts New Chats per agent, so the chat on screen stops reading the old one aloud.
@@ -1384,7 +1407,7 @@ public final class GatewayClient: ObservableObject {
 
             let response = try await receiveReply(PairResponseData.self, on: wsTask)
             guard response.status == "ok" else {
-                state = .error("Pairing rejected by host.")
+                state = .error("Your Hermes instance didn't accept the pairing. Make a new code and try again.")
                 return
             }
 
@@ -1453,7 +1476,7 @@ public final class GatewayClient: ObservableObject {
             closeSocket()
             lastFailedAttempt = Date()
             if offlineSince == nil { offlineSince = Date() }
-            state = .error("Can't reach \(host.instanceName) right now. Check that the computer is on and that this phone is on the same network or Tailscale.")
+            state = .error("Can't reach \(host.instanceName) right now. Check that it's on and that this phone is on the same network or Tailscale.")
         }
     }
 
@@ -1479,7 +1502,7 @@ public final class GatewayClient: ObservableObject {
             guard ack.status == "ok" else {
                 closeSocket()
                 pairingProblem = true
-                state = .error("Handshake rejected by host.")
+                state = .error("Your Hermes instance didn't accept the connection.")
                 return
             }
 
@@ -1525,7 +1548,7 @@ public final class GatewayClient: ObservableObject {
         } catch let hostError as HostError where hostError.meansCredentialsInvalid {
             // The host no longer knows this phone: forget it so the wizard shows.
             forgetLocally()
-            state = .error("This phone is no longer paired with \(host.instanceName). Run the pair command on your Hermes machine and scan the new code.")
+            state = .error("This phone is no longer paired with \(host.instanceName). Run the pair command on your Hermes instance and scan the new code.")
         } catch {
             closeSocket()
             state = .error(error.localizedDescription)
@@ -1556,7 +1579,7 @@ public final class GatewayClient: ObservableObject {
         forgetLocally()
         delivery.deleteEverything(instanceId: host.instanceId)  // the user was asked (docs/message-delivery.md)
         if outcome == .hostUnreachable {
-            state = .error("This phone forgot \(host.instanceName), but couldn't reach it to remove this phone from its list. On the Hermes machine, `hermes lekora devices` can revoke it.")
+            state = .error("This phone forgot \(host.instanceName), but couldn't reach it to remove this phone from its list. On that Hermes instance, `hermes lekora devices` can revoke it.")
         }
         return outcome
     }
@@ -1651,6 +1674,7 @@ public final class GatewayClient: ObservableObject {
         uploadProgress = [:]
         drafts = [:]
         draftAttachments = [:]
+        draftRecordings = [:]
         catchUp = nil
         heldMessages = []
         timeline = ChatTimeline()
@@ -1902,7 +1926,7 @@ public final class GatewayClient: ObservableObject {
             }
             Task { [weak self] in
                 try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
-                self?.resolvePending(envelope.id, .failure(HostError(code: "TIMEOUT", reason: "The host didn't answer in time.")))
+                self?.resolvePending(envelope.id, .failure(HostError(code: "TIMEOUT", reason: "Your Hermes instance didn't answer in time.")))
             }
         }
         return try JSONDecoder().decode(Envelope<R>.self, from: raw).data
@@ -1928,7 +1952,7 @@ public final class GatewayClient: ObservableObject {
     private func send<T: Codable>(_ envelope: Envelope<T>, on wsTask: URLSessionWebSocketTask) async throws {
         let data = try JSONEncoder().encode(envelope)
         guard let string = String(data: data, encoding: .utf8) else {
-            throw HostError(code: "CLIENT", reason: "Couldn't prepare a message for the host.")
+            throw HostError(code: "CLIENT", reason: "Couldn't prepare a message for your Hermes instance.")
         }
         try await wsTask.send(.string(string))
     }
@@ -1937,7 +1961,7 @@ public final class GatewayClient: ObservableObject {
     private func receiveReply<T: Codable>(_ type: T.Type, on wsTask: URLSessionWebSocketTask) async throws -> T {
         let message = try await wsTask.receive()
         guard case .string(let text) = message, let data = text.data(using: .utf8) else {
-            throw HostError(code: "CLIENT", reason: "The host sent an unexpected reply.")
+            throw HostError(code: "CLIENT", reason: "Your Hermes instance sent an unexpected reply.")
         }
         let decoder = JSONDecoder()
         if let header = try? decoder.decode(EnvelopeHeader.self, from: data), header.type == "error",
@@ -1991,10 +2015,16 @@ public final class GatewayClient: ObservableObject {
         await sendWaiting(in: chat)
     }
 
+    private func refuseDeletedGroup(_ chat: String) throws {
+        guard GroupData.isKey(chat), group(for: chat) == nil else { return }
+        throw HostError(code: "GROUP_DELETED", reason: "This group was deleted.")
+    }
+
     /// Sends photos and files on the phone, with or without text, to `chat`. Throws, with nothing sent, when the
     /// phone can't keep its own copies; after that the originals aren't needed any more.
     public func sendFiles(_ files: [LKPendingAttachment], text: String, to chat: String) throws {
         guard let instanceId = savedHost?.instanceId, !files.isEmpty else { return }
+        try refuseDeletedGroup(chat)
         if let big = files.first(where: { $0.size > Self.maxFileBytes }) {
             throw HostError(code: "FILE_TOO_LARGE", reason: "\(big.name) is too big: files can be up to 100 MB.")
         }
@@ -2007,7 +2037,6 @@ public final class GatewayClient: ObservableObject {
             throw error
         }
         add(message)
-        let chat = message.profileId
         Task { [weak self] in await self?.sendWaiting(in: chat) }
     }
 
@@ -2137,7 +2166,9 @@ public final class GatewayClient: ObservableObject {
         guard let instanceId = savedHost?.instanceId else {
             throw HostError(code: "DISCONNECTED", reason: "Not connected to the Hermes instance.")
         }
-        var message = OutgoingMessage(instanceId: instanceId, profileId: chat ?? activeProfileId, text: "")
+        let chat = chat ?? activeProfileId
+        try refuseDeletedGroup(chat)
+        var message = OutgoingMessage(instanceId: instanceId, profileId: chat, text: "")
         message.voice = VoiceDetails(duration: duration, waveform: waveform)
         message.handsFree = handsFree
         do {
@@ -2147,7 +2178,6 @@ public final class GatewayClient: ObservableObject {
             throw error
         }
         add(message)
-        let chat = message.profileId
         Task { [weak self] in await self?.sendWaiting(in: chat) }
     }
 
@@ -2896,6 +2926,10 @@ public final class GatewayClient: ObservableObject {
             applyProfiles(envelope.data.profiles)
         case "chat.deleted":
             // Deleted on another phone (docs/continuity.md).
+            if catchUp == .recent {
+                heldMessages.append(data)  // its messages may be held too
+                return
+            }
             guard let envelope = try? decoder.decode(Envelope<ChatSessionRef>.self, from: data),
                   let profileId = envelope.profile_id else { return }
             chatDeleted(envelope.data.session_id, in: profileId)
@@ -2985,7 +3019,9 @@ public final class GatewayClient: ObservableObject {
         case "error":
             guard let envelope = try? decoder.decode(Envelope<ErrorData>.self, from: data) else { return }
             // Errors about a chat.send reuse that message's id.
-            if isOnlyHere(envelope.id) {
+            if catchUp == .recent, isOnlyHere(envelope.id) {
+                heldMessages.append(data)  // the message itself may be held too
+            } else if isOnlyHere(envelope.id) {
                 fail(envelope.id, reason: envelope.data.reason)
             } else {
                 timeline.markFailed(id: envelope.id, reason: envelope.data.reason)

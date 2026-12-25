@@ -483,7 +483,7 @@ struct ArtifactViewer: View {
             .sheet(isPresented: $asking) {
                 if let detail {
                     AskToChangeSheet(title: detail.title, agentName: agentName, request: $request) { request in
-                        await gateway.sendMessage(request, about: detail.card)
+                        await gateway.sendMessage(request, about: detail.card, to: profileId)
                         dismiss()  // back to the chat, where the agent answers
                     }
                     .presentationDetents([.medium, .large])
@@ -509,7 +509,7 @@ struct ArtifactViewer: View {
                                 note: $reviewNote) {
                         let drafts = comments
                         await gateway.sendMessage(ArtifactWords.reviewNote(reviewNote, on: drafts), about: detail.card,
-                                                  review: drafts.map(\.comment))
+                                                  review: drafts.map(\.comment), to: profileId)
                         comments = []
                         reviewNote = ""
                         dismiss()  // back to the chat, where the agent answers
@@ -607,7 +607,7 @@ struct ArtifactViewer: View {
                     Text(error).font(.system(.caption, design: .monospaced)).lineLimit(3).foregroundStyle(.secondary)
                     LKPillButton("Ask \(agentName) to Fix", filled: true) {
                         Task {
-                            await gateway.sendMessage("The artifact shows this error:\n\(error)\nPlease fix it.", about: detail.card)
+                            await gateway.sendMessage("The artifact shows this error:\n\(error)\nPlease fix it.", about: detail.card, to: profileId)
                             dismiss()
                         }
                     }

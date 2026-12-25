@@ -201,9 +201,11 @@ public struct DeliveryStore: Sendable {
         return saved.filter { $0.instanceId == instanceId }
     }
 
-    func save(_ messages: [OutgoingMessage], instanceId: String) {
-        let data = try? JSONEncoder().encode(messages)
-        write(messages.isEmpty ? nil : data, to: outboxURL(instanceId))
+    /// False: it couldn't be written.
+    func save(_ messages: [OutgoingMessage], instanceId: String) -> Bool {
+        guard !messages.isEmpty else { return write(nil, to: outboxURL(instanceId)) }
+        guard let data = try? JSONEncoder().encode(messages) else { return false }
+        return write(data, to: outboxURL(instanceId))
     }
 
     // MARK: Files
@@ -258,12 +260,18 @@ public struct DeliveryStore: Sendable {
         try? FileManager.default.removeItem(at: filesRoot.appendingPathComponent(Self.safe(instanceId), isDirectory: true))
     }
 
-    private func write(_ data: Data?, to url: URL) {
+    @discardableResult
+    private func write(_ data: Data?, to url: URL) -> Bool {
         guard let data else {
             try? FileManager.default.removeItem(at: url)
-            return
+            return !FileManager.default.fileExists(atPath: url.path)
         }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? data.write(to: url, options: Self.writing)
+        do {
+            try data.write(to: url, options: Self.writing)
+            return true
+        } catch {
+            return false
+        }
     }
 }
