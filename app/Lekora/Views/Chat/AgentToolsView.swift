@@ -1,5 +1,96 @@
 import SwiftUI
 
+/// An agent's tools in plain words (docs/agent-tools.md): Hermes' own names are for developers
+/// ("Web Search & Scraping", "web_search, web_extract").
+enum AgentToolsList {
+    enum Group: String, CaseIterable, Identifiable {
+        case know = "Find Things Out", organise = "Stay on Top of Things", make = "Make and Speak"
+        case computer = "Use Your Hermes Instance", more = "More"
+        var id: String { rawValue }
+    }
+
+    struct Tool: Equatable, Identifiable {
+        let key: String
+        let title: String
+        let words: String?
+        let symbol: String
+        let group: Group
+        let on: Bool
+        var id: String { key }
+    }
+
+    private static let known: [String: (title: String, words: String, symbol: String, group: Group)] = [
+        "web": ("Web Search", "Looks things up online", "globe", .know),
+        "x_search": ("X Search", "Reads posts on X. Needs an xAI account", "text.magnifyingglass", .know),
+        "session_search": ("Past Chats", "Looks back through earlier chats", "clock.arrow.circlepath", .know),
+        "vision": ("Look at Pictures", "Sees photos you send", "photo", .know),
+        "video": ("Watch Videos", "Needs a model that can watch video", "film", .know),
+        "kanban": ("Board", "Adds and works on tasks on the Board", "rectangle.split.3x1", .organise),
+        "todo": ("To-Do List", "Plans the steps of a longer job", "checklist", .organise),
+        "cronjob": ("Cron Jobs", "Sets up jobs that run on a schedule", "calendar.badge.clock", .organise),
+        "memory": ("Memory", "Remembers things between chats", "brain", .organise),
+        "delegation": ("Helpers", "Hands parts of a job to helpers", "person.2", .organise),
+        "clarify": ("Questions", "Asks you when something isn't clear", "questionmark.bubble", .organise),
+        "skills": ("Skills", "Uses its skills and writes new ones", "sparkles", .organise),
+        "image_gen": ("Make Pictures", "Creates images", "paintbrush", .make),
+        "video_gen": ("Make Videos", "Creates short videos", "video.badge.plus", .make),
+        "tts": ("Speak", "Turns text into speech", "speaker.wave.2", .make),
+        "stt": ("Listen", "Turns voice messages into text", "waveform", .make),
+        "file": ("Files", "Reads and changes files", "folder", .computer),
+        "terminal": ("Terminal", "Runs commands", "terminal", .computer),
+        "code_execution": ("Run Code", "Writes small programs and runs them", "chevron.left.forwardslash.chevron.right", .computer),
+        "browser": ("Browser", "Opens websites, clicks and types", "macwindow", .computer),
+        "computer_use": ("Use the Screen", "Works with the mouse and keyboard", "cursorarrow.rays", .computer),
+        "connections": ("Connections", "Uses accounts you've connected", "link", .more),
+        "context_engine": ("Context Engine", "Extra tools for long chats", "puzzlepiece.extension", .more),
+        "discord": ("Discord", "Reads and joins in on Discord", "bubble.left.and.bubble.right", .more),
+        "discord_admin": ("Discord Admin", "Manages a Discord community", "shield", .more),
+        "yuanbao": ("Yuanbao", "Groups and messages on Yuanbao", "message", .more),
+        "spotify": ("Spotify", "Finds and plays music", "music.note", .more),
+    ]
+
+    /// Hermes' tools by what they're for, in Hermes' order; ones Lekora doesn't know keep Hermes' own words.
+    static func groups(_ toolsets: [AgentToolset], pending: [String: Bool] = [:]) -> [(group: Group, tools: [Tool])] {
+        let tools = toolsets.map { set in
+            let on = pending[set.key] ?? set.enabled
+            if let plain = known[set.key] {
+                return Tool(key: set.key, title: plain.title, words: plain.words, symbol: plain.symbol, group: plain.group, on: on)
+            }
+            return Tool(key: set.key, title: withoutEmoji(set.label), words: set.description.flatMap { $0.isEmpty ? nil : $0 },
+                        symbol: "puzzlepiece.extension", group: .more, on: on)
+        }
+        return Group.allCases.compactMap { group in
+            let own = tools.filter { $0.group == group }
+            return own.isEmpty ? nil : (group, own)
+        }
+    }
+
+    /// "🔌 Weather" -> "Weather".
+    static func withoutEmoji(_ label: String) -> String {
+        let parts = label.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+        guard parts.count == 2, !parts[0].contains(where: { $0.isLetter || ($0.isASCII && $0.isNumber) }) else { return label }
+        return parts[1].trimmingCharacters(in: .whitespaces)
+    }
+
+    /// What has to change to have exactly the tools in `keys`.
+    static func changes(toMatch keys: [String], from toolsets: [AgentToolset]) -> [String: Bool] {
+        let wanted = Set(keys)
+        return Dictionary(uniqueKeysWithValues: toolsets.filter { $0.enabled != wanted.contains($0.key) }.map { ($0.key, !$0.enabled) })
+    }
+
+    /// Hermes' name for an app, for people ("cli" -> "Terminal").
+    static func appName(_ platform: String) -> String {
+        switch platform.lowercased() {
+        case "cli", "tui", "local": return "Terminal"
+        case "api_server": return "Other Hermes Apps"
+        case "whatsapp": return "WhatsApp"
+        case "imessage": return "iMessage"
+        case "sms": return "SMS"
+        default: return platform.split(separator: "_").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+        }
+    }
+}
+
 /// The tools an agent has in Lekora chats (docs/agent-tools.md). Lekora chats are their own
 /// Hermes platform, so an agent's tools for Telegram or the terminal don't carry over by
 /// themselves; here they can be switched on, or copied from another platform.
@@ -9,107 +100,166 @@ struct AgentToolsView: View {
     let agentName: String
     @State private var tools: AgentToolsData?
     @State private var failure: String?
-    @State private var saving = false
+    /// Switched, and Hermes hasn't answered yet: shown straight away.
+    @State private var pending: [String: Bool] = [:]
+    @State private var pendingSkill: Bool?
+    @State private var toast: LKToast?
+    @State private var copied = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var connected: Bool {
+        if case .connected = gateway.state { return true }
+        return false
+    }
+    /// The tools as shown: with what's been switched just now.
+    private var toolsets: [AgentToolset] {
+        (tools?.toolsets ?? []).map { set in
+            var set = set
+            set.enabled = pending[set.key] ?? set.enabled
+            return set
+        }
+    }
 
     var body: some View {
-        List {
-            if let failure {
-                Text(failure).font(LK.Typography.footnote).foregroundStyle(LK.Palette.danger)
-            }
-            if let problem = tools?.problem {
-                Text(problem).font(LK.Typography.footnote).foregroundStyle(LK.Palette.warning)
-            }
-            if let state = tools?.lekora_skill {
-                Section {
-                    Toggle(isOn: Binding(get: { state == "on" }, set: { on in setLekoraSkill(on) })) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Artifacts and Files")
-                            Text("Lekora's own tools: artifact cards and sending you files")
-                                .font(LK.Typography.caption).foregroundStyle(.secondary)
+        LKPage {
+            if let tools {
+                summary
+                if let state = tools.lekora_skill { lekoraTools(state) }
+                ForEach(AgentToolsList.groups(toolsets), id: \.group) { part in
+                    LKSectionTitle(part.group.rawValue)
+                    LKRowsCard {
+                        ForEach(part.tools) { tool in
+                            LKToggleRow(tool.title, tool.symbol, words: tool.words,
+                                        isOn: Binding(get: { tool.on }, set: { on in change([tool.key: on]) }))
                         }
                     }
-                    .disabled(saving || state == "missing")
-                } footer: {
-                    Text(state == "missing"
-                         ? "Lekora gives \(agentName) these when it next starts on your Hermes instance."
-                         : "Through Lekora's lekora-tools skill, so they work for every agent. Turning this off turns the skill off.")
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // beside an icon and a switch, bigger splits words
                 }
-            }
-            if let elsewhere = tools?.elsewhere, !elsewhere.isEmpty {
-                Section {
-                    ForEach(elsewhere.keys.sorted(), id: \.self) { platform in
-                        Button("Same as \(platform.capitalized)") { copy(from: elsewhere[platform] ?? []) }
-                            .disabled(saving)
-                    }
-                } footer: {
-                    Text("Use the tools \(agentName) has on another platform.")
+                LKSectionNote("Changes count from the next message. Lekora backs up \(agentName)'s settings first.")
+            } else if !connected {
+                LKEmpty.notConnected("\(agentName)'s list of tools is", gateway.savedHost?.instanceName)
+            } else if let failure {
+                LKEmpty.failed("Couldn't Load the Tools", failure) {
+                    self.failure = nil
+                    Task { await load() }
                 }
-            }
-            Section {
-                if let toolsets = tools?.toolsets {
-                    ForEach(toolsets) { toolset in
-                        Toggle(isOn: Binding(get: { toolset.enabled }, set: { on in change([toolset.key: on]) })) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(toolset.label)
-                                if let description = toolset.description, !description.isEmpty {
-                                    Text(description).font(LK.Typography.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        .disabled(saving)
-                    }
-                } else if failure == nil {
-                    ProgressView().frame(maxWidth: .infinity)
-                }
-            } footer: {
-                Text("Changes are made with Hermes' own tools command, only for Lekora chats, after a backup of \(agentName)'s settings. They apply from the next message.")
+            } else {
+                LKLoading()
             }
         }
         .navigationTitle("Tools")
+        .navigationSubtitle(agentName)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
-        .overlay { if saving { ProgressView().controlSize(.large) } }
-        .task { await load() }
+        .refreshable { await load() }
+        .task(id: connected) { await load() }
+        .sensoryFeedback(.success, trigger: copied)
+        .lkToast($toast)
     }
 
+    // MARK: - The page
+
+    /// How many are on, and another app's set to take over.
+    private var summary: some View {
+        let on = toolsets.filter(\.enabled).count
+        let elsewhere = tools?.elsewhere ?? [:]
+        return VStack(alignment: .leading, spacing: LK.Spacing.md) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(on) of \(toolsets.count) on")
+                    .font(.system(.title, design: .rounded).weight(.bold))
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .animation(LK.Motion.respecting(reduceMotion, LK.Motion.snap), value: on)
+                Text("What \(agentName) can use in this app. Other apps keep their own.")
+                    .font(LK.Typography.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+            if !elsewhere.isEmpty {
+                LKFlow(spacing: 8, lineSpacing: 2) {
+                    ForEach(elsewhere.keys.sorted(), id: \.self) { platform in
+                        let same = AgentToolsList.changes(toMatch: elsewhere[platform] ?? [], from: toolsets).isEmpty
+                        LKPillButton("Same as \(AgentToolsList.appName(platform))", systemImage: same ? "checkmark" : "square.on.square") {
+                            copy(from: elsewhere[platform] ?? [], named: AgentToolsList.appName(platform))
+                        }
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)  // one line, whole
+                        .disabled(!connected || !pending.isEmpty)
+                        .accessibilityAddTraits(same ? .isSelected : [])
+                    }
+                }
+            }
+        }
+        .lkSoftCard(padding: 16)
+    }
+
+    /// Lekora's own tools, through its lekora-tools skill, so they work for every agent.
+    private func lekoraTools(_ state: String) -> some View {
+        LKRowsCard {
+            LKToggleRow("Artifacts and Files", "square.on.square",
+                        words: state == "missing" ? "Comes when Hermes next starts \(agentName)" : "Makes artifacts and sends you files",
+                        isOn: Binding(get: { pendingSkill ?? (state == "on") }, set: { on in setLekoraSkill(on) }))
+                .disabled(state == "missing" || pendingSkill != nil)
+        }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+    }
+
+    // MARK: - Changes
+
     private func setLekoraSkill(_ on: Bool) {
-        saving = true
+        pendingSkill = on
         Task {
-            defer { saving = false }
+            defer { pendingSkill = nil }
             do {
                 try await gateway.setSkill("lekora-tools", enabled: on, for: profileId)
                 tools?.lekora_skill = on ? "on" : "off"
-                failure = nil
             } catch {
-                failure = error.localizedDescription
+                toast = LKToast(text: "Couldn't change that: \(error.localizedDescription)")
             }
         }
     }
 
     private func load() async {
-        do { tools = try await gateway.agentTools(for: profileId) }
-        catch { failure = "Couldn't read \(agentName)'s tools: \(error.localizedDescription)" }
+        guard connected else { return }
+        do {
+            tools = try await gateway.agentTools(for: profileId)
+            failure = nil
+        } catch {
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
+            if tools == nil { failure = error.localizedDescription } else {
+                toast = LKToast(text: "Couldn't refresh: \(error.localizedDescription)")
+            }
+        }
     }
 
-    private func change(_ changes: [String: Bool]) {
-        failure = nil
-        saving = true
+    /// Shown at once; back to how it was if Hermes didn't do it. `done` once Hermes has.
+    private func change(_ changes: [String: Bool], done: @escaping () -> Void = {}) {
+        pending.merge(changes) { $1 }
         Task {
-            defer { saving = false }
-            do { tools = try await gateway.setAgentTools(changes, for: profileId) }
-            catch { failure = "Couldn't change that: \(error.localizedDescription)" }
+            // Switched again meanwhile: that one's answer counts.
+            defer { for (key, on) in changes where pending[key] == on { pending[key] = nil } }
+            do {
+                let now = try await gateway.setAgentTools(changes, for: profileId)
+                tools = now
+                if let problem = now.problem { toast = LKToast(text: problem) } else { done() }
+            } catch {
+                toast = LKToast(text: "Couldn't change that: \(error.localizedDescription)")
+            }
         }
     }
 
-    private func copy(from keys: [String]) {
-        guard let toolsets = tools?.toolsets else { return }
-        let wanted = Set(keys)
-        var changes: [String: Bool] = [:]
-        for toolset in toolsets where toolset.enabled != wanted.contains(toolset.key) {
-            changes[toolset.key] = wanted.contains(toolset.key)
+    /// Harmless, so no question: Undo puts back what was on.
+    private func copy(from keys: [String], named app: String) {
+        let changes = AgentToolsList.changes(toMatch: keys, from: toolsets)
+        guard !changes.isEmpty else { return toast = LKToast(text: "Already the same as \(app)") }
+        change(changes) {
+            copied += 1
+            toast = LKToast(text: "Now the same as \(app)") {
+                toast = nil
+                change(changes.mapValues { !$0 })
+            }
         }
-        if !changes.isEmpty { change(changes) }
     }
 }
 
