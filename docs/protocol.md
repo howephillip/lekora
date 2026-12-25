@@ -267,7 +267,7 @@ Auth-related errors (`TOKEN_*`, `AUTH_FAILED`, `INCOMPATIBLE_VERSION`) close the
 ## 4. Gateway behaviour notes (Phase 1)
 - A successful `pair.request` also authenticates that socket; the app may send `hello` on the same socket straight afterwards.
 - `chat.send` is stored as an event (`role: "user"`) and pushed to every connected device, the sender included, carrying `client_id` (the `chat.send` id) so the sender learns its `seq` (changed in Phase 2, see §5). Replies (`role: "assistant"`) go to every connected device. Replay after `hello.ack` includes both roles.
-- A repeated `chat.send` `id` on one connection is ignored (idempotent).
+- A repeated `chat.send` `id` isn't saved or given to the agent again: the sender gets the saved message back, on any connection (`resend_safe`, §5). Older plugins only ignore a repeat on the same connection.
 - `device.unpair` is accepted before authentication (like `hello`).
 - Revocation is checked on every message from an authenticated socket and before every broadcast. A device revoked while connected (e.g. by `hermes lekora devices --revoke` in another process) gets `error` `AUTH_FAILED` for its next message and the socket closes (1008); it receives no further broadcasts.
 
@@ -279,6 +279,8 @@ All additions are optional fields or new types; protocol version stays 1.
 `{ ..., "last_seq": 142, "since_rev": 377 }`. `since_rev` is the highest `rev` the phone has seen (0 = no cache). Without it, the host replays everything after `last_seq` as before.
 
 ### `hello.ack` adds `rev`, `replay`, `read`
+`resend_safe: true` (2026-12-24, message-delivery.md): the plugin remembers every `chat.send` id for good, so a repeat is answered with the saved message (or `chat.received` `{client_id}` when it has been deleted since) and never given to the agent twice. After the replayed messages it then sends `replay.done` `{rev}`, with the `hello`'s `id`; only then does the phone save `rev`. Phones that don't send `since_rev` don't get `replay.done`.
+
 ```json
 { "status": "ok", "current_seq": 150, "instance_name": "Primary Hermes", "profiles": [ ... ],
   "rev": 380, "replay": "changes", "read": { "default": 148, "bruce": 120 } }

@@ -25,7 +25,7 @@ Replaced the walking-skeleton "Send Ping" button.
 ### Behaviour
 - Messages for the active profile in arrival order. The user's on the right (blue), the agent's on the left. The list follows the newest message, including when the keyboard opens.
 - Bottom bar: multi-line text field (up to 5 lines) and a Send button. Empty or whitespace-only text can't be sent.
-- A sent message appears immediately, dimmed with "Sending…" until the socket accepts it. If sending fails, or the host returns an `error` with that message's `id` (e.g. `UNKNOWN_PROFILE`, `AGENT_ERROR`), it shows "Not delivered: <reason>".
+- A sent message appears immediately, dimmed with "Sending…" until the instance confirms it (`message-delivery.md`). If sending fails, or the host returns an `error` with that message's `id` (e.g. `UNKNOWN_PROFILE`, `AGENT_ERROR`), it shows "Not delivered: <reason>" with Try Again.
 
 ### Protocol
 No new messages. Uses `chat.send` and `chat.message` from `protocol.md`, plus `error` matched by envelope `id`.

@@ -19,7 +19,7 @@ The host stays the source of truth (AGENTS.md rule 3). The phone's copy is a cac
 
 **Replay on `hello`** (when the phone sends `since_rev`):
 - **Changes** (`replay: "changes"`): every message changed after `since_rev`, oldest change first. Used when the phone has a cache and at most 1000 changes are waiting.
-- **Recent** (`replay: "recent"`): the newest 50 messages of each agent. Used for a phone with no cache (`since_rev` 0) or one that has been away for a long time. The phone replaces its cached messages with these. Older ones load on demand.
+- **Recent** (`replay: "recent"`): the newest 50 messages of each agent. Used for a phone with no cache (`since_rev` 0) or one that has been away for a long time. The phone replaces its cached messages with these, once all of them have arrived (`replay.done`, message-delivery.md). Older ones load on demand.
 - Without `since_rev` (an app from before this feature), the old behaviour is kept: everything after `last_seq`.
 
 **Pages of older messages:** `history.fetch` returns up to 100 messages of one agent older than a given `seq`, and whether there are more.
@@ -30,7 +30,7 @@ The host stays the source of truth (AGENTS.md rule 3). The phone's copy is a cac
 - When the marker table is first created on an existing install, everything already stored counts as read.
 - Deleting an agent removes its marker with its messages.
 
-**Your own messages:** the host now also sends a message back to the phone that sent it, with `client_id` = the `chat.send` id. That way the phone learns its number (`seq`) and the message is cached like any other.
+**Your own messages:** the host now also sends a message back to the phone that sent it, with `client_id` = the `chat.send` id. That way the phone learns its number (`seq`) and the message is cached like any other. Until then it counts as not sent (`message-delivery.md`).
 
 Store (`lekora.db`):
 - `events` gains `rev` (existing rows get `rev = seq`; the counter starts above the highest).
