@@ -21,7 +21,7 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 
 ## Built, waiting for your phone check: nothing you send gets lost, and safer links (2026-12-24, second update; specs: `docs/message-delivery.md`, `docs/kanban.md`)
 - **Messages, photos and voice notes** count as sent only once your Hermes instance has them. Until then they stay on the phone, also after quitting, and go out by themselves in order. If Lekora can't be sure one arrived, it says so, with Try Again and Delete. Nothing is sent twice by itself.
-- **Approvals:** your answer goes to the command on the card you tapped, also with several waiting (needs the plugin of 2026-12-24 evening).
+- **Approvals:** your answer goes to the command on the card you tapped, also with several waiting (also in the plugin).
 - **The Board** asks before moving or archiving a task stops an agent at work; a cron job keeps its provider when its model isn't changed; your own save is no longer shown as someone else's change.
 - **Smoother and cooler:** less work while a reply comes in or a voice note plays; faces rest when the app isn't in front. A call closed while it starts stays closed (it could mute voice notes, or keep a paid voice running).
 - **Looks:** very large text and light mode tidied; a failed call has Call Again.
@@ -31,6 +31,7 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 - **Artifacts stay on their own page.** Links still open in Safari, but a page can't swap itself for another website. A button that sends you elsewhere by script now does nothing.
 - **Left as it is:** an artifact's small picture still loads the page's online parts when its card comes into sight, before you open it. Limiting that would leave online images and fonts out of the pictures.
 - **Checked:** all app tests, plugin tests (669) and 49 tests against real Hermes on your instance; two agents read the lost messages fix for mistakes. **Not checked on a phone:** all of the above; losing the connection for real; calls that lose the connection.
+- **Installed (2026-12-24, 22:30):** on your iPhone (`eda3d3d`), and your Hermes instance runs the matching plugin (restarted 22:32 after a copy of the store and the old plugin). Lekora connected after 39 seconds, all agents offered, no new kinds of errors in the log.
 - **Known:** chosen photos and an unsent recording are kept only while the app runs. If the agent is deleted from another phone, messages waiting for it stay hidden here.
 - **For the update after this one (written, tests not run yet):** a text stays above the photo you sent after it while the photo uploads; after a time offline, messages not delivered are shown below the ones you missed, not far above them; reconnecting during a call pauses between tries, and gives up on a try nobody answers.
 
