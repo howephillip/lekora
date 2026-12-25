@@ -132,6 +132,10 @@ class Gateway:
         self._server = None
         self._conns: set[_Conn] = set()
         self._tasks: set[asyncio.Task] = set()
+        # Agents being created or deleted right now, and whether a phone that connected meanwhile was told so
+        # (it waits for the next profiles.changed to learn how it ended; docs/agent-lifecycle.md).
+        self._profile_ops = 0
+        self._profile_ops_told = False
         # Approval and question cards (docs/prompts.md); set by LekoraService.
         self.prompts: Optional["Prompts"] = None
         # An agent's slash commands (docs/slash-commands.md); set by LekoraService.
@@ -786,6 +790,10 @@ class Gateway:
         current = await self._current_endpoints()
         if current:
             ack["endpoints"] = current
+        # The agents as they are now (reading the addresses may have taken a moment), and whether one is being
+        # created or deleted: then the list is about to change.
+        ack["profiles"], ack["profile_op_running"] = self._profiles(), self._profile_ops > 0
+        self._profile_ops_told = self._profile_ops_told or ack["profile_op_running"]
         # Hold the connection lock so live broadcasts queue behind the replay.
         async with conn.lock:
             conn.sent_rev = max([rev_now] + [e.rev for e in replay])
@@ -1045,6 +1053,19 @@ class Gateway:
         task.add_done_callback(self._tasks.discard)
 
     async def _profile_op(self, conn: _Conn, msg_id: Optional[str], type_: str, data: dict) -> None:
+        self._profile_ops += 1
+        changed = False
+        try:
+            changed = await self._run_profile_op(conn, msg_id, type_, data)
+        finally:
+            self._profile_ops -= 1
+            told, self._profile_ops_told = self._profile_ops_told, self._profile_ops_told and self._profile_ops > 0
+        # Also when it failed, if a phone is waiting to hear how it ended.
+        if changed or told:
+            await self.broadcast_profiles()
+
+    async def _run_profile_op(self, conn: _Conn, msg_id: Optional[str], type_: str, data: dict) -> bool:
+        """Does it and answers the phone that asked. True when the list of agents changed."""
         from .profile_admin import ProfileAdminError
         try:
             if type_ == "profile.create":
@@ -1063,7 +1084,7 @@ class Gateway:
                                    msg_id=msg_id)
             with contextlib.suppress(ConnectionClosed):
                 await self._send(conn, reply)
-            return
+            return False
         except Exception:
             log.exception("Profile operation failed")
             reply = self._envelope("error", {"code": "PROFILE_OP_FAILED",
@@ -1071,10 +1092,10 @@ class Gateway:
                                              "recoverable": True}, msg_id=msg_id)
             with contextlib.suppress(ConnectionClosed):
                 await self._send(conn, reply)
-            return
+            return False
         with contextlib.suppress(ConnectionClosed):
             await self._send(conn, ack)
-        await self.broadcast_profiles()
+        return True
 
     @staticmethod
     def _voice_details(voice: Any, files: list[dict], msg_id: Optional[str]) -> Optional[dict]:
@@ -1758,7 +1779,8 @@ class Gateway:
 
     async def broadcast_profiles(self) -> None:
         """Tell every connected phone the agent list changed."""
-        payload = self._envelope("profiles.changed", {"profiles": self._profiles()})
+        payload = self._envelope("profiles.changed", {"profiles": self._profiles(),
+                                                      "profile_op_running": self._profile_ops > 0})
         for conn in list(self._conns):
             if not conn.authed or not self.store.is_device_active(conn.device_id):
                 continue

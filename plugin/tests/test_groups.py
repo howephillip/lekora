@@ -94,6 +94,15 @@ async def test_a_deleted_agent_leaves_its_groups(gw, store, groups):
 
 # ---- talking ----------------------------------------------------------------------
 
+async def test_a_change_touches_only_what_was_sent(groups, store):
+    made = await groups.create("Trip", MEMBERS)
+    assert (await groups.update(made["group_id"], members=["coder", "assistant"]))["name"] == "Trip"
+    # A member that's gone from Hermes doesn't stop a rename.
+    store.update_group(made["group_id"], members=["coder", "gone"])
+    renamed = await groups.update(made["group_id"], name="Holiday")
+    assert renamed["name"] == "Holiday" and renamed["members"] == ["coder", "gone"]
+
+
 async def group_key(groups):
     g = await groups.create("Trip", MEMBERS)
     return g["group_id"], groups.key(g["group_id"])
@@ -308,6 +317,17 @@ async def test_group_details_show_each_members_side_and_totals(gw, store, groups
     assert data["members"][0]["title"] == "Trip ideas" and data["members"][0]["model"] == "m-a"
     assert data["members"][0]["usage"]["context_tokens"] == 5000
     assert data["totals"] == {"cost_usd": 0.15, "input_tokens": 1300, "output_tokens": 250}
+
+
+async def test_group_totals_leave_out_a_cost_that_isnt_known(gw, store, groups):
+    gid, _ = await group_key(groups)
+    sides = {f"g.{gid}.assistant": {"usage": {"cost_usd": 0.12, "input_tokens": 1000}},
+             f"g.{gid}.coder": {"usage": {"input_tokens": 300}}}
+    got = await groups.details(gid, sides.__getitem__)
+    assert "cost_usd" not in got["members"][1]["usage"]
+    assert got["totals"] == {"cost_usd": 0.12, "input_tokens": 1300}
+    sides[f"g.{gid}.assistant"]["usage"].pop("cost_usd")
+    assert "cost_usd" not in (await groups.details(gid, sides.__getitem__))["totals"]
 
 
 async def test_the_others_are_given_an_artifacts_id_to_work_on_it(gw, store, groups, turns):

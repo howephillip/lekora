@@ -403,6 +403,35 @@ async def test_delete_agent_acks_with_backup_and_broadcasts(admin_gw, store, fak
     await ws.close()
 
 
+@pytest.mark.parametrize("fails", [False, True])
+async def test_a_phone_that_comes_back_learns_how_a_delete_ended(admin_gw, store, fake_hermes_root, fake_cli, fails):
+    """The connection drops while an agent is being deleted: the phone is told it's still running, then the
+    list once it's over, also when the backup failed (and so nothing was deleted)."""
+    (fake_hermes_root / "profiles" / "bruce").mkdir(parents=True)
+    (fake_hermes_root / "profiles" / "bruce" / "config.yaml").write_text("m: x\n")
+    go, run = asyncio.Event(), admin_gw._profile_admin._run
+
+    async def slow(args):
+        await go.wait()
+        return (1, "no space left") if fails else await run(args)
+    admin_gw._profile_admin._run = slow
+    device_id, tok = store.register_device("iPhone")
+    ws = await hello(admin_gw, store, device_id, tok)
+    assert (await recv(ws))["data"]["profile_op_running"] is False
+    await ws.send(env(store, "profile.delete", {"profile_id": "bruce", "confirm": "bruce"}, msg_id="d1"))
+    await asyncio.sleep(0.05)
+    await ws.close()
+
+    ws = await hello(admin_gw, store, device_id, tok)
+    ack = (await recv(ws))["data"]
+    assert ack["profile_op_running"] is True and len(ack["profiles"]) == 2
+    go.set()
+    changed = await recv(ws, timeout=5)
+    assert changed["type"] == "profiles.changed" and changed["data"]["profile_op_running"] is False
+    assert [p["profile_id"] for p in changed["data"]["profiles"]] == (["default", "bruce"] if fails else ["default"])
+    await ws.close()
+
+
 async def test_lifecycle_errors_come_back_with_the_request_id(admin_gw, store):
     ws = await connected(admin_gw, store)
     await ws.send(env(store, "profile.delete", {"profile_id": "default", "confirm": "default"}, msg_id="d2"))

@@ -23,8 +23,8 @@ public struct LKPrimaryButton: View {
         .buttonStyle(.glassProminent)
         .tint(LK.Palette.accent)
         .controlSize(.large)
-        // Can't be used yet: grey glass, but the page doesn't show through its words.
-        .background { if !isEnabled { Capsule().fill(LK.Canvas.page) } }
+        // Glass, but the page scrolling under it never shows through its words.
+        .background { Capsule().fill(LK.Canvas.page) }
     }
 }
 
