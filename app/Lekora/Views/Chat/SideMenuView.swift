@@ -160,12 +160,13 @@ struct SideMenuView: View {
 
     private func chooser(_ client: GatewayClient) -> some View {
         let name = InstanceWords.name(client)
+        let state = hosts.shownState(of: client)
         return Menu {
             ForEach(hosts.clients.filter { $0.savedHost != nil }) { other in
                 Toggle(isOn: Binding(get: { other === client },
                                      set: { _ in if let id = other.savedHost?.instanceId { remembered = id } })) {
                     Text(InstanceWords.name(other))
-                    Text(InstanceWords.short(other.state))
+                    Text(InstanceWords.short(hosts.shownState(of: other)))
                 }
             }
         } label: {
@@ -174,7 +175,7 @@ struct SideMenuView: View {
                     Text(name).font(LK.Typography.headline).foregroundStyle(.primary)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
-                    InstanceStateLine(state: client.state, text: InstanceWords.short(client.state))
+                    InstanceStateLine(state: state, text: InstanceWords.short(state))
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold)).foregroundStyle(LK.Palette.accent)
@@ -183,7 +184,7 @@ struct SideMenuView: View {
             .lkSoftCard(padding: 14)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Hermes instance, \(name), \(InstanceWords.short(client.state))")
+        .accessibilityLabel("Hermes instance, \(name), \(InstanceWords.short(state))")
         .accessibilityHint("Chooses which instance the pages below are for")
     }
 
@@ -202,7 +203,7 @@ struct SideMenuView: View {
     @ViewBuilder
     private var settings: some View {
         item("Your Name", "person.crop.circle", detail: hosts.clients.compactMap(\.userName).first { !$0.isEmpty }) { openYourName() }
-        item("Hermes Instances", "server.rack", detail: InstanceWords.down(hosts.clients.map(\.state))) { openInstances() }
+        item("Hermes Instances", "server.rack", detail: InstanceWords.down(hosts.clients.map(hosts.shownState))) { openInstances() }
         if let client {
             item("Manage Agents", "person.2.fill", detail: hosts.hasSeveral ? "On " + InstanceWords.name(client) : nil) { manageAgents(client) }
         }

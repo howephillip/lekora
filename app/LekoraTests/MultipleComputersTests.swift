@@ -288,4 +288,81 @@ final class MultipleComputersTests: XCTestCase {
                        "Not saved on Pi and omacron right now: they aren't connected.\nNot saved on Mac: its Lekora plugin needs updating.")
         XCTAssertEqual(YourNameWords.cleaned("  Phil   H "), "Phil H")
     }
+
+    // MARK: - Trying again, pairing again
+
+    /// "Not connected" and the reason stay while Lekora tries again by itself; the first try says Connecting….
+    func testTryingAgainKeepsSayingWhy() async throws {
+        let store = InMemoryCredentialStore()
+        var host = saved(pi)
+        host.endpoints = [pi.endpoint, "ws://10.255.255.1:9"]  // the second never answers, so a try takes a while
+        try host.save(to: store)
+        let hosts = model(store)
+        let client = try XCTUnwrap(hosts.clients.first)
+        client.minimumRetryInterval = 0
+        XCTAssertEqual(hosts.shownState(of: client), .disconnected)
+
+        let first = Task { await hosts.resumeAll() }
+        let started = await waitUntil { client.state == .probing || InstanceWords.health(client.state) == .connected }
+        XCTAssertTrue(started)
+        XCTAssertNotEqual(InstanceWords.health(hosts.shownState(of: client)), .down, "nothing went wrong yet")
+        await first.value
+        XCTAssertEqual(InstanceWords.health(hosts.shownState(of: client)), .connected)
+
+        pi.stop()
+        let dropped = await waitUntil { client.state == .disconnected }
+        XCTAssertTrue(dropped)
+        let retry = Task { await client.resumeSavedSession() }
+        let trying = await waitUntil { client.state == .probing }
+        XCTAssertTrue(trying)
+        XCTAssertEqual(hosts.shownState(of: client), .disconnected)
+        XCTAssertEqual(InstanceWords.down(hosts.clients.map(hosts.shownState)), "Not connected", "the menu doesn't flicker")
+        await retry.value
+        guard case .error = client.state else { return XCTFail("\(client.state)") }
+        let reason = InstanceWords.why(client.state)
+
+        let again = Task { await client.resumeSavedSession() }
+        let tryingAgain = await waitUntil { client.state == .probing }
+        XCTAssertTrue(tryingAgain)
+        XCTAssertEqual(InstanceWords.why(hosts.shownState(of: client)), reason)
+        again.cancel()
+        await again.value
+    }
+
+    /// Home's pages and sheets keep the instance's id, not its client: paired again, that's another client.
+    func testAnInstancePairedAgainIsFoundByItsId() async throws {
+        let store = try bothSaved()
+        let hosts = model(store)
+        await hosts.resumeAll()
+        let old = try XCTUnwrap(hosts.client(for: "inst_pi"))
+        let sheet = try XCTUnwrap(AgentsHomeView.OnInstance(old))
+        let page = SideMenuView.Place.board(old.savedHost?.instanceId)
+        await hosts.pairing.pairAndConnect(pairingToken: pi.validPairingToken, instanceId: pi.instanceId,
+                                           candidateEndpoints: [pi.endpoint])
+        let now = try XCTUnwrap(page.instance.flatMap { hosts.client(for: $0) })
+        XCTAssertFalse(now === old)
+        XCTAssertTrue(hosts.client(for: sheet.id) === now)
+        XCTAssertEqual(InstanceWords.health(now.state), .connected)
+        XCTAssertFalse(SideMenuView.isStranded(page, of: hosts.clients.compactMap { $0.savedHost?.instanceId }))
+        XCTAssertNil(AgentsHomeView.OnInstance(nil))
+    }
+
+    func testDeletingSaysOnWhichInstance() throws {
+        let hosts = model(try bothSaved())
+        let mac = try XCTUnwrap(hosts.client(for: "inst_mac"))
+        let bruce = ProfileData(profile_id: "bruce", name: "Bruce", avatar: "sparkles")
+        XCTAssertTrue(HomeDelete.agent(mac, bruce).message.contains("Bruce agent on omacron"))
+        XCTAssertEqual(HomeDelete.groupWarning("Trip", on: "Pi"),
+                       "This deletes the Trip group on Pi. Its messages are deleted on every phone. The agents in it stay.")
+    }
+
+    func testAnAddressOfThisDevice() {
+        for endpoint in ["wss://127.0.0.1:8790", "ws://localhost:1", "wss://[::1]:8790", "wss://127.0.1.1:1"] {
+            XCTAssertEqual(InstanceWords.address(endpoint).title, "This device", endpoint)
+        }
+        XCTAssertEqual(InstanceWords.address("wss://127.example.com:1").title, "Internet")
+        XCTAssertEqual(InstanceWords.address("wss://192.168.1.20:1").title, "Home network")
+        XCTAssertEqual(InstanceWords.address("wss://pi.tail1.ts.net:1").title, "Tailscale")
+        XCTAssertEqual(InstanceWords.line(.connected(instanceName: "", profileName: ""), via: "wss://127.0.0.1:1"), "Connected on this device")
+    }
 }

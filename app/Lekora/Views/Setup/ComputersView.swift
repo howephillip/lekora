@@ -13,7 +13,8 @@ struct ComputersView: View {
         NavigationStack {
             LKPage {
                 if let notice = hosts.notice { noticeCard(notice) }
-                ForEach(clients) { client in
+                // By instance: paired again, it's the same card and page with a new connection.
+                ForEach(clients, id: \.savedHost?.instanceId) { client in
                     InstanceCard(hosts: hosts, gateway: client)
                 }
                 if clients.isEmpty {
@@ -23,7 +24,7 @@ struct ComputersView: View {
                     LKSectionNote("Each connects on its own: if one is off, the others keep working.")
                 }
             }
-            .animation(LK.Motion.respecting(reduceMotion, LK.Motion.appear), value: clients.map(\.id))
+            .animation(LK.Motion.respecting(reduceMotion, LK.Motion.appear), value: clients.map { $0.savedHost?.instanceId })
             .lkBottomBar {
                 LKPrimaryButton("Add an Instance", systemImage: "plus") { adding = true }
             }
@@ -82,7 +83,27 @@ enum InstanceWords {
     /// "Connected through Tailscale"; without the address in use, or not connected: `short`.
     static func line(_ state: GatewayConnectionState, via: String?) -> String {
         guard health(state) == .connected, let via else { return short(state) }
+        if isThisDevice(via) { return "Connected on this device" }
         return "Connected through \(route(LKRoute.of(via)))"
+    }
+
+    /// An address that means the device Lekora runs on (Hermes on the same Mac as the simulator, say).
+    static func isThisDevice(_ endpoint: String) -> Bool {
+        guard let host = URL(string: endpoint)?.host?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]")) else { return false }
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        return host == "localhost" || host.hasSuffix(".localhost") || host == "::1"
+            || (parts.count == 4 && parts[0] == "127" && parts.allSatisfy { UInt8($0) != nil })
+    }
+
+    /// What an address is, on the instance's page.
+    static func address(_ endpoint: String) -> (title: String, symbol: String) {
+        if isThisDevice(endpoint) { return ("This device", "iphone") }
+        let route = LKRoute.of(endpoint)
+        switch route {
+        case .home: return (route.label, "wifi")
+        case .tailscale: return (route.label, "network")
+        case .internet: return (route.label, "globe")
+        }
     }
 
     static func route(_ route: LKRoute) -> String {
@@ -180,17 +201,17 @@ private struct InstanceCard: View {
     @ObservedObject var gateway: GatewayClient
 
     var body: some View {
-        let health = InstanceWords.health(gateway.state)
+        let state = hosts.shownState(of: gateway)
         VStack(alignment: .leading, spacing: LK.Spacing.sm) {
             NavigationLink {
-                ComputerDetailView(hosts: hosts, gateway: gateway)
+                InstancePage(hosts: hosts, gateway: gateway, instanceId: gateway.savedHost?.instanceId ?? "")
             } label: {
                 HStack(spacing: LK.Spacing.md) {
-                    InstanceSymbol(state: gateway.state)
+                    InstanceSymbol(state: state)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(InstanceWords.name(gateway)).font(LK.Typography.headline).foregroundStyle(.primary)
                             .multilineTextAlignment(.leading)
-                        InstanceStateLine(state: gateway.state, text: InstanceWords.line(gateway.state, via: gateway.connectedVia))
+                        InstanceStateLine(state: state, text: InstanceWords.line(state, via: gateway.connectedVia))
                         if let agents = InstanceWords.agents(gateway.enabledProfiles.count) {
                             Text(agents).font(LK.Typography.footnote).foregroundStyle(.secondary)
                         }
@@ -204,8 +225,8 @@ private struct InstanceCard: View {
             }
             .buttonStyle(.lkPressable)
             .accessibilityElement(children: .combine)
-            if health != .connected {
-                if let why = InstanceWords.why(gateway.state) {
+            if InstanceWords.health(state) != .connected {
+                if let why = InstanceWords.why(state) {
                     Text(why).font(LK.Typography.subheadline).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -232,6 +253,18 @@ private struct TryAgainButton: View {
 
 // MARK: - One instance
 
+/// The page of an instance, on its connection of now: paired again meanwhile, the old one is shut down.
+private struct InstancePage: View {
+    @ObservedObject var hosts: HostsModel
+    /// The connection it was opened with, for while it's being forgotten (the list has lost it by then).
+    let gateway: GatewayClient
+    let instanceId: String
+
+    var body: some View {
+        ComputerDetailView(hosts: hosts, gateway: hosts.client(for: instanceId) ?? gateway)
+    }
+}
+
 /// One instance: how it's connected or why it isn't, its name, its files, its addresses, and Forget.
 private struct ComputerDetailView: View {
     @ObservedObject var hosts: HostsModel
@@ -251,6 +284,7 @@ private struct ComputerDetailView: View {
 
     private var name: String { forgetting ?? InstanceWords.name(gateway) }
     private var isConnected: Bool { InstanceWords.health(gateway.state) == .connected }
+    private var state: GatewayConnectionState { hosts.shownState(of: gateway) }
 
     var body: some View {
         LKPage {
@@ -305,12 +339,12 @@ private struct ComputerDetailView: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: LK.Spacing.md))
             : AnyLayout(HStackLayout(alignment: .center, spacing: 14))
         return layout {
-            InstanceSymbol(state: gateway.state, size: 64)
+            InstanceSymbol(state: state, size: 64)
             VStack(alignment: .leading, spacing: 4) {
                 Text(name).font(.title.weight(.bold))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
-                InstanceStateLine(state: gateway.state, text: InstanceWords.line(gateway.state, via: gateway.connectedVia))
+                InstanceStateLine(state: state, text: InstanceWords.line(state, via: gateway.connectedVia))
                 if let agents = InstanceWords.agents(gateway.enabledProfiles.count) {
                     Text(agents).font(LK.Typography.subheadline).foregroundStyle(.secondary)
                 }
@@ -323,13 +357,15 @@ private struct ComputerDetailView: View {
 
     private var troubleCard: some View {
         VStack(alignment: .leading, spacing: LK.Spacing.md) {
-            Text(InstanceWords.why(gateway.state) ?? "Looking for it on every address this phone knows.")
+            Text(InstanceWords.why(state) ?? "Looking for it on every address this phone knows.")
                 .font(LK.Typography.callout)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
             TryAgainButton(gateway: gateway, filled: true)
-            LKTailscaleHelp(endpoints: gateway.savedHost?.endpoints ?? [])
-                .frame(maxWidth: .infinity)
+            let endpoints = gateway.savedHost?.endpoints ?? []
+            if !endpoints.allSatisfy(InstanceWords.isThisDevice) {
+                LKTailscaleHelp(endpoints: endpoints).frame(maxWidth: .infinity)
+            }
         }
         .lkSoftCard(padding: 16, tint: LK.Palette.warning)
     }
@@ -348,8 +384,8 @@ private struct ComputerDetailView: View {
             LKSectionTitle("Addresses")
             LKRowsCard {
                 ForEach(endpoints, id: \.self) { endpoint in
-                    let route = LKRoute.of(endpoint)
-                    InstanceFact(title: route.label, symbol: InstanceFact.symbol(route), value: URL(string: endpoint)?.host ?? endpoint,
+                    let address = InstanceWords.address(endpoint)
+                    InstanceFact(title: address.title, symbol: address.symbol, value: URL(string: endpoint)?.host ?? endpoint,
                                  inUse: isConnected && endpoint == gateway.connectedVia, stacked: true)
                 }
             }
@@ -424,14 +460,6 @@ private struct InstanceFact: View {
         .padding(.vertical, stacked ? 8 : 0)
         .frame(minHeight: 48)
         .accessibilityElement(children: .combine)
-    }
-
-    static func symbol(_ route: LKRoute) -> String {
-        switch route {
-        case .home: return "wifi"
-        case .tailscale: return "network"
-        case .internet: return "globe"
-        }
     }
 }
 

@@ -4,7 +4,9 @@ One app, several Hermes instances (e.g. one on a Pi, one on a Mac). The app call
 
 ## What you see
 - **Hermes Instances** (left menu › Hermes Instances; new look 2026-12-24): a card for each instance: its name, "Connected through home Wi-Fi" / "Tailscale", and its number of agents. One that isn't connected comes first, says why, and has **Try Again**. **Add an Instance** is the big button at the bottom; it opens the usual pairing (QR or link) as a sheet with Cancel, then Choose Agents if the instance has more than one.
-- **An instance's page** (tap its card): its name and connection at the top; if it's not connected, why, **Try Again** and the Tailscale help; **Name** (tap to rename, only while connected); the space its files take; its addresses, the one in use ticked; and **Forget This Instance** (always asks first; removes only that instance from the phone, after asking it to remove this phone from its device list; its chats stay on the instance).
+- **An instance's page** (tap its card): its name and connection at the top; if it's not connected, why, **Try Again** and the Tailscale help; **Name** (tap to rename, only while connected); the space its files take; its addresses (home network, Tailscale, internet, or this device), the one in use ticked; and **Forget This Instance** (always asks first; removes only that instance from the phone, after asking it to remove this phone from its device list; its chats stay on the instance).
+- **While Lekora tries again by itself**, "Not connected" and the reason stay as they are, here, in the left menu and on Home; only the button changes to "Trying…". "Connecting…" is only for the first try after opening the app.
+- **Deleting an agent or a group** from Home says which instance it's on.
 - **When an instance couldn't be told it was forgotten**, or no longer knows this phone, Hermes Instances says so at the top until you tap OK.
 - **Agents list:** every agent from every instance.
   - **Sort by Recent** (default): one list, newest conversation first. Once there are two or more instances, each row shows the instance's name in small grey text after the agent's name ("Default · omacron").
@@ -31,7 +33,7 @@ One app, several Hermes instances (e.g. one on a Pi, one on a Mac). The app call
 ## How it works
 - **Phone:** one `GatewayClient` per instance (its own connection, cache file `chat-<instance id>.json`, unread, drafts, settings), held by `HostsModel`. Agents are identified by `(instance_id, profile_id)`.
 - **Saved pairings:** keychain keys `host.<instance id>.<field>`, plus `hosts` listing them in pairing order. A pairing from before (plain keys) moves over automatically on first launch; nothing to redo.
-- **Pairing an instance that's already paired** replaces its old pairing.
+- **Pairing an instance that's already paired** replaces its old pairing. A page or sheet of that instance that's open goes on with the new one (Board, Cron Jobs, Skills, MCP Servers and Analytics load again; what you typed in Add an Agent or New Group stays).
 - **Messages for another instance** (wrong `instance_id`) are ignored.
 - **Reconnects:** each instance on its own, 1.5 s after a dropped connection; an unreachable one is retried every 20 s while the agents list is showing, and all of them when the app comes back to the front.
 - Across instances the list is ordered by message time (each instance's change numbers are its own).
@@ -42,5 +44,5 @@ One app, several Hermes instances (e.g. one on a Pi, one on a Mac). The app call
 ## Tests
 - **Plugin** (`tests/test_instances.py`): default name is the machine's name; the app's name wins over the plugin setting across restarts; rename reaches every phone; bad names refused; new phones get the name.
 - **App** (`MultipleComputersTests`): old pairing moves over; forgetting one keeps the other; both connect with two "default" agents kept apart (messages, colours, sending); newest first across instances; one offline doesn't stop the other; other instances' messages ignored; pairing a second keeps the first; re-pairing replaces; rename and rename from another phone; the instance's name wins on connect; forgetting one instance.
-- **App, menu and words** (`MultipleComputersTests`): the chosen instance is kept while it exists and never points at nothing; the menu starts on the page's instance; a forgotten instance's page is left; what an instance says; not connected ones first; where Your Name isn't saved.
+- **App, menu and words** (`MultipleComputersTests`): the chosen instance is kept while it exists and never points at nothing; the menu starts on the page's instance; a forgotten instance's page is left; what an instance says; not connected ones first; where Your Name isn't saved; the reason stays while it's tried again; an instance paired again is found by its id; the delete question names the instance; an address of this device.
 - **Simulator** with the real plugin, two stand-in instances: migration from the old pairing, Add Hermes Instance (with and without choosing agents), rename, both layouts, instance tags and headers, sending to one instance only, Add Agent menu, relaunch reconnecting both.
