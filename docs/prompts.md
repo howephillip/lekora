@@ -46,6 +46,12 @@ When an agent wants to do something risky, Hermes stops and asks. When an agent 
   - the agent's turn ended,
   - or the Hermes computer restarted.
 
+### How the cards look (2026-12-24, in Home's look)
+- Soft cards like the rest of the app: a symbol in a soft circle, then what it's about. A card that waits for you has a coloured outline (amber: something would run; teal: a question).
+- **Approval and Confirm:** same choices, same order; the words say "Hermes instance" instead of "Hermes computer". Deny, Allow, Approve and "…" are still the system's buttons at the system's size: nothing that lets a command run got bigger or closer. The command always shows whole, however long, in its own box. "Hermes' safety check advised against this" now stands out in its own red box. If Hermes didn't say what it would run, the card says that instead of showing an empty box.
+- **Questions and choices:** each answer is a full-width row, with a tick on what's chosen (VoiceOver says "selected").
+- What went wrong shows with a warning sign, not as red text.
+
 ## Host (`lekora/prompts.py`, adapter)
 - **Approvals:** the adapter overrides `_send_exec_approval_prompt`. `Prompts.ask_approval(chat_id, session_key, prompt)` saves the card as a chat event (role `approval`) and returns `card-<id>` as the message id. That is how Hermes' timeout edit reaches it.
 - **Questions:** the adapter overrides `send_clarify` and `retire_clarify_card`. `Prompts.ask_question(...)` saves a card (role `question`) and remembers `clarify_id`.

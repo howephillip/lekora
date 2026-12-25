@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// More Voice Options (docs/voice.md): the voice settings used less often, opened from Chat Settings.
-/// How spoken replies sound, Direct Voice, and what reads a text reply aloud.
+/// How spoken replies sound, and what reads a text reply aloud. Which voice it is has its own row there.
 struct VoiceOptionsView: View {
     @ObservedObject var gateway: GatewayClient
     let profileId: String
@@ -11,7 +11,7 @@ struct VoiceOptionsView: View {
 
     @State private var page: Page?
     @State private var asked = false
-    /// Direct Voice's choice, said on its row.
+    /// The service chosen under Voice in Chat Settings ("auto" for Hermes' own voice); nil until it's known.
     @State private var direct: String?
     /// The speed under the finger; saved when it lifts.
     @State private var speed: Double?
@@ -20,7 +20,7 @@ struct VoiceOptionsView: View {
     @State private var toast: LKToast?
 
     private enum Page: String, Identifiable, Hashable {
-        case personality, direct, iphone
+        case personality, iphone
         var id: String { rawValue }
     }
 
@@ -45,7 +45,6 @@ struct VoiceOptionsView: View {
                 if !isConnected { VoiceOfflineNote() }
                 if hermes != nil {
                     style(voice)
-                    directVoice
                 }
                 listening(voice)
                 LKSectionNote("Saved on the Hermes instance, so your other phones use it too.")
@@ -78,9 +77,9 @@ struct VoiceOptionsView: View {
     private func voiceCard(_ voice: AgentVoiceSettings) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text("\(agentName)'s voice").font(LK.Typography.subheadline).foregroundStyle(.secondary)
-            Text(hermes.map { LKVoiceNames.provider($0.provider) } ?? "iPhone voice")
+            Text(VoiceWords.heard(hermes, direct: direct, settings: voice))
                 .font(.system(.title, design: .rounded).weight(.bold))
-            Text(hermes == nil ? "\(agentName) has no voice set up in Hermes, so the iPhone voice below reads its replies." : "Set up in Hermes.")
+            Text(hermes == nil ? "\(agentName) has no voice set up in Hermes, so the iPhone voice below reads its replies." : "To change it, go back and tap Voice.")
                 .font(LK.Typography.subheadline).foregroundStyle(.secondary)
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -102,14 +101,6 @@ struct VoiceOptionsView: View {
         }
         .disabled(!isConnected)
         LKSectionNote(voice.speak == "off" ? "For voice replies and calls. Voice replies are off right now." : "For voice replies and calls.")
-    }
-
-    @ViewBuilder
-    private var directVoice: some View {
-        LKRowsCard {
-            LKFactRow("Direct Voice", "bolt", value: direct ?? "") { page = .direct }
-        }
-        LKSectionNote("You hear the voice while it's still being made, so calls answer sooner.")
     }
 
     /// The speaker button under a text reply; without a Hermes voice, everything that's read aloud.
@@ -177,8 +168,6 @@ struct VoiceOptionsView: View {
                     throw error
                 }
             }
-        case .direct:
-            DirectVoiceView(gateway: gateway, profileId: profileId, agentName: agentName)
         case .iphone:
             LKVoicePicker(selected: voice.voice, rate: voice.rate, toast: $toast) { picked in
                 do { try await changes.make(in: gateway, for: profileId) { $0.voice = picked } }
@@ -196,7 +185,7 @@ struct VoiceOptionsView: View {
         // Hermes' personalities, for the page behind.
         if gateway.chatSettings[profileId] == nil { await gateway.loadSettings(for: profileId) }
         if hermes != nil, let info = try? await gateway.directVoice(for: profileId) {
-            direct = VoiceWords.sources[info.settings.source]
+            direct = ChatSettingsWords.directSource(info)
         }
     }
 
@@ -273,7 +262,13 @@ extension AgentVoiceSettings {
 
 /// The voice pages' words.
 enum VoiceWords {
-    static let sources = ["auto": "Automatic", "fish": "Fish Audio", "elevenlabs": "ElevenLabs", "openai": "OpenAI-compatible", "off": "Off"]
+    static let sources = ["auto": "Automatic", "fish": "Fish Audio", "elevenlabs": "ElevenLabs", "openai": "OpenAI-compatible", "off": "Sentence by Sentence"]
+
+    /// Whose voice voice replies are spoken in, the same as Chat Settings says.
+    static func heard(_ hermes: HermesVoiceInfo?, direct: String?, settings: AgentVoiceSettings) -> String {
+        guard let hermes else { return "iPhone voice" }
+        return ChatSettingsWords.Heard(hermes: hermes, direct: direct ?? "auto", settings: settings, iphoneVoice: "").name ?? LKVoiceNames.provider(hermes.provider)
+    }
 
     static func personality(_ voice: AgentVoiceSettings, agentName: String) -> String {
         switch voice.style_source {
