@@ -26,8 +26,8 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 - **Now:** the voice is compressed (about 7 KB a second) and goes only to the phone in the call. If the connection still stalls, the pause falls between sentences.
 - **Cutting in:** it stops there, and nothing more of that reply is made or sent. The agent is told exactly what you heard, and that you don't know the rest. That stays with the conversation, so it still holds many turns later. Before, it was told for one turn only.
 - **Also:** after hanging up in the middle of a reply, the chat no longer starts reading that reply out from the beginning. After an incoming phone call or a change of headphones, the call hears you again by itself.
-- **Checked:** all app and plugin tests, the real-Hermes tests, and two reviews by agents that hadn't written it (what they found is fixed). Not checked: a real call on your phone.
-- **To check on your phone:** a call with a longer answer; then cut in early and ask about something it hadn't said yet.
+- **Checked:** all app and plugin tests, the real-Hermes tests, and two reviews by agents that hadn't written it (what they found is fixed). Your first call with it (2026-12-25, 8:37 PM): four replies, 58 seconds of talking, not one break and no silence in between; 3.4 to 5.2 seconds from your last word to the first sound (most of it the agent thinking). Not checked yet: cutting in on a real call.
+- **To check on your phone:** cut in early on a longer answer and ask about something it hadn't said yet. And when it's handy: whether the call still hears you after connecting Bluetooth headphones.
 - **Known limits:** if you send a picture in the same turn, or once Hermes shortens a long chat, the agent can lose the note about what you didn't hear.
 
 ## Built, waiting for your phone check: fast calls again after sending a photo (your report, 2026-12-25; specs: `docs/files.md`, `docs/voice.md`)
