@@ -1817,6 +1817,7 @@ public final class GatewayClient: ObservableObject {
             }
             #if canImport(UIKit)
             ArtifactPreviews.shared.forget(instanceId: host.instanceId)
+            FilePictures.shared.forget(instanceId: host.instanceId)
             #endif
         }
         savedHost = nil
@@ -2258,6 +2259,8 @@ public final class GatewayClient: ObservableObject {
     public var fileCacheRoot: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Lekora/files", isDirectory: true)
     private var downloads: [String: Task<URL, Error>] = [:]
+    /// The downloads only a row's picture waits for: they pause while a call is on (its voice needs the connection).
+    private var forPictures: Set<String> = []
 
     /// Where this file is (or will be) kept on the phone.
     public func localFileURL(_ file: ChatFile) -> URL {
@@ -2283,17 +2286,30 @@ public final class GatewayClient: ObservableObject {
 
     /// The file on the phone, fetched from the instance in pieces if needed. During a call the connection is for the
     /// voice: the sound of the chat's voice notes is only fetched once it's over (`inCall`: the call itself needs it).
-    public func fileURL(for file: ChatFile, inCall: Bool = false) async throws -> URL {
+    /// `forPicture`: only for the row's picture (`FilePicture`).
+    public func fileURL(for file: ChatFile, inCall: Bool = false, forPicture: Bool = false) async throws -> URL {
         if let cached = cachedFileURL(file) { return cached }
         while !inCall, callChat != nil, file.kind == "audio" { try await Task.sleep(nanoseconds: 300_000_000) }
         if let cached = cachedFileURL(file) { return cached }
-        if let running = downloads[file.file_id] { return try await running.value }
+        return try await sharing(file.file_id, forPicture: forPicture) { client in try await client.download(file) }
+    }
+
+    /// One download per file, however many wait for it (a row's picture and a tap). It's nobody's own: one of them
+    /// giving up doesn't stop it for the others.
+    private func sharing(_ key: String, forPicture: Bool,
+                         _ fetch: @escaping @MainActor (GatewayClient) async throws -> URL) async throws -> URL {
+        if !forPicture { forPictures.remove(key) }  // somebody wants the file itself now
+        if let running = downloads[key] { return try await running.value }
+        if forPicture { forPictures.insert(key) }
         let task = Task { @MainActor [weak self] () throws -> URL in
             guard let self else { throw CancellationError() }
-            return try await self.download(file)
+            defer {
+                self.downloads[key] = nil
+                self.forPictures.remove(key)
+            }
+            return try await fetch(self)
         }
-        downloads[file.file_id] = task
-        defer { downloads[file.file_id] = nil }
+        downloads[key] = task
         return try await task.value
     }
 
@@ -2309,27 +2325,55 @@ public final class GatewayClient: ObservableObject {
     private func download(_ file: ChatFile) async throws -> URL {
         keepOutOfBackups()
         let target = localFileURL(file)
+        try await fetch(file.file_id, to: target) { offset in
+            let piece = try await request(type: "file.read", data: FileReadData(file_id: file.file_id, offset: offset),
+                                          reply: FileReadResult.self, timeout: 30)
+            return (piece.data, piece.size, piece.done)
+        }
+        return target
+    }
+
+    /// Fetches a file to `target` piece by piece. Each piece has to go on from the one before, in a file that stays the
+    /// same size: anything else ends in an error, never in a broken file kept as a whole one, or in asking for ever.
+    private func fetch(_ key: String, to target: URL,
+                       piece: (Int) async throws -> (data: String, size: Int, done: Bool)) async throws {
         let folder = target.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let partial = folder.appendingPathComponent(".download")
         FileManager.default.createFile(atPath: partial.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: partial) }
         let handle = try FileHandle(forWritingTo: partial)
         defer { try? handle.close() }
         var offset = 0
+        var size: Int?
         while true {
-            let piece = try await request(type: "file.read", data: FileReadData(file_id: file.file_id, offset: offset),
-                                          reply: FileReadResult.self, timeout: 30)
-            guard let bytes = Data(base64Encoded: piece.data) else {
+            while callChat != nil, forPictures.contains(key) { try await Task.sleep(nanoseconds: 300_000_000) }
+            let got: (data: String, size: Int, done: Bool)
+            do {
+                got = try await piece(offset)
+            } catch is DecodingError {
+                throw HostError(code: "INVALID_FILE", reason: "The file arrived damaged.")
+            } catch let error where !(error is HostError || error is CancellationError) {
+                // The connection's own words ("Socket is not connected") say nothing to the owner.
+                throw HostError(code: "DISCONNECTED", reason: "The connection to the Hermes instance was lost.")
+            }
+            guard let bytes = Data(base64Encoded: got.data) else {
                 throw HostError(code: "INVALID_FILE", reason: "The file arrived damaged.")
             }
+            guard got.size == size ?? got.size, offset + bytes.count <= got.size else {
+                throw HostError(code: "INVALID_FILE", reason: "The file changed while it was being fetched. Try again.")
+            }
+            size = got.size
             try handle.write(contentsOf: bytes)
             offset += bytes.count
-            if piece.done || bytes.isEmpty { break }
+            if offset == got.size { break }
+            guard !got.done, !bytes.isEmpty else {
+                throw HostError(code: "INVALID_FILE", reason: "Only part of the file arrived. Try again.")
+            }
         }
         try handle.close()
         try? FileManager.default.removeItem(at: target)
         try FileManager.default.moveItem(at: partial, to: target)
-        return target
     }
 
     /// Sends a file on the phone to the instance in pieces; it's then ready to go with a
@@ -2845,26 +2889,35 @@ public final class GatewayClient: ObservableObject {
         try await kanbanChange("kanban.detach", KanbanFileData(board: board, task_id: taskId, attachment_id: file.id))
     }
 
-    /// Brings a task's file to the phone (kept until iOS clears its temporary files).
-    public func taskFile(_ file: KanbanFile, of taskId: String, on board: String?) async throws -> URL {
-        let folder = FileManager.default.temporaryDirectory
-            .appendingPathComponent("TaskFiles/\(savedHost?.instanceId ?? "host")-\(board ?? "board")-\(taskId)-\(file.id)", isDirectory: true)
-        let target = folder.appendingPathComponent((file.name as NSString).lastPathComponent)
-        if FileManager.default.fileExists(atPath: target.path) { return target }
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        var bytes = Data()
-        while true {
-            let piece = try await request(type: "kanban.file",
-                                          data: KanbanFileData(board: board, task_id: taskId, attachment_id: file.id, offset: bytes.count),
-                                          reply: KanbanFilePiece.self, timeout: 30)
-            guard let part = Data(base64Encoded: piece.data) else {
-                throw HostError(code: "INVALID_FILE", reason: "The file arrived damaged.")
+    /// Where a task's file is (or will be) on the phone, until iOS clears its temporary files.
+    private func localTaskFile(_ file: KanbanFile, of taskId: String, on board: String?) -> URL {
+        let folder = "\(savedHost?.instanceId ?? "host")-\(board ?? "board")-\(taskId)-\(file.id)".replacingOccurrences(of: "/", with: "_")
+        let name = (file.name as NSString).lastPathComponent
+        return FileManager.default.temporaryDirectory.appendingPathComponent("TaskFiles", isDirectory: true)
+            .appendingPathComponent(folder, isDirectory: true)
+            .appendingPathComponent(["", ".", "..", "/", ".download"].contains(name) ? "file" : name)
+    }
+
+    /// A task's file, if it's on the phone already.
+    public func cachedTaskFile(_ file: KanbanFile, of taskId: String, on board: String?) -> URL? {
+        let url = localTaskFile(file, of: taskId, on: board)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// Brings a task's file to the phone (kept until iOS clears its temporary files). `forPicture`: only for the row's
+    /// picture (`FilePicture`).
+    public func taskFile(_ file: KanbanFile, of taskId: String, on board: String?, forPicture: Bool = false) async throws -> URL {
+        if let cached = cachedTaskFile(file, of: taskId, on: board) { return cached }
+        let target = localTaskFile(file, of: taskId, on: board)
+        return try await sharing(target.path, forPicture: forPicture) { client in
+            try await client.fetch(target.path, to: target) { offset in
+                let piece = try await client.request(type: "kanban.file",
+                                                     data: KanbanFileData(board: board, task_id: taskId, attachment_id: file.id, offset: offset),
+                                                     reply: KanbanFilePiece.self, timeout: 30)
+                return (piece.data, piece.size, piece.done)
             }
-            bytes.append(part)
-            if piece.done || part.isEmpty { break }
+            return target
         }
-        try bytes.write(to: target, options: .atomic)
-        return target
     }
 
     /// The end of what the worker printed.

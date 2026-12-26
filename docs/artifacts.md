@@ -60,4 +60,4 @@ Plugin `test_artifacts.py`: a card per artifact made or changed, versions kept, 
 
 ## Files that are artifacts (owner, 2026-11-19)
 - When an agent sends a file (`lekora_send_file`, or Hermes' own file sending) that an artifact can show, Lekora shows it as an artifact instead of a file: web pages (`.html`, `.htm`), documents (`.md`), diagrams (`.svg`, `.mmd`), code (by extension, with its language) and text (`.txt`), in UTF-8 and within the artifact size. The agent's caption is shown with the card. The tool tells the agent the new artifact's id, so later changes are new versions of it rather than more files.
-- Anything else (PDFs, images, binary or oversized files) stays a file. A page that loads other files next to it (its own `.css`, images) shows without them: single-file pages work best.
+- Anything else (PDFs, images, 3D models, binary or oversized files) stays a file and opens in the file viewer (`file-viewer.md`). A page that loads other files next to it (its own `.css`, images) shows without them: single-file pages work best.

@@ -241,6 +241,16 @@
 			path = Calls;
 			sourceTree = "<group>";
 		};
+		LKFILES00000000000000001 /* Files */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Files;
+			sourceTree = "<group>";
+		};
+		LKFILES00000000000000002 /* Files */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Files;
+			sourceTree = "<group>";
+		};
 		LKRES0000000000000000001 /* Resources */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = Resources;
@@ -393,6 +403,7 @@
 				CD269D6E30B1BB090012AFBC /* AnalyticsTests.swift */,
 				CD269D7330B378210012AFBC /* SkillsTests.swift */,
 				B0A2D91ECE5100000000004B /* McpTests.swift */,
+				LKFILES00000000000000002 /* Files */,
 			);
 			path = LekoraTests;
 			sourceTree = "<group>";
@@ -455,6 +466,7 @@
 				CD269D7030B377EB0012AFBC /* Skills */,
 				CD269D7530B3A4120012AFBC /* MCP */,
 				CD269D7E30B40D590012AFBC /* Calls */,
+				LKFILES00000000000000001 /* Files */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -472,6 +484,9 @@
 			);
 			dependencies = (
 				379A6992D7C42660903AB615 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				LKFILES00000000000000002 /* Files */,
 			);
 			name = LekoraTests;
 			packageProductDependencies = (
@@ -497,6 +512,7 @@
 				CD269D7030B377EB0012AFBC /* Skills */,
 				CD269D7530B3A4120012AFBC /* MCP */,
 				CD269D7E30B40D590012AFBC /* Calls */,
+				LKFILES00000000000000001 /* Files */,
 				LKRES0000000000000000001 /* Resources */,
 			);
 			name = Lekora;

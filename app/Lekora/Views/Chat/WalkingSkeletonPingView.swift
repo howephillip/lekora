@@ -1,6 +1,5 @@
 import SwiftUI
 import PhotosUI
-import QuickLook
 
 /// A chat with one agent, opened from the agents list (docs/agents-home.md).
 public struct WalkingSkeletonPingView: View {
@@ -114,8 +113,8 @@ public struct WalkingSkeletonPingView: View {
     @State private var handsFree = false
     /// The artifact open full screen (docs/artifacts.md).
     @State private var openedArtifact: ArtifactCard?
-    /// The file shown in Quick Look, and the one being fetched to show.
-    @State private var previewURL: URL?
+    /// The files the viewer shows, and the one being fetched to show (`FileToView.id`).
+    @State private var openedFiles: FilesToView?
     @State private var openingFile: String?
 
     /// Agents on your other computers with unread replies (docs/multiple-instances.md).
@@ -493,7 +492,8 @@ public struct WalkingSkeletonPingView: View {
                 .ignoresSafeArea()
             }
             #endif
-            .quickLookPreview($previewURL)
+            .fileViewer($openedFiles)
+            .letsGo(of: $openingFile, elsewhere: elsewhere, chat: gateway.activeProfileId)
             .alert("Can't attach that", isPresented: Binding(get: { attachmentProblem != nil },
                                                             set: { if !$0 { attachmentProblem = nil } })) {
                 Button("OK", role: .cancel) {}
@@ -604,8 +604,10 @@ public struct WalkingSkeletonPingView: View {
                     let others = files.filter { $0.kind != "audio" }
                     if !others.isEmpty {
                         LKMessageFiles(others, fromUser: entry.role == .user, opening: openingFile,
+                                       instance: gateway.savedHost?.instanceId, ready: isConnected && !handsFree,
                                        load: { file in try? await gateway.fileURL(for: file) },
-                                       open: openFile)
+                                       picture: { file in await gateway.pictureFile(file) },
+                                       open: { file in openFile(file, among: others) })
                             .offset(x: -timeReveal)
                             .modifier(TimeReveal(date: entry.date, reveal: timeReveal, width: Self.timeRevealWidth))
                     }
@@ -941,6 +943,7 @@ public struct WalkingSkeletonPingView: View {
 
     /// Plays a voice note (fetching it from the instance first if needed), or pauses it.
     private func toggleVoice(_ entry: ChatEntry, file: ChatFile) {
+        openingFile = nil  // a file on its way doesn't open over it
         if let url = gateway.cachedFileURL(file) {
             player.toggle(id: entry.id, url: url)
             return
@@ -954,6 +957,7 @@ public struct WalkingSkeletonPingView: View {
 
     /// An audio file (not a voice note): downloaded once, then played like a voice note.
     private func toggleAudio(id: String, file: ChatFile) {
+        openingFile = nil
         if let url = gateway.cachedFileURL(file) {
             player.toggle(id: id, url: url)
             return
@@ -1091,21 +1095,20 @@ public struct WalkingSkeletonPingView: View {
         }
     }
 
-    /// Opens a photo or file in Quick Look (fetching it from the instance first if needed).
-    private func openFile(_ file: ChatFile) {
-        if let cached = gateway.cachedFileURL(file) {
-            previewURL = cached
-            return
-        }
-        openingFile = file.file_id
-        Task {
-            defer { openingFile = nil }
-            do {
-                previewURL = try await gateway.fileURL(for: file)
-            } catch {
-                attachmentProblem = "Couldn't open \(file.name): \(error.localizedDescription)"
+    /// Opens a photo or file in the file viewer (docs/file-viewer.md), with the message's other ones next to it.
+    private func openFile(_ file: ChatFile, among files: [ChatFile]) {
+        FilesToView(files, first: file, from: gateway)
+            .open(in: $openedFiles, waiting: $openingFile, here: gateway.cachedFileURL(file) != nil) { error in
+                toast = LKToast(text: "Couldn't open \(file.name): \(error.localizedDescription)")
             }
-        }
+    }
+
+    /// What else can be begun here: a file on its way doesn't open over it.
+    private var elsewhere: [Bool] {
+        let sheets = editingGroup != nil || showingSettings || showingPastChats || choosingModel || openedArtifact != nil || handsFree
+        let picking = choosingPhotos || choosingFiles || takingPhoto || recorder.isRecording
+        let questions = groupOffer != nil || workInTheWay != nil || deletingUnsent != nil || attachmentProblem != nil
+        return [inputFocused, sheets, picking, questions]
     }
 
     /// Hands the attachments to the client, which keeps its own copies until the instance has them

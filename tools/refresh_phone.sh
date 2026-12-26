@@ -61,9 +61,10 @@ aside=$WORK/profiles-aside
 rm -rf $aside && mkdir -p $aside
 for p in "$PROFILES"/*.mobileprovision(N); do is_ours "$p" && mv "$p" $aside/; done
 put_back() { for p in $aside/*.mobileprovision(N); do mv "$p" "$PROFILES"/; done }
+# Optimised: without it, reading a large 3D model takes many times longer (docs/file-viewer.md).
 rm -rf $APP  # a new profile isn't signed into an app folder that's already there
 if ! xcodebuild build -project $WORK/src/app/Lekora.xcodeproj -scheme Lekora -destination "id=$LEKORA_PHONE" \
-    -derivedDataPath $WORK/build -allowProvisioningUpdates > $WORK/build.log 2>&1; then
+    -derivedDataPath $WORK/build -allowProvisioningUpdates SWIFT_OPTIMIZATION_LEVEL=-O > $WORK/build.log 2>&1; then
   put_back
   grep -E 'error:' $WORK/build.log | sort -u | head -5 || true
   fail "Lekora didn't build (log: $WORK/build.log)"

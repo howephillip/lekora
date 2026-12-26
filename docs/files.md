@@ -4,7 +4,7 @@ Send photos and files to an agent, and get files back, in any chat. Owner's deci
 
 ## What you see
 - **Sending:** a **+** button next to the message box: **Photo Library** (up to 10), **Take Photo**, **Choose Files**. Attachments show as small previews above the message box (tap × to remove); add text or not, then send. The message shows in the chat at once with its progress, and goes to the agent it was sent to even when you open another chat; the phone keeps its copy until the instance has it, and a failed one offers Try Again (`message-delivery.md`).
-- **In the chat:** photos as pictures in the bubble; everything else as a file row (icon, name, size). Tap any of them to open Apple's preview: zoom photos, read PDFs and Office files, play audio and video, and share or save (to Photos or Files) from there.
+- **In the chat:** photos as pictures in the bubble; everything else as a file row (icon, name, size). Tap any of them to open it: photos, PDFs, Office files, audio and video in the iPhone's preview (share or save from there), 3D models, code, text and web pages in Lekora's own viewer (`file-viewer.md`).
 - **Instance page** (Hermes Instances → an instance): "Files: 1.2 GB · 340 files".
 
 ## Limits

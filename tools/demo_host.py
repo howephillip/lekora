@@ -5,7 +5,7 @@ Start:  plugin/.venv/bin/python tools/demo_host.py     (prints a pairing link)
 In a chat, type: "approve" (an approval card), "ask" (a question card),
 "/model" (model picker), anything else (a streamed reply).
 """
-import asyncio, io, os, sys, tempfile
+import asyncio, io, mimetypes, os, sys, tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugin"))
@@ -637,7 +637,20 @@ def demo_board():
                           "created_at": now - 900}]
     b.links.add(("t_4", "t_12"))
     b.links.add(("t_3", "t_2"))
+    if files := demo_files():  # DEMO_FILES=<folder>: a finished task with them (docs/file-viewer.md)
+        card = b.create("default", title="Make a water bottle to print", body="With a cap that fits.", assignee="juniper",
+                        priority=0, parents=[], triage=False, author="demo")
+        b.tasks_[card["id"]].update(status="done", completed_at=now - 600, created_at=now - 5000,
+                                    summary="The bottle and its cap, ready to print.")
+        b.files[card["id"]] = [{"id": 100 + i, "name": f.name, "size": f.stat().st_size, "by": "kanban_complete",
+                                "mime": mimetypes.guess_type(f.name)[0] or "application/octet-stream",
+                                "created_at": now - 700, "data": f.read_bytes()} for i, f in enumerate(files)]
     return b
+
+
+def demo_files():
+    folder = os.environ.get("DEMO_FILES")
+    return sorted(f for f in Path(folder).iterdir() if f.is_file() and not f.name.startswith(".")) if folder else []
 
 
 async def main():
@@ -675,6 +688,9 @@ async def main():
         for pid, msgs in SEED.items():
             for role, text in msgs:
                 svc.store.append_event(pid, "chat.message", {"role": role, "text": text})
+        if files := demo_files():  # and one message with them all, in Juniper's chat
+            keep = svc.gateway.files.add_agent_file
+            await svc.gateway.publish_files("juniper", [keep("juniper", f) for f in files], "Here's the bottle.")
     out = io.StringIO()
     run_pair(svc.store, out, extra_hosts=["127.0.0.1"], listening=lambda p: True)
     print(out.getvalue(), flush=True)

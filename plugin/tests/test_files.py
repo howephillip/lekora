@@ -113,6 +113,11 @@ def test_kinds_and_names():
     assert files_module.kind_of("application/pdf") == "document"
     assert files_module.safe_name("/etc/passwd") == "passwd"
     assert files_module.safe_name(".hidden") == "hidden"
+    # A long name keeps its ending, and shortening it again changes nothing (its folder on disk is found by it).
+    long = files_module.safe_name("water bottle " * 20 + ".stl")
+    assert len(long) == 120 and long.endswith(".stl")
+    assert files_module.safe_name(long) == long
+    assert len(files_module.safe_name("a." + "b" * 300)) == 120
     assert files_module.guess_mime("photo.jpg") == "image/jpeg"
 
 

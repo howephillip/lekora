@@ -1,4 +1,3 @@
-import QuickLook
 import SwiftUI
 
 /// All Chats (docs/chats.md, docs/continuity.md): an agent's conversations from every app (Lekora,
@@ -425,9 +424,10 @@ struct ChatReaderView: View {
     @State private var pendingRename: ChatSessionInfo?
     @State private var presence = Presence()
     @State private var openedArtifact: ArtifactCard?
-    /// A file shown in Quick Look.
-    @State private var previewURL: URL?
-    /// The file or voice note on its way to the phone.
+    /// The files the viewer shows, and the one being fetched to show (`FileToView.id`).
+    @State private var openedFiles: FilesToView?
+    @State private var openingFile: String?
+    /// The voice note or audio file on its way to the phone.
     @State private var fetching: String?
     @StateObject private var player = VoicePlayer()
     @Environment(\.dismiss) private var dismissReader
@@ -505,7 +505,8 @@ struct ChatReaderView: View {
             presence.open = false
             player.stop()
         }
-        .quickLookPreview($previewURL)
+        .fileViewer($openedFiles)
+        .letsGo(of: $openingFile, elsewhere: [openedArtifact != nil, pendingDelete != nil, pendingRename != nil])
         #if os(iOS)
         .fullScreenCover(item: $openedArtifact) { artifact in
             ArtifactViewer(gateway: gateway, profileId: profileId, artifactId: artifact.artifact_id, agentName: agentName,
@@ -630,7 +631,7 @@ struct ChatReaderView: View {
         }
     }
 
-    /// Audio plays right here; photos and other files open in Quick Look (as in the chat).
+    /// Audio plays right here; photos and other files open in the file viewer (as in the chat).
     @ViewBuilder
     private func attached(_ files: [ChatFile], to message: ChatMessageData) -> some View {
         let fromUser = message.role == "user"
@@ -647,10 +648,20 @@ struct ChatReaderView: View {
         }
         let others = files.filter { $0.kind != "audio" }
         if !others.isEmpty {
-            LKMessageFiles(others, fromUser: fromUser, opening: fetching,
+            LKMessageFiles(others, fromUser: fromUser, opening: openingFile,
+                           instance: gateway.savedHost?.instanceId, ready: connected,
                            load: { file in try? await gateway.fileURL(for: file) },
-                           open: { file in fetch(file, as: file.file_id) { previewURL = $0 } })
+                           picture: { file in await gateway.pictureFile(file) },
+                           open: { file in open(file, among: others) })
         }
+    }
+
+    private func open(_ file: ChatFile, among files: [ChatFile]) {
+        fetching = nil  // audio still on its way doesn't start behind it
+        FilesToView(files, first: file, from: gateway)
+            .open(in: $openedFiles, waiting: $openingFile, here: gateway.cachedFileURL(file) != nil) { error in
+                toast = LKToast(text: "Couldn't open \(file.name): \(error.localizedDescription)")
+            }
     }
 
     private func play(_ file: ChatFile, as id: String) {
@@ -661,8 +672,9 @@ struct ChatReaderView: View {
         fetch(file, as: id) { player.seek(id: id, url: $0, to: fraction) }
     }
 
-    /// The file on the phone, fetched first if it isn't here yet; says so if it can't be.
+    /// The sound on the phone, fetched first if it isn't here yet; says so if it can't be.
     private func fetch(_ file: ChatFile, as id: String, then use: @escaping (URL) -> Void) {
+        openingFile = nil
         if let here = gateway.cachedFileURL(file) { return use(here) }
         fetching = id
         Task {

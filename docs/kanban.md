@@ -28,7 +28,7 @@ Cards on the canvas, washed at the top in the status's colour.
 - Blocked: what it needs, in full; the answer goes in the bar at the bottom, with a switch between answering and letting it go on, and only commenting.
 - Hermes' own warnings about a task in trouble.
 - Agent, due date, importance, model and thinking for this one task: each changed with a tap where it stands. A new model or thinking level counts from the next run.
-- Description, newest summary, result and last problem; files (open, add from Photos or Files, remove after asking); the tasks it waits on, with progress, and the ones waiting on it; comments (signed with your name); runs; the worker's log (the end of what it printed); history (Hermes' own bookkeeping left out).
+- Description, newest summary, result and last problem; files (open in the same viewer as in chats, 3D models included: `file-viewer.md`; add from Photos or Files, remove after asking); the tasks it waits on, with progress, and the ones waiting on it; comments (signed with your name); runs; the worker's log (the end of what it printed); history (Hermes' own bookkeeping left out).
 - Menu: edit the title and description, every allowed move, stop (a running task then waits under “Waiting for Your Answer”), archive, delete.
 
 ## A new task

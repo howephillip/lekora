@@ -39,10 +39,16 @@ def kind_of(mime: str) -> str:
 
 
 def safe_name(name: str) -> str:
-    """A file name that's safe on disk (no folders, no control characters)."""
+    """A file name that's safe on disk (no folders, no control characters). A long one keeps its ending:
+    the phone goes by it to open the file."""
     base = os.path.basename(str(name or "").replace("\\", "/")).strip()
     base = re.sub(r"[\x00-\x1f/]", "_", base).lstrip(".")
-    return (base or "file")[:120]
+    if len(base) <= 120:
+        return base or "file"
+    stem, ending = os.path.splitext(base)
+    if len(ending) > 16:  # not a real ending
+        return base[:120]
+    return stem[: 120 - len(ending)] + ending
 
 
 def guess_mime(name: str, mime: Optional[str] = None) -> str:

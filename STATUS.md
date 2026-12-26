@@ -21,6 +21,17 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 
 **Weekly phone refresh (2026-12-25):** Lekora stops opening on your phone 7 days after it was signed. It's now signed again and installed by itself every Monday and Thursday at 8 PM (Claude's Scheduled list, "Refresh Lekora on my iPhone"; it runs `tools/refresh_phone.sh`, which builds what's on `main`). The Mac has to be awake with the Claude app open, and the iPhone near it. Twice a week, so one missed run doesn't lock you out.
 
+## Built, waiting for your phone check: files open in Lekora, 3D models included (your report, 2026-12-25; spec: `docs/file-viewer.md`)
+- **What was wrong:** the Board handed every file to the iPhone's own preview, and that can't show STL files. The 3D page you once saw in a chat was a web page your agent had written itself.
+- **Now:** one viewer everywhere (Board, chats, past chats). Photos, PDFs, Office files, video and audio still open in the iPhone's preview, which does those well. 3D models (STL, 3MF, OBJ, PLY, GLB), code, notes, web pages, drawings (SVG) and CSV tables open in Lekora. A file nobody can show says what it is and what to ask your agent for. Never a blank screen.
+- **3D models:** turn, zoom, move; see it from any side; See Inside cuts it open; Measure between two points; its real size, details, color, and See It in Your Room (AR).
+- **Also:** the rows show a small picture of the model and what the file is, and ‹ 1 of 2 › goes to the task's other files.
+- **To check on your phone:** open the water bottle on its Board task; turn and pinch it; See Inside; Measure; See It in Your Room (that one can't be tried without a phone).
+- **Known limits:** STEP and other CAD files can't be shown (ask for an STL or 3MF copy). Colors picked only inside Bambu Studio or OrcaSlicer show as gray.
+- **On Hermes, with the next plugin update (not urgent):** very long file names in a chat keep their ending, so they open. The Board already did.
+- **Checked:** by three reviewers and a tester who didn't write it (a small file that could use up the phone's memory was the worst find; fixed), and in the simulator with 17 kinds of files.
+- **Phone builds are now optimized** (also the Monday and Thursday refresh), so big models open quickly.
+
 ## Built, waiting for your phone check: smooth calls, and the agent knows what you heard (your report, 2026-12-25; spec: `docs/voice.md` §3 and §4)
 - **Why it was choppy:** the agent's voice was sent uncompressed. It needed 64 KB a second; your Hermes machine managed 47 that evening, with pauses of 1 to 2 seconds. The voice service wasn't the problem.
 - **Now:** the voice is compressed (about 7 KB a second) and goes only to the phone in the call. If the connection still stalls, the pause falls between sentences.

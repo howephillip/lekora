@@ -1,5 +1,6 @@
 import SwiftUI
 import ImageIO
+import UniformTypeIdentifiers
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -18,16 +19,37 @@ public enum LKFileText {
         return files.count == 1 ? first.name : "\(files.count) files"
     }
 
+    /// The kinds of image this iPhone can draw.
+    private static let drawn = Set((CGImageSourceCopyTypeIdentifiers() as? [String]) ?? [])
+
+    /// Whether the iPhone can draw it as a picture. Not everything that's called an image is one it can: an SVG or a
+    /// CAD drawing is a file like the others. The name's ending decides, else the type it was sent as.
+    static func isPhoto(name: String, mime: String) -> Bool {
+        let types = [UTType(filenameExtension: (name as NSString).pathExtension.lowercased()), UTType(mimeType: mime)]
+        guard let image = types.compactMap({ $0 }).first(where: { $0.conforms(to: .image) }) else { return false }
+        return drawn.contains(image.identifier)
+    }
+
+    /// 3D models: the ones Lekora or the iPhone shows, and other programs' own.
+    static let models: Set<String> = ["stl", "obj", "ply", "3mf", "glb", "gltf", "usdz", "usd", "usda", "usdc", "reality",
+                                      "amf", "off", "fbx", "dae", "3ds", "blend", "c4d", "x3d", "wrl"]
+    /// Drawings from CAD programs.
+    static let cad: Set<String> = ["step", "stp", "iges", "igs", "dwg", "dxf", "f3d", "f3z", "fcstd", "sldprt", "sldasm", "slddrw",
+                                   "ipt", "iam", "3dm", "sat", "x_t", "x_b", "brep", "catpart", "catproduct", "skp"]
+
     /// An SF Symbol for the kind of file.
     public static func symbol(name: String, mime: String) -> String {
         let ext = (name as NSString).pathExtension.lowercased()
+        // Before the photos: some of them call themselves an image ("image/vnd.dwg").
+        if cad.contains(ext) { return "compass.drawing" }
+        if models.contains(ext) || mime.hasPrefix("model/") { return "cube.transparent" }
         if mime.hasPrefix("image/") { return "photo" }
         if mime.hasPrefix("video/") { return "film" }
         if mime.hasPrefix("audio/") { return "waveform" }
         if mime == "application/pdf" || ext == "pdf" { return "doc.richtext" }
         if ["xls", "xlsx", "csv", "tsv", "numbers"].contains(ext) { return "tablecells" }
         if ["zip", "gz", "tar", "tgz", "7z", "rar"].contains(ext) { return "doc.zipper" }
-        if ["py", "js", "ts", "swift", "json", "html", "css", "sh", "rb", "go", "rs", "java", "c", "cpp", "yaml", "yml", "sql"].contains(ext) {
+        if ["py", "js", "ts", "swift", "json", "html", "css", "sh", "rb", "go", "rs", "java", "c", "cpp", "yaml", "yml", "sql", "scad"].contains(ext) {
             return "chevron.left.forwardslash.chevron.right"
         }
         if ["ppt", "pptx", "key"].contains(ext) { return "rectangle.on.rectangle" }
@@ -51,29 +73,43 @@ enum LKThumbnail {
 }
 #endif
 
+extension ChatFile {
+    /// Shown as a picture in the chat; any other image is a row that opens (`LKFileText.isPhoto`).
+    var isPhoto: Bool { isImage && LKFileText.isPhoto(name: name, mime: mime) }
+}
+
 /// The photos and files of one message: photos as pictures, everything else as a row with
-/// its icon, name and size. Tapping opens it (Quick Look).
+/// its picture or icon, name, kind and size. Tapping opens it (docs/file-viewer.md).
 public struct LKMessageFiles: View {
     private let files: [ChatFile]
     private let fromUser: Bool
+    private let instance: String?
+    private let ready: Bool
     private let load: (ChatFile) async -> URL?
+    private let picture: (ChatFile) async -> URL?
     private let open: (ChatFile) -> Void
     private let opening: String?
 
     /// - Parameters:
-    ///   - load: the file on the phone (fetched if needed), for pictures.
-    ///   - opening: the file being fetched to open, shown with a spinner.
-    public init(_ files: [ChatFile], fromUser: Bool, opening: String? = nil,
-                load: @escaping (ChatFile) async -> URL?, open: @escaping (ChatFile) -> Void) {
+    ///   - load: the file on the phone (fetched if needed), for photos.
+    ///   - picture: the same for the small picture in a file's row (`FilePicture`), with the `instance` it's kept for;
+    ///     `ready`: files can be fetched now.
+    ///   - opening: the file being fetched to open (`FileToView.id`), shown with a spinner.
+    public init(_ files: [ChatFile], fromUser: Bool, opening: String? = nil, instance: String? = nil, ready: Bool = true,
+                load: @escaping (ChatFile) async -> URL?, picture: @escaping (ChatFile) async -> URL? = { _ in nil },
+                open: @escaping (ChatFile) -> Void) {
         self.files = files
         self.fromUser = fromUser
         self.opening = opening
+        self.instance = instance
+        self.ready = ready
         self.load = load
+        self.picture = picture
         self.open = open
     }
 
-    private var images: [ChatFile] { files.filter(\.isImage) }
-    private var others: [ChatFile] { files.filter { !$0.isImage } }
+    private var images: [ChatFile] { files.filter(\.isPhoto) }
+    private var others: [ChatFile] { files.filter { !$0.isPhoto } }
 
     public var body: some View {
         HStack {
@@ -95,7 +131,8 @@ public struct LKMessageFiles: View {
                 }
                 ForEach(others) { file in
                     Button { open(file) } label: {
-                        LKFileRow(file: file, fromUser: fromUser, busy: opening == file.file_id)
+                        LKFileRow(file: file, fromUser: fromUser, busy: opening == FileToView(file).id, instance: instance,
+                                  ready: ready, picture: picture)
                     }
                     .buttonStyle(.plain)
                     .accessibilityHint("Opens it")
@@ -106,43 +143,56 @@ public struct LKMessageFiles: View {
     }
 }
 
-/// One file as a row: icon, name, size (like a file in Messages).
+/// One file as a row: picture or icon, name, kind and size (like a file in Messages).
 struct LKFileRow: View {
     let file: ChatFile
     let fromUser: Bool
     var busy = false
+    var instance: String? = nil
+    var ready = true
+    var picture: (ChatFile) async -> URL? = { _ in nil }
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(spacing: LK.Spacing.sm) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(fromUser ? LK.Palette.onAccent.opacity(0.16) : LK.Palette.accent.opacity(0.14))
-                if busy {
-                    ProgressView()
-                } else {
-                    Image(systemName: LKFileText.symbol(name: file.name, mime: file.mime))
-                        .font(.system(size: 18, weight: .medium))
-                }
-            }
-            .frame(width: 40, height: 40)
+        let shown = FileToView(file)
+        LKFileRowLayout {
+            FilePicture(file: shown, instance: instance, side: 40, tint: fromUser ? LK.Palette.onAccent : LK.Palette.accent,
+                        busy: busy, ready: ready) { _ in await picture(file) }
             VStack(alignment: .leading, spacing: 1) {
                 Text(file.name)
                     .font(LK.Typography.subheadline.weight(.semibold))
-                    .lineLimit(2)
+                    .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
                     .truncationMode(.middle)
-                Text(LKFileText.size(file.size))
+                Text(shown.words())
                     .font(LK.Typography.caption)
                     .opacity(0.75)
             }
-            Spacer(minLength: 0)
+            .multilineTextAlignment(.leading)
         }
         .foregroundStyle(fromUser ? LK.Palette.onAccent : .primary)
         .padding(LK.Spacing.sm)
-        .frame(maxWidth: 260, alignment: .leading)
+        .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : 260, alignment: .leading)
         .background(fromUser ? LK.Surface.accent : LK.Surface.inset,
                     in: RoundedRectangle(cornerRadius: LK.Radius.bubble, style: .continuous))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("File \(file.name), \(LKFileText.size(file.size))")
+        .accessibilityLabel(shown.spoken())
+        .accessibilityValue(busy ? "Opening" : "")
+    }
+}
+
+/// A file's square with its words next to it; at the largest text sizes under it, so the name isn't squeezed into a
+/// few letters a line.
+struct LKFileRowLayout<Content: View>: View {
+    var spacing: CGFloat = LK.Spacing.sm
+    @ViewBuilder let content: Content
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: LK.Spacing.sm) { content }.frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            HStack(spacing: spacing) { content }.frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 

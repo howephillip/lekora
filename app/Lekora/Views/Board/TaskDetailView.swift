@@ -1,5 +1,4 @@
 import PhotosUI
-import QuickLook
 import SwiftUI
 
 /// One task (docs/kanban.md): what it is and how it's going, what to do next, what it needs from you, its
@@ -54,8 +53,9 @@ struct TaskDetailView: View {
     @State private var sendingFiles = false
     /// Photos still being fetched (from iCloud, or long videos).
     @State private var fetching = 0
-    @State private var opening: Int?
-    @State private var preview: URL?
+    /// The file being fetched to open (`FileToView.id`), and the ones the viewer shows.
+    @State private var opening: String?
+    @State private var opened: FilesToView?
     @State private var removing: KanbanFile?
 
     @State private var allRuns = false
@@ -81,7 +81,8 @@ struct TaskDetailView: View {
             }
             .safeAreaInset(edge: .bottom) { composer }
             .sensoryFeedback(.success, trigger: changes)
-            .quickLookPreview($preview)
+            .fileViewer($opened)
+            .letsGo(of: $opening, elsewhere: elsewhere)
             .modifier(TaskFilePicking(photos: $photos, choosingPhotos: $choosingPhotos, choosingFiles: $choosingFiles,
                                       fetching: $fetching, add: attach, failed: { problem = $0 }))
             // Again when the connection is back: what's shown may be old by then.
@@ -93,6 +94,14 @@ struct TaskDetailView: View {
                 guard !Task.isCancelled else { return }
                 await load()
             }
+    }
+
+    /// What else can be begun here: a file on its way doesn't open over it.
+    private var elsewhere: [Bool] {
+        let sheets = editing != nil || assigning || pickingDue || pickingModel || pickingWaits || showingLog
+        let questions = blocking || stopping != nil || confirmingStop || confirmingDelete || removing != nil
+        let notes = unsure != nil || problem != nil
+        return [composing, choosingPhotos || choosingFiles, sheets, questions, notes]
     }
 
     private var linked: Set<String> {
@@ -426,21 +435,26 @@ struct TaskDetailView: View {
         return VStack(alignment: .leading, spacing: LK.Spacing.sm) {
             heading(files.isEmpty ? "Files" : "Files · \(files.count)")
             ForEach(files) { file in
-                Button { open(file) } label: {
-                    fileRow(file.name, file.mime,
-                            detail: [LKFileText.size(file.size), file.by.map { author($0) }].compactMap { $0 }.joined(separator: " · "),
-                            busy: opening == file.id)
+                let shown = FileToView(file, of: taskId, on: boardSlug)
+                let who = file.author(assignee: detail.task.assignee, profiles: gateway.profiles, isMe: gateway.isMe)
+                Button { open(file, among: files) } label: {
+                    fileRow(shown, detail: shown.words(by: who), busy: opening == shown.id) { [gateway, taskId, boardSlug] _ in
+                        await gateway.pictureFile(file, of: taskId, on: boardSlug)
+                    }
                 }
                 .buttonStyle(.lkPressable)
+                .accessibilityLabel(shown.spoken(by: who))
+                .accessibilityValue(opening == shown.id ? "Opening" : "")
                 .contextMenu {
-                    Button("Open", systemImage: "eye") { open(file) }
+                    Button("Open", systemImage: "eye") { open(file, among: files) }
                     Button("Remove…", systemImage: "trash", role: .destructive) { removing = file }
                 }
                 .accessibilityHint("Opens it")
                 .accessibilityAction(named: "Remove") { removing = file }
             }
             ForEach(uploading) { file in
-                fileRow(file.name, file.mime, detail: "Sending…", busy: true)
+                fileRow(FileToView(id: file.id.uuidString, name: file.name, mime: file.mime, size: file.size),
+                        detail: "Sending…", busy: true) { _ in nil }
             }
             if fetching > 0 { TaskFetchingRow(count: fetching) }
             if detail.task.status != KanbanBoard.archived {
@@ -453,36 +467,27 @@ struct TaskDetailView: View {
         .lkSoftCard(padding: 16)
     }
 
-    private func fileRow(_ name: String, _ mime: String, detail: String, busy: Bool) -> some View {
-        HStack(spacing: LK.Spacing.md) {
-            ZStack {
-                RoundedRectangle(cornerRadius: LK.Radius.small, style: .continuous).fill(LK.Palette.accent.opacity(0.14))
-                if busy {
-                    ProgressView()
-                } else {
-                    Image(systemName: LKFileText.symbol(name: name, mime: mime)).foregroundStyle(LK.Palette.accent)
-                }
-            }
-            .frame(width: 42, height: 42)
+    private func fileRow(_ file: FileToView, detail: String, busy: Bool,
+                         picture: @escaping @MainActor (FileToView) async -> URL?) -> some View {
+        LKFileRowLayout(spacing: LK.Spacing.md) {
+            FilePicture(file: file, instance: gateway.savedHost?.instanceId, busy: busy, ready: gateway.isOnline, load: picture)
             VStack(alignment: .leading, spacing: 1) {
-                Text(name).font(LK.Typography.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(2)
-                    .truncationMode(.middle).multilineTextAlignment(.leading)
+                Text(file.name).font(LK.Typography.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                    .lineLimit(typeSize.isAccessibilitySize ? 4 : 2).truncationMode(.middle)
                 Text(detail).font(LK.Typography.caption).foregroundStyle(.secondary)
             }
-            Spacer(minLength: 0)
+            .multilineTextAlignment(.leading)
         }
         .frame(minHeight: 48)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
 
-    private func open(_ file: KanbanFile) {
-        guard opening == nil else { return }
-        opening = file.id
-        Task {
-            defer { opening = nil }
-            do { preview = try await gateway.taskFile(file, of: taskId, on: boardSlug) } catch { problem = plain(error) }
-        }
+    private func open(_ file: KanbanFile, among files: [KanbanFile]) {
+        FilesToView(files, first: file, of: taskId, on: boardSlug, from: gateway)
+            .open(in: $opened, waiting: $opening, here: gateway.cachedTaskFile(file, of: taskId, on: boardSlug) != nil) {
+                problem = plain($0)
+            }
     }
 
     /// One after another: side by side, a file could show as sent and as sending at once.
