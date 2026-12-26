@@ -19,6 +19,8 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 >
 > **Handoff checked (2026-12-24, new session):** plugin 596 pass, app 306 pass; your instance is up and its plugin files match `main` exactly. Real-Hermes tests: 45 pass. The five approved exceptions that were missing from AGENTS.md (short replies; call model; skills switch; MCP servers; continuing chats) are now in it, at your OK.
 
+**Weekly phone refresh (2026-12-25):** Lekora was signed again and installed on your phone, and it opens. No app changes. It stops opening on Friday, January 1, 2027 at 7:47 PM Eastern unless it's refreshed before then. (For the build: delete the old built app first, or Xcode adds the new certificate without re-signing.)
+
 ## Built, waiting for your phone check: fast calls again after sending a photo (your report, 2026-12-25; specs: `docs/files.md`, `docs/voice.md`)
 - **What was wrong:** your agent took 31 to 51 seconds to start answering on a call. Hermes sends a chat's newest photos to the AI again with every reply, and that chat had a full-size 7.8 MB photo in it. Hearing you (1 s) and making the voice (0.5 s) were fine.
 - **Now:** agents get a small copy of each photo (that one: 180 KB), as Telegram does, in every chat and for every agent. Your chat keeps the original. The small copy also doesn't say where the photo was taken.
