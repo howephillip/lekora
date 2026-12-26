@@ -1147,7 +1147,10 @@ def register(ctx) -> None:
         "lekora", help="Lekora iPhone app: pairing and paired devices",
         setup_fn=setup_cli, handler_fn=handle_cli,
         description="Manage the Lekora iOS companion app "
-                    "(hermes lekora pair, hermes lekora devices).")
+                    "(hermes lekora pair, hermes lekora devices, hermes lekora aimlapi-key).")
+    # AIML API as a model provider, and its routing choice on requests (docs/model-picker.md).
+    from . import aimlapi_provider
+    aimlapi_provider.register(ctx)
     ctx.register_platform(
         name=PLATFORM_NAME,
         label="Lekora",

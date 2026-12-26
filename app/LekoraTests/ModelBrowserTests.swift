@@ -96,7 +96,7 @@ final class ModelBrowserTests: XCTestCase {
         ]
         let details = ["openrouter": Dictionary(uniqueKeysWithValues: models.map { ($0.id, $0) })]
         func sections(_ query: LKModelQuery) -> [LKModelSection] {
-            LKModelList.picker(providers, details: details, catalog: models, currentModel: "claude-a", currentProvider: "anthropic", query)
+            LKModelList.picker(providers, details: details, catalogs: [.openRouter: models], currentModel: "claude-a", currentProvider: "anthropic", query)
         }
         let all = sections(LKModelQuery())
         XCTAssertEqual(all.map(\.title), ["Anthropic", "OpenRouter"], "the provider in use first")
@@ -114,7 +114,7 @@ final class ModelBrowserTests: XCTestCase {
         XCTAssertEqual(sections(LKModelQuery(filters: [.free])).flatMap(\.entries).map(\.model.id), ["meta/llama:free"])
         XCTAssertTrue(sections(LKModelQuery(search: "zzz")).isEmpty)
 
-        let onlyRouter = LKModelList.picker([providers[0]], details: [:], catalog: [], currentModel: "deepseek/v4",
+        let onlyRouter = LKModelList.picker([providers[0]], details: [:], catalogs: [:], currentModel: "deepseek/v4",
                                             currentProvider: "openrouter", LKModelQuery())
         XCTAssertEqual(onlyRouter.map(\.id), ["openrouter"], "still there, for Browse All")
     }
@@ -157,7 +157,7 @@ final class ModelBrowserTests: XCTestCase {
         let providers = [PromptCard.ModelProvider(slug: "openrouter", name: "OpenRouter", models: ["b/x", "b/x:batch"]),
                          PromptCard.ModelProvider(slug: "mine", name: "Mine", models: ["local:batch"])]
         func ids(_ query: LKModelQuery) -> [String] {
-            LKModelList.picker(providers, details: [:], catalog: some, currentModel: nil, currentProvider: nil, query).flatMap(\.entries).map(\.model.id)
+            LKModelList.picker(providers, details: [:], catalogs: [.openRouter: some], currentModel: nil, currentProvider: nil, query).flatMap(\.entries).map(\.model.id)
         }
         XCTAssertEqual(ids(LKModelQuery()), ["b/x", "local:batch"], "only OpenRouter's ending means batch")
         XCTAssertEqual(ids(LKModelQuery(search: "flash")), ["a/flash", "a/flash:free"])
@@ -165,17 +165,23 @@ final class ModelBrowserTests: XCTestCase {
 
     func testFreeCountsHermesLabelToo() {
         let nous = PromptCard.ModelProvider(slug: "nous", name: "Nous", models: ["hermes-5", "hermes-5-big"], modelLabels: ["hermes-5": "Free"])
-        let found = LKModelList.picker([nous], details: [:], catalog: [], currentModel: nil, currentProvider: nil, LKModelQuery(filters: [.free]))
+        let found = LKModelList.picker([nous], details: [:], catalogs: [:], currentModel: nil, currentProvider: nil, LKModelQuery(filters: [.free]))
         XCTAssertEqual(found.flatMap(\.entries).map(\.model.id), ["hermes-5"])
         XCTAssertFalse(LKModelFilter.reasoning.keeps(CatalogModel(id: "x"), label: "Free"))
     }
 
     func testAListStillLoadingIsNotAnEmptyOne() {
-        XCTAssertEqual(LKModelGap.of(openRouter: true, catalog: nil, problem: nil, loaded: false), .loading("Still loading OpenRouter's list…"))
-        XCTAssertEqual(LKModelGap.of(openRouter: true, catalog: nil, problem: "Offline", loaded: true), .failed("Offline"))
-        XCTAssertEqual(LKModelGap.of(openRouter: true, catalog: models, problem: nil, loaded: true), .none)
-        XCTAssertEqual(LKModelGap.of(openRouter: false, catalog: nil, problem: nil, loaded: true), .none)
-        XCTAssertEqual(LKModelGap.of(openRouter: false, catalog: nil, problem: nil, loaded: false), .loading("Still loading prices…"))
+        func gap(_ offered: [LKCatalogProvider] = [.openRouter], _ catalogs: [LKCatalogProvider: [CatalogModel]] = [:],
+                 problems: [LKCatalogProvider: String] = [:], loaded: Bool) -> LKModelGap {
+            .of(offered, catalogs: catalogs, problems: problems, loaded: loaded)
+        }
+        XCTAssertEqual(gap(loaded: false), .loading("Still loading OpenRouter's list…"))
+        XCTAssertEqual(gap(problems: [.openRouter: "Offline"], loaded: true), .failed(.openRouter, "Offline"))
+        XCTAssertEqual(gap([.openRouter], [.openRouter: models], loaded: true), .none)
+        XCTAssertEqual(gap([], loaded: true), .none)
+        XCTAssertEqual(gap([], loaded: false), .loading("Still loading prices…"))
+        XCTAssertEqual(gap([.openRouter, .aiml], [.openRouter: models], loaded: false), .loading("Still loading AIML API's list…"))
+        XCTAssertEqual(gap([.openRouter, .aiml], [.openRouter: models], problems: [.aiml: "Offline"], loaded: true), .failed(.aiml, "Offline"))
     }
 
     func testOnlyHermesOwnConfirmationIsASwitch() {
@@ -192,8 +198,9 @@ final class ModelBrowserTests: XCTestCase {
     }
 
     private func source(_ save: @escaping (String, [String], Bool) throws -> RoutingChoice) -> LKModelSource {
-        LKModelSource(catalog: { _, _ in [] }, hosts: { _ in throw URLError(.badURL) },
-                      setRouting: { _, mode, hosts, noTraining in try save(mode, hosts, noTraining) })
+        LKModelSource(catalog: { provider, _ in CatalogResult(provider: provider, models: [], complete: true) },
+                      hosts: { _, _ in throw URLError(.badURL) },
+                      setRouting: { _, _, mode, hosts, noTraining, _ in try save(mode, hosts, noTraining) })
     }
 
     func testUnsavedRoutingIsNoticed() {
@@ -265,6 +272,161 @@ final class ModelBrowserTests: XCTestCase {
         XCTAssertFalse(LKRoutingDraft.isPaidList([host("a", price: 0)], for: "x/y:free"))
         XCTAssertFalse(LKRoutingDraft.isPaidList([], for: "x/y:free"))
         XCTAssertFalse(LKRoutingDraft.isPaidList([host("a")], for: "x/y"))
+    }
+
+    // MARK: AIML API
+
+    private let aiml = [
+        CatalogModel(id: "a/cheap", name: "Cheap", maker: "a", maker_name: "A", created: 1, context: 1000, input: 0.1, output: 0.2,
+                     popular: 2),
+        CatalogModel(id: "a/new", name: "New", maker: "a", maker_name: "A", created: 9, input: 3, output: 4, vision: true),
+        CatalogModel(id: "b/top", name: "Top", maker: "b", maker_name: "B", created: 5, input: 5, output: 9, files: true,
+                     web_search: true, audio: true, zdr: true, discount: 0.55, popular: 1),
+        CatalogModel(id: "b/old", name: "Old", maker: "b", maker_name: "B", created: 2),
+    ]
+
+    func testPopularOrderAndWhereItIsOffered() {
+        XCTAssertEqual(LKModelList.sorted(aiml, by: .popular).map(\.id), ["b/top", "a/cheap", "a/new", "b/old"],
+                       "ranked first, then the newest")
+        XCTAssertTrue(LKModelSort.offered(for: aiml).contains(.popular))
+        XCTAssertFalse(LKModelSort.offered(for: models).contains(.popular), "OpenRouter's list says nothing about it")
+        XCTAssertEqual(LKModelList.catalog(aiml, LKModelQuery(), by: .popular, provider: .aiml)[0].entries.map(\.provider),
+                       ["aimlapi", "aimlapi", "aimlapi", "aimlapi"])
+    }
+
+    func testAIMLExtrasInPlainWords() {
+        XCTAssertEqual(LKModelText.tags(aiml[2]), ["55% Off"], "cards stay as short as OpenRouter's")
+        XCTAssertEqual(LKModelText.extras(aiml[2]).map(\.text),
+                       ["Reads Files", "Searches the Web", "Hears Audio", "AIML: Doesn't Keep Your Data"], "on the model's page")
+        XCTAssertTrue(LKModelText.extras(models[0]).isEmpty)
+        XCTAssertTrue(LKModelText.explained(CatalogModel(id: "x", max_output: 8_192)).contains("up to about 6,000 words in one reply"))
+        XCTAssertNil(LKModelText.off(0))
+        XCTAssertFalse(LKModelPickerSheet.howLong("Juniper", advanced: .aiml).contains("OpenRouter"))
+        XCTAssertFalse(LKModelText.hostHint("one", .aiml).contains("host"))
+        XCTAssertFalse(LKModelDetail.aimlModes.map(\.detail).joined().contains("OpenRouter"))
+    }
+
+    func testPickerSectionsWithAIML() {
+        let providers = [
+            PromptCard.ModelProvider(slug: "openrouter", name: "OpenRouter", models: ["deepseek/v4"]),
+            PromptCard.ModelProvider(slug: "aimlapi", name: "AIML API", models: ["b/top", "no/tools"], isCurrent: true, totalModels: 300),
+        ]
+        let catalogs: [LKCatalogProvider: [CatalogModel]] = [.openRouter: models, .aiml: aiml]
+        func sections(_ query: LKModelQuery, _ catalogs: [LKCatalogProvider: [CatalogModel]]) -> [LKModelSection] {
+            LKModelList.picker(providers, details: [:], catalogs: catalogs, currentModel: nil, currentProvider: nil, query)
+        }
+        let all = sections(LKModelQuery(), catalogs)
+        XCTAssertEqual(all[0].entries.map(\.model.id), ["b/top"], "only the ones that can use tools")
+        XCTAssertNil(all[0].note, "the whole list is a tap away")
+        let found = sections(LKModelQuery(search: "b/"), catalogs)
+        XCTAssertEqual(found.map(\.title), ["AIML API", "More on AIML API"])
+        XCTAssertEqual(found[1].entries.map(\.model.id), ["b/old"], "searching looks in the whole list")
+        XCTAssertEqual(found[1].entries.map(\.provider), ["aimlapi"])
+        // Without a whole list (an older plugin) it's a provider like any other.
+        let plain = sections(LKModelQuery(), [:])
+        XCTAssertEqual(plain[0].entries.map(\.model.id), ["b/top", "no/tools"])
+        XCTAssertEqual(plain[0].note, "Hermes lists 2 of AIML API's 300 models.")
+        XCTAssertEqual(sections(LKModelQuery(search: "b/"), [:]).map(\.title), ["AIML API"])
+        // A list that didn't load is still a section, to open and try again.
+        let failed = LKModelList.picker([PromptCard.ModelProvider(slug: "aimlapi", name: "AIML API", models: [])], details: [:],
+                                        catalogs: [.aiml: []], currentModel: nil, currentProvider: nil, LKModelQuery())
+        XCTAssertEqual(failed.map(\.id), ["aimlapi"])
+    }
+
+    func testWhoRunsItOnAIML() {
+        var draft = LKRoutingDraft(provider: .aiml)
+        draft.choose(mode: "one")
+        XCTAssertFalse(draft.canSave, "a company has to be picked first")
+        draft.tap(host: "opentree")
+        draft.noTraining = true
+        draft.sort = "price"
+        XCTAssertTrue(draft.opentreeChosen && draft.wantedNoTraining && draft.wantedSort == "price")
+        draft.tap(host: "deepseek")
+        XCTAssertFalse(draft.wantedNoTraining, "only opentree has these choices")
+        XCTAssertNil(draft.wantedSort)
+        draft.choose(mode: "balanced")
+        XCTAssertFalse(draft.changed, "Automatic, as before")
+        let custom = LKRoutingDraft(RoutingChoice(mode: "custom", no_training: true), provider: .aiml)
+        XCTAssertFalse(custom.changed)
+    }
+
+    func testOpentreeAlone() {
+        var draft = LKRoutingDraft(provider: .aiml)
+        draft.onlyOpentree(sort: "throughput", noTraining: false)
+        XCTAssertEqual(draft.mode, "one")
+        XCTAssertEqual(draft.hosts, ["opentree"])
+        XCTAssertTrue(draft.changed && draft.canSave)
+        draft.onlyOpentree(sort: nil, noTraining: false)
+        XCTAssertFalse(draft.changed, "back to its defaults: nothing to save")
+
+        var saved = LKRoutingDraft(RoutingChoice(mode: "one", hosts: ["opentree"], sort: "price"), provider: .aiml)
+        saved.onlyOpentree(sort: nil, noTraining: false)
+        XCTAssertEqual(saved.mode, "balanced", "its defaults need no setting")
+        XCTAssertTrue(saved.changed)
+
+        let only = host("opentree")
+        XCTAssertEqual(LKModelDetail.onlyCompany([only], RoutingChoice(mode: "balanced")), only)
+        XCTAssertEqual(LKModelDetail.onlyCompany([only], RoutingChoice(mode: "one", hosts: ["opentree"])), only)
+        XCTAssertNil(LKModelDetail.onlyCompany([only], RoutingChoice(mode: "one", hosts: ["gone"])), "there's something to change")
+        XCTAssertNil(LKModelDetail.onlyCompany([only], RoutingChoice(mode: "custom")))
+        XCTAssertNil(LKModelDetail.onlyCompany([only, host("x")], RoutingChoice(mode: "balanced")))
+    }
+
+    func testAIMLFromTheHost() async throws {
+        let host = try FakeHost()
+        try await host.start()
+        defer { host.stop() }
+        let store = InMemoryCredentialStore()
+        try SavedHost(instanceId: host.instanceId, instanceName: host.instanceName, deviceId: "dev_1",
+                      deviceToken: host.acceptedDeviceToken, endpoints: [host.endpoint],
+                      enabledProfileIds: ["assistant"], activeProfileId: "assistant").save(to: store)
+        let gateway = GatewayClient(keychain: store, requireTLS: false)
+        await gateway.resumeSavedSession()
+
+        let catalog = try await gateway.modelCatalog(provider: "aimlapi", in: "assistant")
+        XCTAssertTrue(catalog.complete)
+        let first = try XCTUnwrap(catalog.models.first)
+        XCTAssertEqual([first.files, first.web_search, first.zdr, first.audio], [true, true, true, false])
+        XCTAssertEqual(first.discount, 0.55)
+        XCTAssertEqual(first.popular, 1)
+        XCTAssertEqual(first.max_output, 393_216)
+        XCTAssertEqual(first.description, "Quick and cheap.")
+        XCTAssertNil(catalog.models.last?.zdr, "what isn't said stays unsaid")
+
+        let hosts = try await gateway.modelHosts("deepseek/flash", provider: "aimlapi", in: "assistant")
+        XCTAssertEqual(hosts.provider, "aimlapi")
+        XCTAssertEqual(hosts.hosts.map(\.default), [true, nil])
+
+        let saved = try await gateway.setRouting("deepseek/flash", provider: "aimlapi", mode: "one", hosts: ["opentree"],
+                                                 noTraining: true, sort: "price", in: "assistant")
+        XCTAssertEqual(saved.sort, "price")
+        XCTAssertEqual(saved.no_training, true)
+        let sent = host.received(type: "models.routing.set").last?["data"] as? [String: Any]
+        XCTAssertEqual(sent?["provider"] as? String, "aimlapi")
+        XCTAssertEqual(sent?["sort"] as? String, "price")
+
+        // OpenRouter is asked as before: no provider, no sort.
+        _ = try await gateway.setRouting("deepseek/v4", mode: "cheapest", in: "assistant")
+        let plain = host.received(type: "models.routing.set").last?["data"] as? [String: Any]
+        XCTAssertNil(plain?["provider"])
+        XCTAssertNil(plain?["sort"])
+
+        let calls = try await gateway.callModel(for: "assistant")
+        XCTAssertEqual(LKCallModelSheet.providers(calls), [.openRouter, .aiml])
+
+        host.aimlapi = false  // an older plugin
+        let old = try await gateway.modelCatalog(provider: "aimlapi", models: ["x/y"], in: "assistant")
+        XCTAssertFalse(old.complete)
+    }
+
+    func testAIMLAnswersCallsOnlyForAgentsThatHaveIt() throws {
+        XCTAssertEqual(LKCallModelSheet.providers(nil), [.openRouter])
+        XCTAssertEqual(LKCallModelSheet.providers(CallModelData()), [.openRouter])
+        XCTAssertEqual(LKCallModelSheet.providers(CallModelData(aimlapi: true)), [.openRouter, .aiml])
+        XCTAssertEqual(LKCallModelSheet.providers(CallModelData(model: "a/b", provider: "aimlapi")), [.openRouter, .aiml])
+        XCTAssertEqual(LKCallModelSheet.from("aimlapi"), "From AIML API")
+        let answer = try JSONDecoder().decode(CallModelData.self, from: Data(#"{"aimlapi": true}"#.utf8))
+        XCTAssertEqual(answer.aimlapi, true)
     }
 
     // MARK: The call model

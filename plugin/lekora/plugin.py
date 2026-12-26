@@ -342,11 +342,14 @@ class LekoraService:
             scan=self._skills_scan, llm=self._skill_llm)
         from .call_model import CallModel
         call_root = skills_root
+        gateway_for_call, env_value = self.gateway, self._env_value
         self.gateway.call_model = CallModel(
             home_of=lambda pid: _profiles.profile_home(pid, call_root),
             read=(self._config_io or (hermes_read, hermes_write))[0],
             write=(self._config_io or (hermes_read, hermes_write))[1],
-            backup=RoutingConfig(call_root / "lekora-backups" / "config").backup)
+            backup=RoutingConfig(call_root / "lekora-backups" / "config").backup,
+            aimlapi_can_use=lambda model: gateway_for_call.models.aimlapi.can_use(model),
+            has_aimlapi_key=lambda pid: bool(env_value and env_value(pid, ("AIMLAPI_API_KEY",))))
         from .live_calls import LiveCalls
         gateway_for_live, store_for_live, hermes_live = self.gateway, self._store, self._hermes_live
         names = lambda pid: next((p.get("name") or pid for p in gateway_for_live._profiles() if p["profile_id"] == pid), pid)  # noqa: E731
@@ -441,7 +444,10 @@ class LekoraService:
             self._settings_reader or (lambda profile_id: {}),
             send_command=self.prompts.send_command)
         if self.gateway.models is not None:
-            self.prompts.knows_openrouter_model = self.gateway.models.knows_openrouter_model
+            models = self.gateway.models
+            self.prompts.knows_openrouter_model = models.knows_openrouter_model
+            self.prompts.knows_aimlapi_model = models.knows_aimlapi_model
+            self.prompts.aimlapi_model_ids = models.aimlapi.peek_ids
         try:
             # Voice replies cut off by the last stop: nothing is making their sound any more.
             self.gateway.voice_replies.expire_leftovers()
@@ -566,17 +572,24 @@ class LekoraService:
         return await self.gateway.publish_files(profile_id, [described], caption or ""), None
 
     def _models_service(self):
-        """Model picker details: OpenRouter's catalog (cached next to lekora.db) and routing."""
+        """Model picker details: the OpenRouter and AIML API catalogs (cached next to lekora.db)
+        and routing."""
+        from . import aimlapi_provider
+        from .aimlapi_catalog import AimlapiCatalog
         from .models_service import ModelsService
         from .openrouter_catalog import OpenRouterCatalog
         from .routing_config import RoutingConfig
         root = Path(self.config.hermes_root) if self.config.hermes_root else _profiles.hermes_root()
         db = str(self._store.path)
         cache_dir = None if db == ":memory:" else Path(db).parent / "lekora-cache"
+        aimlapi = AimlapiCatalog(cache_dir)
+        if cache_dir is not None:
+            aimlapi_provider.use_catalog(aimlapi)  # Hermes' provider reads the same list
         return ModelsService(
             OpenRouterCatalog(cache_dir),
             RoutingConfig(root / "lekora-backups" / "config"),
             profile_home=lambda profile_id: _profiles.profile_home(profile_id, root),
+            aimlapi=aimlapi,
             **({"model_info": self._model_info} if self._model_info else {}))
 
     async def stop(self) -> None:

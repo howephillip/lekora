@@ -276,6 +276,7 @@ enum LKAnalyticsText {
     static func provider(_ slug: String) -> String {
         switch slug {
         case "openrouter": return "OpenRouter"
+        case "aimlapi": return "AIML API"
         case "nous": return "Nous Portal"
         case "anthropic": return "Claude"
         case "openai-codex": return "OpenAI Codex"

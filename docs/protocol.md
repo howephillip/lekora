@@ -394,9 +394,10 @@ Plain requests, each answered with `<type>.result` (same `id`):
   - Sent: `{provider, models?}` (`profile_id` set).
   - Answer: `{provider, complete, models: [{id, name?, maker?, maker_name?, created?, context?, input?, output?, cache_read?, free?, reasoning?, vision?, tools? (can use tools; not from OpenRouter, whose list has only those that can)}]}`.
   - Prices are USD per 1M tokens.
-  - For OpenRouter, `models` is the whole tool-capable catalog (`complete: true`); otherwise, details of the given ids where Hermes knows them.
+  - For OpenRouter and AIML API (`aimlapi`), `models` is the whole tool-capable catalog (`complete: true`); otherwise, details of the given ids where Hermes knows them.
+  - AIML API models may also carry `files`, `web_search`, `audio`, `zdr` (bools), `discount` (0…1), `popular` (rank, 1 = most; the list comes popular first), `description` and `max_output`.
 - `models.hosts`
-  - Sent: `{model}`.
+  - Sent: `{model, provider?}` (no `provider`: OpenRouter).
   - Answer: `{model, hosts: [{name, tag, input?, output?, cache_read?, discount?, context?, max_output?, quantization?, uptime?, status (OpenRouter's own number)}], routing: {mode, hosts}}`.
 - `models.routing.set`
   - Sent: `{model, mode: balanced|cheapest|fastest|one|prefer|only|custom, hosts?: [tag…], no_training?: bool}`.
@@ -404,9 +405,13 @@ Plain requests, each answered with `<type>.result` (same `id`):
   - `models.hosts` routing also carries `no_training`, and hosts carry `country`, `privacy_url` and `terms_url`.
   - `custom` keeps a setting made by hand and changes only its `data_collection` (`no_training`).
   - Errors: `INVALID_ROUTING` (no hosts for prefer/only, a new host not serving the model, or `custom` with nothing made by hand) and `UNKNOWN_MODEL`.
-- All three: `UNKNOWN_PROFILE`, and `UNAVAILABLE` when OpenRouter or Hermes couldn't be asked. `models.hosts` and `models.routing.set` without a `model`: `INVALID_MESSAGE`.
+- AIML API (`provider: "aimlapi"` on `models.hosts` and `models.routing.set`):
+  - `models.hosts` answers `{model, provider: "aimlapi", hosts, routing}`. Hosts are AIML's first choice (`default: true`), then fallbacks cheapest first; `tag` is AIML's provider key, `discount` 0, `max_output`, `quantization`, `uptime`, `status`, `country`, `privacy_url` and `terms_url` null. `routing` is `{mode, hosts, no_training, sort?}`.
+  - `models.routing.set` is `{model, provider: "aimlapi", mode: balanced|one, hosts?, no_training?, sort?: price|throughput}`, answered `{mode, hosts, no_training, sort?, backup}`. `balanced` is Automatic (no setting). `one` uses `hosts[0]`; `sort` and `no_training` count only for `opentree` and are dropped otherwise. A model only OpenTree runs sends `one` with `["opentree"]` when either is set, `balanced` when both are default.
+  - A setting made by hand that doesn't fit reads as `mode: "custom"`. `INVALID_ROUTING`: a company that doesn't run the model (a saved one that stopped may stay). `UNKNOWN_MODEL`: not a tool-capable AIML model.
+- All three: `UNKNOWN_PROFILE`, and `UNAVAILABLE` when OpenRouter, AIML API or Hermes couldn't be asked. `models.hosts` and `models.routing.set` without a `model`: `INVALID_MESSAGE`.
 
-`prompt.respond` for a model card also accepts any model from OpenRouter's catalog when the provider is `openrouter`, and `scope`: `session` | `global`. With a scope, the host sends Hermes `/model <id> --provider <slug> --<scope>` under its own message id, waits for Hermes' reply (up to 25 seconds), and `chosen` carries the `scope`. The ack's `status` (since 2026-12-24):
+`prompt.respond` for a model card also accepts any model from OpenRouter's catalog when the provider is `openrouter` (likewise AIML's when it is `aimlapi`), and `scope`: `session` | `global`. With a scope, the host sends Hermes `/model <id> --provider <slug> --<scope>` under its own message id, waits for Hermes' reply (up to 25 seconds), and `chosen` carries the `scope`. The ack's `status` (since 2026-12-24):
 - `needs_confirmation` with `message`: Hermes' own question (price, training on your data, a long chat). `confirmed: true` for the same model, provider and scope answers it; another choice or `cancel` answers it no.
 - `switched`: Hermes said it switched (the Model button's list). A card in the chat gets `chosen`, and its ack also carries `switched: true`.
 - `asked`: Hermes hasn't said anything in time. What it says later shows in the chat, a question as a `confirm` card.
@@ -607,6 +612,7 @@ A group's chat key is `group:<group_id>`; it is used as `profile_id` on every me
 - `chat.send` with `hands_free` may carry `heard`: what of the agent's reply (all its messages of that turn) was actually played when the user cut in; `""`: none of it. Left out when nothing was cut off. Ignored outside a call. The plugin also stops making and sending the voice of replies the user has cut off.
 - `voice.stream`'s last chunk of a part carries `text`, that part's words.
 - `voice.call_model.get` `{}` → `{model, provider}` or `{}` (calls use the main model). `voice.call_model.set` `{model, provider}` → the same (`""` model: back to the main model). Changes only `auxiliary.voice_chat`, backed up first. Errors: `INVALID_REQUEST` (not a model that can answer calls), `UNKNOWN_PROFILE` (a group too: it has no call model), `UNAVAILABLE`.
+  - Both answers carry `aimlapi: true` when the agent has an AIML API key (`AIMLAPI_API_KEY`), and leave it out otherwise. With `provider: "aimlapi"` the model must be in AIML's tool-capable list.
 
 ## 28. Live calls (spec: `live-calls.md`)
 `profile_id` is the agent.

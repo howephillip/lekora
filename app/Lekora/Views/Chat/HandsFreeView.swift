@@ -166,16 +166,16 @@ struct LKCallModelSheet: View {
     @State private var inUse: CallModelData?
     @State private var inUseProblem: String?
     @Environment(\.dismiss) private var dismiss
-    /// OpenRouter's (nil: still on their way, or `failure`).
-    @State private var models: [CatalogModel]?
-    @State private var failure: String?
+    /// OpenRouter's and AIML API's whole lists (not here: still on its way, or in `failures`).
+    @State private var catalogs: [LKCatalogProvider: [CatalogModel]] = [:]
+    @State private var failures: [LKCatalogProvider: String] = [:]
     @State private var problem: String?
     @State private var query = LKModelQuery()
     /// nil: still looking.
     @State private var found: [LKModelSection]?
-    @State private var browsing = false
-    /// From OpenRouter's whole list or a search: asks first, with the price.
-    @State private var confirming: CatalogModel?
+    @State private var browsing: LKCatalogProvider?
+    /// From a whole list or a search: asks first, with the price.
+    @State private var confirming: LKModelChoice?
     /// The model being saved ("" the main one).
     @State private var saving: String?
 
@@ -188,13 +188,21 @@ struct LKCallModelSheet: View {
         return current == model && inUse.provider == provider
     }
 
+    /// AIML API's models are offered when the agent has it (or one already answers its calls).
+    static func providers(_ inUse: CallModelData?) -> [LKCatalogProvider] {
+        inUse?.aimlapi == true || inUse?.provider == "aimlapi" ? [.openRouter, .aiml] : [.openRouter]
+    }
+
+    private var providers: [LKCatalogProvider] { Self.providers(inUse ?? current) }
+
     private struct Asked: Equatable { let query: LKModelQuery; let models: Int }
+    private var listed: Int { catalogs.values.reduce(0) { $0 + $1.count } }
 
     var body: some View {
         // The question and the failure message is on the stack, so it shows over OpenRouter's list too.
         NavigationStack {
             VStack(spacing: 0) {
-                if models != nil {
+                if !catalogs.isEmpty {
                     LKSearchField("Search models", text: $query.search)
                         .padding(.horizontal, LK.Spacing.lg)
                         .padding(.bottom, LK.Spacing.xs)
@@ -208,25 +216,35 @@ struct LKCallModelSheet: View {
             .navigationSubtitle(agentName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .navigationDestination(isPresented: $browsing) {
-                LKOpenRouterBrowser(models: models, problem: failure, current: inUse?.provider == "openrouter" ? inUse?.model : nil, switching: saving,
-                                    retry: { Task { await load() } }) { ask($0) }
+            .navigationDestination(item: $browsing) { provider in
+                LKCatalogBrowser(provider: provider, models: catalogs[provider], problem: failures[provider],
+                                 current: inUse?.provider == provider.rawValue ? inUse?.model : nil, switching: saving,
+                                 retry: { Task { await load(provider) } }) { ask($0, provider) }
             }
-            .task(id: Asked(query: query, models: models?.count ?? 0)) {
-                guard query.isSearching, let models else { return }
-                let query = query
-                let made = await Task.detached(priority: .userInitiated) { LKModelList.catalog(models, query, by: .newest) }.value
+            .task(id: Asked(query: query, models: listed)) {
+                guard query.isSearching, !catalogs.isEmpty else { return }
+                let (query, lists) = (query, providers.compactMap { provider in catalogs[provider].map { (provider, $0) } })
+                let made = await Task.detached(priority: .userInitiated) {
+                    lists.compactMap { provider, models in
+                        LKModelList.catalog(models, query, by: .newest, provider: provider).first.map {
+                            LKModelSection(id: provider.rawValue, title: provider.name, entries: $0.entries)
+                        }
+                    }
+                }.value
                 if !Task.isCancelled { found = made }
             }
         }
-        .task { await load() }
+        .task { await load(.openRouter) }
+        .task(id: providers.contains(.aiml)) {
+            if providers.contains(.aiml), catalogs[.aiml] == nil { await load(.aiml) }
+        }
         .task { await loadInUse() }
-        .alert(confirming.map { "Use \($0.name ?? $0.id) for Calls?" } ?? "",
-               isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }), presenting: confirming) { model in
-            Button("Use for Calls") { save(model.id, provider: "openrouter") }
+        .alert(confirming.map { "Use \($0.model.name ?? $0.model.id) for Calls?" } ?? "",
+               isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }), presenting: confirming) { choice in
+            Button("Use for Calls") { save(choice.model.id, provider: choice.provider) }
             Button("Cancel", role: .cancel) {}
-        } message: { model in
-            Text("\(LKModelText.priceToAskAbout(model)) \(agentName) answers calls with it until you change it.")
+        } message: { choice in
+            Text("\(LKModelText.priceToAskAbout(choice.model)) \(agentName) answers calls with it until you change it.")
         }
         .alert("Couldn't Change the Call Model", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
             Button("OK", role: .cancel) {}
@@ -239,7 +257,7 @@ struct LKCallModelSheet: View {
     private var choices: some View {
         if let inUse {
             if let id = inUse.model, !id.isEmpty {
-                let known = inUse.provider == "openrouter" ? models?.first { $0.id == id } : nil
+                let known = inUse.provider.flatMap(LKCatalogProvider.init(rawValue:)).flatMap { catalogs[$0]?.first { $0.id == id } }
                 LKModelInUseCard(title: "In Use for Calls", model: known ?? CatalogModel(id: id, name: Self.short(id)), from: Self.from(inUse.provider))
             } else {
                 LKModelInUseCard(title: "In Use for Calls", model: CatalogModel(id: "", name: "Main Model"), from: "The same model as chats")
@@ -258,17 +276,25 @@ struct LKCallModelSheet: View {
         if Self.isInUse("", "main", inUse) != true { mainModel }
         LKSectionNote("Calls feel fast when the agent starts talking quickly. A quick model here answers words said in calls; typed chats keep \(agentName)'s main model. Same agent, same voice, same tools.")
         LKSectionTitle("Quick Picks")
-        if let models {
-            ForEach(LKModelList.quickPicks(models).filter { Self.isInUse($0.id, "openrouter", inUse) != true }) { model in
-                row(LKModelEntry(model: model, provider: "openrouter")) { save(model.id, provider: "openrouter") }
+        ForEach(providers, id: \.self) { provider in
+            if providers.count > 1 { LKDayHeader(provider.name) }
+            quickPicks(provider)
+        }
+        if !catalogs.isEmpty { LKSectionNote(LKModelText.legend) }
+    }
+
+    @ViewBuilder
+    private func quickPicks(_ provider: LKCatalogProvider) -> some View {
+        if let models = catalogs[provider] {
+            ForEach(LKModelList.quickPicks(models).filter { Self.isInUse($0.id, provider.rawValue, inUse) != true }) { model in
+                row(LKModelEntry(model: model, provider: provider.rawValue)) { save(model.id, provider: provider.rawValue) }
             }
-            LKModelBrowseCard(count: models.count) { browsing = true }
-            LKSectionNote(LKModelText.legend)
-        } else if let failure {
-            LKEmpty.failed("OpenRouter's List Didn't Load", failure) { Task { await load() } }
+            LKModelBrowseCard(provider: provider, count: models.count) { browsing = provider }
+        } else if let failure = failures[provider] {
+            LKEmpty.failed("\(provider.name)'s List Didn't Load", failure) { Task { await load(provider) } }
                 .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // "OpenRouter's" stays whole
         } else {
-            LKLoading("Loading OpenRouter's models…")
+            LKLoading("Loading \(provider.name)'s models…")
         }
     }
 
@@ -314,7 +340,14 @@ struct LKCallModelSheet: View {
     private var results: some View {
         if let found {
             if found.isEmpty { LKModelsNotFound(query: query) }
-            ForEach(found.first?.entries ?? []) { entry in row(entry, showsMaker: true) { ask(entry.model) } }
+            ForEach(found) { section in
+                if providers.count > 1 { LKDayHeader(section.title) }
+                ForEach(section.entries) { entry in
+                    row(entry, showsMaker: true) {
+                        if let provider = LKCatalogProvider(rawValue: entry.provider) { ask(entry.model, provider) }
+                    }
+                }
+            }
         } else {
             LKLoading("Looking…")
         }
@@ -325,10 +358,14 @@ struct LKCallModelSheet: View {
                    busy: saving == entry.model.id, pick: use)
     }
 
-    private func ask(_ model: CatalogModel) {
+    private func ask(_ model: CatalogModel, _ provider: LKCatalogProvider) {
         guard saving == nil else { return }
         LKKeyboard.dismiss()
-        if Self.isInUse(model.id, "openrouter", inUse) == true { dismiss() } else { confirming = model }
+        if Self.isInUse(model.id, provider.rawValue, inUse) == true {
+            dismiss()
+        } else {
+            confirming = LKModelChoice(model: model, provider: provider.rawValue)
+        }
     }
 
     private func loadInUse() async {
@@ -344,13 +381,14 @@ struct LKCallModelSheet: View {
         }
     }
 
-    private func load() async {
-        failure = nil
+    private func load(_ provider: LKCatalogProvider) async {
+        failures[provider] = nil
         do {
-            let all = LKModelList.chatting(try await gateway.modelCatalog(provider: "openrouter", in: profileId).models)
-            if all.isEmpty { failure = "OpenRouter didn't answer. Try again in a moment." } else { models = all }
+            let result = try await gateway.modelCatalog(provider: provider.rawValue, in: profileId)
+            let all = LKModelList.chatting(result.models)
+            if all.isEmpty { failures[provider] = "\(provider.name) didn't answer. Try again in a moment." } else { catalogs[provider] = all }
         } catch {
-            failure = LKModelText.problem(error)
+            if !Task.isCancelled { failures[provider] = LKModelText.problem(error) }
         }
     }
 

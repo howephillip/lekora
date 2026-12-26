@@ -1,0 +1,1116 @@
+{
+ "note": "A few entries of AIML API's public model list (GET /v1/models), trimmed; descriptions rewritten.",
+ "data": [
+  {
+   "id": "anthropic/claude-opus-5-6",
+   "type": "openai/chat-completions",
+   "info": {
+    "releasedAt": "2026-12-21",
+    "name": "Claude Opus 5.6",
+    "developer": "Anthropic",
+    "contextLength": 1000000,
+    "outputMax": 128000,
+    "isHottest": true,
+    "popularityRank": 7,
+    "zdr": true,
+    "description": "Anthropic's large model for long, careful work."
+   },
+   "capabilities": [
+    "batch",
+    "reasoning",
+    "streaming",
+    "tools",
+    "vision",
+    "web_search"
+   ],
+   "pricing": {
+    "units": [
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "provided",
+      "author": "user",
+      "phase": "inference",
+      "price": 4,
+      "per": 1000000
+     },
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "cache_write",
+      "author": "user",
+      "phase": "inference",
+      "price": 5,
+      "per": 1000000
+     },
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "cache_write_1h",
+      "author": "user",
+      "phase": "inference",
+      "price": 8,
+      "per": 1000000
+     },
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "cached",
+      "author": "user",
+      "phase": "inference",
+      "price": 0.2,
+      "per": 1000000
+     },
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "generated",
+      "author": "model",
+      "phase": "inference",
+      "price": 20,
+      "per": 1000000
+     }
+    ]
+   },
+   "providers": {
+    "primary": "anthropic",
+    "fallback": [
+     {
+      "provider": "opentree",
+      "pricing": {
+       "units": [
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "provided",
+         "author": "user",
+         "phase": "inference",
+         "price": 4.232,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "generated",
+         "author": "model",
+         "phase": "inference",
+         "price": 21.16,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "generated",
+         "author": "model",
+         "phase": "reasoning",
+         "price": 21.16,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "cached",
+         "author": "user",
+         "phase": "inference",
+         "price": 0.2116,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "cache_write",
+         "author": "user",
+         "phase": "inference",
+         "price": 5.29,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "cache_write_1h",
+         "author": "user",
+         "phase": "inference",
+         "price": 8.464,
+         "per": 1000000
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "openai/gpt-5.6-luna",
+   "type": "openai/chat-completions",
+   "info": {
+    "releasedAt": "2026-07-09",
+    "name": "GPT-5.6 Luna",
+    "developer": "Open AI",
+    "contextLength": 1050000,
+    "outputMax": 128000,
+    "isHottest": true,
+    "popularityRank": 19,
+    "zdr": true,
+    "description": "A small, quick OpenAI model."
+   },
+   "capabilities": [
+    "batch",
+    "file_input",
+    "parallel_tool_calls",
+    "reasoning",
+    "streaming",
+    "structured_output",
+    "tools",
+    "vision"
+   ],
+   "pricing": {
+    "units": [
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "provided",
+      "author": "user",
+      "phase": "inference",
+      "price": 0.2,
+      "per": 1000000
+     },
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "generated",
+      "author": "model",
+      "phase": "inference",
+      "price": 1.2,
+      "per": 1000000
+     },
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "generated",
+      "author": "model",
+      "phase": "reasoning",
+      "price": 1.2,
+      "per": 1000000
+     },
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "cached",
+      "author": "user",
+      "phase": "inference",
+      "price": 0.02,
+      "per": 1000000
+     },
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "cache_write",
+      "author": "user",
+      "phase": "inference",
+      "price": 0.25,
+      "per": 1000000
+     }
+    ],
+    "thresholds": [
+     {
+      "from": 0,
+      "units": [
+       {
+        "name": "token",
+        "content": "text",
+        "origin": "provided",
+        "author": "user",
+        "phase": "inference",
+        "price": 0.2,
+        "per": 1000000
+       },
+       {
+        "name": "token",
+        "content": "text",
+        "origin": "generated",
+        "author": "model",
+        "phase": "inference",
+        "price": 1.2,
+        "per": 1000000
+       },
+       {
+        "name": "token",
+        "content": "text",
+        "origin": "generated",
+        "author": "model",
+        "phase": "reasoning",
+        "price": 1.2,
+        "per": 1000000
+       },
+       {
+        "name": "token",
+        "content": "text",
+        "origin": "cached",
+        "author": "user",
+        "phase": "inference",
+        "price": 0.02,
+        "per": 1000000
+       },
+       {
+        "name": "token",
+        "content": "text",
+        "origin": "cache_write",
+        "author": "user",
+        "phase": "inference",
+        "price": 0.25,
+        "per": 1000000
+       }
+      ]
+     },
+     {
+      "from": 272000,
+      "units": [
+       {
+        "name": "token",
+        "content": "text",
+        "origin": "provided",
+        "author": "user",
+        "phase": "inference",
+        "price": 0.4,
+        "per": 1000000
+       },
+       {
+        "name": "token",
+        "content": "text",
+        "origin": "generated",
+        "author": "model",
+        "phase": "inference",
+        "price": 1.8,
+        "per": 1000000
+       },
+       {
+        "name": "token",
+        "content": "text",
+        "origin": "generated",
+        "author": "model",
+        "phase": "reasoning",
+        "price": 1.8,
+        "per": 1000000
+       },
+       {
+        "name": "token",
+        "content": "text",
+        "origin": "cached",
+        "author": "user",
+        "phase": "inference",
+        "price": 0.04,
+        "per": 1000000
+       },
+       {
+        "name": "token",
+        "content": "text",
+        "origin": "cache_write",
+        "author": "user",
+        "phase": "inference",
+        "price": 0.5,
+        "per": 1000000
+       }
+      ]
+     }
+    ]
+   },
+   "providers": {
+    "primary": "openai",
+    "fallback": [
+     {
+      "provider": "opentree",
+      "pricing": {
+       "units": [
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "provided",
+         "author": "user",
+         "phase": "inference",
+         "price": 0.2116,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "generated",
+         "author": "model",
+         "phase": "inference",
+         "price": 1.2696,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "generated",
+         "author": "model",
+         "phase": "reasoning",
+         "price": 1.2696,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "cached",
+         "author": "user",
+         "phase": "inference",
+         "price": 0.02116,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "cache_write",
+         "author": "user",
+         "phase": "inference",
+         "price": 0.2645,
+         "per": 1000000
+        }
+       ],
+       "thresholds": [
+        {
+         "from": 0,
+         "units": [
+          {
+           "name": "token",
+           "content": "text",
+           "origin": "provided",
+           "author": "user",
+           "phase": "inference",
+           "price": 0.2116,
+           "per": 1000000
+          },
+          {
+           "name": "token",
+           "content": "text",
+           "origin": "generated",
+           "author": "model",
+           "phase": "inference",
+           "price": 1.2696,
+           "per": 1000000
+          },
+          {
+           "name": "token",
+           "content": "text",
+           "origin": "generated",
+           "author": "model",
+           "phase": "reasoning",
+           "price": 1.2696,
+           "per": 1000000
+          },
+          {
+           "name": "token",
+           "content": "text",
+           "origin": "cached",
+           "author": "user",
+           "phase": "inference",
+           "price": 0.02116,
+           "per": 1000000
+          },
+          {
+           "name": "token",
+           "content": "text",
+           "origin": "cache_write",
+           "author": "user",
+           "phase": "inference",
+           "price": 0.2645,
+           "per": 1000000
+          }
+         ]
+        },
+        {
+         "from": 272000,
+         "units": [
+          {
+           "name": "token",
+           "content": "text",
+           "origin": "provided",
+           "author": "user",
+           "phase": "inference",
+           "price": 0.4232,
+           "per": 1000000
+          },
+          {
+           "name": "token",
+           "content": "text",
+           "origin": "generated",
+           "author": "model",
+           "phase": "inference",
+           "price": 1.9044,
+           "per": 1000000
+          },
+          {
+           "name": "token",
+           "content": "text",
+           "origin": "generated",
+           "author": "model",
+           "phase": "reasoning",
+           "price": 1.9044,
+           "per": 1000000
+          },
+          {
+           "name": "token",
+           "content": "text",
+           "origin": "cached",
+           "author": "user",
+           "phase": "inference",
+           "price": 0.04232,
+           "per": 1000000
+          },
+          {
+           "name": "token",
+           "content": "text",
+           "origin": "cache_write",
+           "author": "user",
+           "phase": "inference",
+           "price": 0.529,
+           "per": 1000000
+          }
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "z-ai/glm-5.3-flash",
+   "type": "openai/chat-completions",
+   "info": {
+    "releasedAt": "2026-08-26",
+    "name": "GLM 5.3 Flash",
+    "developer": "Zhipu AI",
+    "contextLength": 1048576,
+    "outputMax": 131072,
+    "isHottest": true,
+    "popularityRank": 3,
+    "zdr": true,
+    "description": "A quick model from Z.ai, run by several companies."
+   },
+   "capabilities": [
+    "file_input",
+    "parallel_tool_calls",
+    "reasoning",
+    "streaming",
+    "structured_output",
+    "tools",
+    "vision"
+   ],
+   "pricing": {
+    "units": [
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "provided",
+      "author": "user",
+      "phase": "inference",
+      "price": 0.15,
+      "per": 1000000
+     },
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "generated",
+      "author": "model",
+      "phase": "inference",
+      "price": 0.5,
+      "per": 1000000
+     },
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "cached",
+      "author": "user",
+      "phase": "inference",
+      "price": 0.03,
+      "per": 1000000
+     },
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "generated",
+      "author": "model",
+      "phase": "reasoning",
+      "price": 0.5,
+      "per": 1000000
+     }
+    ]
+   },
+   "providers": {
+    "primary": "zhipu",
+    "fallback": [
+     {
+      "provider": "fiftyx",
+      "pricing": {
+       "units": [
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "provided",
+         "author": "user",
+         "phase": "inference",
+         "price": 0.08,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "cached",
+         "author": "user",
+         "phase": "inference",
+         "price": 0.016,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "generated",
+         "author": "model",
+         "phase": "inference",
+         "price": 0.27,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "generated",
+         "author": "model",
+         "phase": "reasoning",
+         "price": 0.27,
+         "per": 1000000
+        }
+       ]
+      }
+     },
+     {
+      "provider": "relace",
+      "pricing": {
+       "units": [
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "provided",
+         "author": "user",
+         "phase": "inference",
+         "price": 0.0356,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "cached",
+         "author": "user",
+         "phase": "inference",
+         "price": 0.03,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "generated",
+         "author": "model",
+         "phase": "inference",
+         "price": 0.0815,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "generated",
+         "author": "model",
+         "phase": "reasoning",
+         "price": 0.0815,
+         "per": 1000000
+        }
+       ]
+      }
+     },
+     {
+      "provider": "wafer",
+      "pricing": {
+       "units": [
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "provided",
+         "author": "user",
+         "phase": "inference",
+         "price": 0.05,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "cached",
+         "author": "user",
+         "phase": "inference",
+         "price": 0.03,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "generated",
+         "author": "model",
+         "phase": "inference",
+         "price": 0.2,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "generated",
+         "author": "model",
+         "phase": "reasoning",
+         "price": 0.2,
+         "per": 1000000
+        }
+       ]
+      }
+     },
+     {
+      "provider": "opentree",
+      "pricing": {
+       "units": [
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "provided",
+         "author": "user",
+         "phase": "inference",
+         "price": 0.1587,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "generated",
+         "author": "model",
+         "phase": "inference",
+         "price": 0.529,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "cached",
+         "author": "user",
+         "phase": "inference",
+         "price": 0.03174,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "generated",
+         "author": "model",
+         "phase": "reasoning",
+         "price": 0.529,
+         "per": 1000000
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "deepseek/deepseek-v4.1-flash-1214",
+   "type": "openai/chat-completions",
+   "info": {
+    "releasedAt": "2026-12-14",
+    "name": "DeepSeek V4.1 Flash 1214",
+    "developer": "DeepSeek AI",
+    "contextLength": 1048576,
+    "outputMax": 393216,
+    "isHottest": true,
+    "discount_percent_x100": 5500,
+    "zdr": true,
+    "description": "A low-cost DeepSeek model, on sale."
+   },
+   "capabilities": [
+    "reasoning",
+    "streaming",
+    "structured_output",
+    "tools",
+    "vision"
+   ],
+   "pricing": {
+    "units": [
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "provided",
+      "author": "user",
+      "phase": "inference",
+      "price": 0.0675,
+      "per": 1000000
+     },
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "cached",
+      "author": "user",
+      "phase": "inference",
+      "price": 0.00135,
+      "per": 1000000
+     },
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "generated",
+      "author": "model",
+      "phase": "inference",
+      "price": 0.27,
+      "per": 1000000
+     },
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "generated",
+      "author": "model",
+      "phase": "reasoning",
+      "price": 0.27,
+      "per": 1000000
+     }
+    ]
+   },
+   "providers": {
+    "primary": "tencent",
+    "fallback": [
+     {
+      "provider": "opentree",
+      "pricing": {
+       "units": [
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "provided",
+         "author": "user",
+         "phase": "inference",
+         "price": 0.3174,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "cached",
+         "author": "user",
+         "phase": "inference",
+         "price": 0.006348,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "generated",
+         "author": "model",
+         "phase": "inference",
+         "price": 1.2696,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "generated",
+         "author": "model",
+         "phase": "reasoning",
+         "price": 1.2696,
+         "per": 1000000
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "moonshotai/kimi-k3.2-flash",
+   "type": "openai/chat-completions",
+   "info": {
+    "releasedAt": "2026-12-25",
+    "name": "Kimi K3.2 Flash",
+    "developer": "Moonshot",
+    "contextLength": 1048576,
+    "outputMax": 1048576,
+    "zdr": true,
+    "description": "A low-cost Moonshot AI model with one company running it."
+   },
+   "capabilities": [
+    "reasoning",
+    "streaming",
+    "structured_output",
+    "tools",
+    "vision"
+   ],
+   "pricing": {
+    "units": [
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "provided",
+      "author": "user",
+      "phase": "inference",
+      "price": 0.3174,
+      "per": 1000000
+     },
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "cached",
+      "author": "user",
+      "phase": "inference",
+      "price": 0.006348,
+      "per": 1000000
+     },
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "generated",
+      "author": "model",
+      "phase": "inference",
+      "price": 1.2696,
+      "per": 1000000
+     },
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "generated",
+      "author": "model",
+      "phase": "reasoning",
+      "price": 1.2696,
+      "per": 1000000
+     }
+    ]
+   },
+   "providers": {
+    "primary": "opentree",
+    "fallback": []
+   }
+  },
+  {
+   "id": "example/chat-without-tools",
+   "type": "openai/chat-completions",
+   "info": {
+    "name": "No Tools",
+    "developer": "Example",
+    "contextLength": 8000,
+    "releasedAt": "2026-01-01"
+   },
+   "capabilities": [
+    "streaming"
+   ],
+   "pricing": {
+    "units": [
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "provided",
+      "author": "user",
+      "phase": "inference",
+      "price": 4,
+      "per": 1000000
+     },
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "cache_write",
+      "author": "user",
+      "phase": "inference",
+      "price": 5,
+      "per": 1000000
+     },
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "cache_write_1h",
+      "author": "user",
+      "phase": "inference",
+      "price": 8,
+      "per": 1000000
+     },
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "cached",
+      "author": "user",
+      "phase": "inference",
+      "price": 0.2,
+      "per": 1000000
+     },
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "generated",
+      "author": "model",
+      "phase": "inference",
+      "price": 20,
+      "per": 1000000
+     }
+    ]
+   },
+   "providers": {
+    "primary": "aimlapi",
+    "fallback": []
+   }
+  },
+  {
+   "id": "example/picture-maker",
+   "type": "openai/images-generations",
+   "info": {
+    "name": "Picture Maker",
+    "developer": "Example",
+    "releasedAt": "2026-01-01"
+   },
+   "capabilities": [
+    "tools"
+   ],
+   "pricing": {
+    "units": []
+   },
+   "providers": {
+    "primary": "aimlapi",
+    "fallback": []
+   }
+  },
+  {
+   "id": "anthropic/claude-opus-5-6",
+   "type": "anthropic/messages",
+   "info": {
+    "releasedAt": "2026-12-21",
+    "name": "Claude Opus 5.6",
+    "developer": "Anthropic",
+    "contextLength": 1000000,
+    "outputMax": 128000,
+    "isHottest": true,
+    "popularityRank": 7,
+    "zdr": true,
+    "description": "Anthropic's large model for long, careful work."
+   },
+   "capabilities": [
+    "batch",
+    "reasoning",
+    "streaming",
+    "tools",
+    "vision",
+    "web_search"
+   ],
+   "pricing": {
+    "units": [
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "provided",
+      "author": "user",
+      "phase": "inference",
+      "price": 4,
+      "per": 1000000
+     },
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "cache_write",
+      "author": "user",
+      "phase": "inference",
+      "price": 5,
+      "per": 1000000
+     },
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "cache_write_1h",
+      "author": "user",
+      "phase": "inference",
+      "price": 8,
+      "per": 1000000
+     },
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "cached",
+      "author": "user",
+      "phase": "inference",
+      "price": 0.2,
+      "per": 1000000
+     },
+     {
+      "name": "token",
+      "content": "text",
+      "origin": "generated",
+      "author": "model",
+      "phase": "inference",
+      "price": 20,
+      "per": 1000000
+     }
+    ]
+   },
+   "providers": {
+    "primary": "anthropic",
+    "fallback": [
+     {
+      "provider": "opentree",
+      "pricing": {
+       "units": [
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "provided",
+         "author": "user",
+         "phase": "inference",
+         "price": 4.232,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "generated",
+         "author": "model",
+         "phase": "inference",
+         "price": 21.16,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "generated",
+         "author": "model",
+         "phase": "reasoning",
+         "price": 21.16,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "cached",
+         "author": "user",
+         "phase": "inference",
+         "price": 0.2116,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "cache_write",
+         "author": "user",
+         "phase": "inference",
+         "price": 5.29,
+         "per": 1000000
+        },
+        {
+         "name": "token",
+         "content": "text",
+         "origin": "cache_write_1h",
+         "author": "user",
+         "phase": "inference",
+         "price": 8.464,
+         "per": 1000000
+        }
+       ]
+      }
+     }
+    ]
+   }
+  }
+ ]
+}

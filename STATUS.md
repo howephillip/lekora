@@ -1,6 +1,6 @@
 # STATUS
 
-_Last updated: 2026-12-25_
+_Last updated: 2026-12-26_
 
 README rewritten around real situations (2026-12-11): eight scenarios (morning brief and cron jobs, safe automation, planning with groups and artifacts, delegation and the Board, voice, cost and OpenRouter, skills and MCP, offline/Tailscale) with 59 screenshots from `tools/demo_host.py` (a fake Hermes with made-up agents; it now also fakes cron jobs, helpers, groups, skills, MCP and analytics).
 
@@ -20,6 +20,15 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 > **Handoff checked (2026-12-24, new session):** plugin 596 pass, app 306 pass; your instance is up and its plugin files match `main` exactly. Real-Hermes tests: 45 pass. The five approved exceptions that were missing from AGENTS.md (short replies; call model; skills switch; MCP servers; continuing chats) are now in it, at your OK.
 
 **Weekly phone refresh (2026-12-25):** Lekora stops opening on your phone 7 days after it was signed. It's now signed again and installed by itself every Monday and Thursday at 8 PM (Claude's Scheduled list, "Refresh Lekora on my iPhone"; it runs `tools/refresh_phone.sh`, which builds what's on `main`). The Mac has to be awake with the Claude app open, and the iPhone near it. Twice a week, so one missed run doesn't lock you out.
+
+## Built, waiting for your key and phone check: AIML API as a model provider (your ask, 2026-12-26; spec: `docs/model-picker.md`)
+- **OpenRouter:** it can't take an AIML key, so AIML is added to Hermes directly, by Lekora's own plugin. AIML's own add-on couldn't load their full model list, would need installing once per agent, and ignored your choice of company.
+- **Models:** only ones that can use tools and that an agent can run (298 when built). The same screens as OpenRouter: browse, search and filter, prices, a model's page, Who Runs It (Automatic or one company; OpenTree adds Cheapest, Fastest and No Training on My Data), and calls.
+- **To do once:** `hermes lekora aimlapi-key` on the Hermes machine, typed in a real terminal, then restart Hermes. It asks for the key (hidden) and saves it for every agent. It also puts a small AIML file, marked as Lekora's, into each agent's Hermes folder, which `hermes chat` and Board tasks need. A new agent added later needs the command again.
+- **Saved choices** go in each agent's settings under Lekora's own section (`lekora.aimlapi_routing`), backed up first.
+- **Not checked yet (needs your key):** that AIML honors the company choice and the reasoning level, and that tools work on a model you pick. No paid request has been made.
+- **To check on your phone:** Model button › AIML API › All Models; open one; Use This Model; ask the agent to do something that needs a tool.
+- **Not offered by AIML:** "prefer these" or "only these" lists of companies.
 
 ## Built, waiting for your phone check: files open in Lekora, 3D models included (your report, 2026-12-25; spec: `docs/file-viewer.md`)
 - **What was wrong:** the Board handed every file to the iPhone's own preview, and that can't show STL files. The 3D page you once saw in a chat was a web page your agent had written itself.

@@ -215,6 +215,9 @@ class Prompts:
         self.last_warning: Optional[str] = None  # the warning behind a "needs_confirmation" answer
         # Set by the service: whether a model is in OpenRouter's full catalog.
         self.knows_openrouter_model: Callable[[str], bool] = lambda model: False
+        self.knows_aimlapi_model: Callable[[str], bool] = lambda model: False
+        # AIML API's tool-capable ids, without waiting for the network (empty: not loaded yet).
+        self.aimlapi_model_ids: Callable[[], set] = set
         # Set by the service: hands a command to the agent's chat as if typed ("/model … --global").
         self.send_command: Callable[[str, str], Awaitable[Any]] = _no_command
         # Set by the service: the same, under a given message id (Hermes' replies to it come back
@@ -311,7 +314,14 @@ class Prompts:
             listed = [str(m) for m in (p.get("models") or [])]
             # OpenRouter's batch-only models can't chat (openrouter_catalog.can_chat).
             models = [m for m in listed if p["slug"] != "openrouter" or can_chat(m)]
-            row = {"slug": str(p["slug"]), "name": str(p.get("name") or p["slug"]), "models": models,
+            name = str(p.get("name") or p["slug"])
+            if p["slug"] == "aimlapi":
+                # Only models that can call tools, whichever add-on listed them.
+                usable = self._safe(self.aimlapi_model_ids)
+                if usable:
+                    models = [m for m in listed if m in usable]
+                name = "AIML API"
+            row = {"slug": str(p["slug"]), "name": name, "models": models,
                    "is_current": bool(p.get("is_current")),
                    "total_models": int(p.get("total_models") or len(listed)) - (len(listed) - len(models))}
             labels = p.get("model_labels")
@@ -452,6 +462,9 @@ class Prompts:
             # OpenRouter: any tool-capable model from its full catalog, not just Hermes' picks. It may
             # have to be fetched again: off the event loop.
             offered = await asyncio.to_thread(self._safe, lambda: self.knows_openrouter_model(model))
+        if not offered and provider == "aimlapi" and provider in rows and isinstance(model, str):
+            # Likewise AIML API: Hermes lists only some of them.
+            offered = await asyncio.to_thread(self._safe, lambda: self.knows_aimlapi_model(model))
         if not (isinstance(model, str) and model and offered):
             raise PromptError("INVALID_ANSWER", "That model isn't offered here")
         chosen = {"model": model, "provider": provider, "provider_name": rows[provider]["name"]}

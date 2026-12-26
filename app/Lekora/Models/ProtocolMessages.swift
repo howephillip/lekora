@@ -831,7 +831,13 @@ struct LiveStopResult: Codable { let stopped: Bool }
 public struct CallModelData: Codable, Equatable, Sendable {
     public var model: String?
     public var provider: String?
-    public init(model: String? = nil, provider: String? = nil) { self.model = model; self.provider = provider }
+    /// The agent has AIML API, so its models can answer calls too (absent from older plugins).
+    public var aimlapi: Bool?
+    public init(model: String? = nil, provider: String? = nil, aimlapi: Bool? = nil) {
+        self.model = model
+        self.provider = provider
+        self.aimlapi = aimlapi
+    }
 }
 
 // MARK: - MCP servers (docs/mcp.md)
@@ -1092,10 +1098,24 @@ public struct CatalogModel: Codable, Equatable, Hashable, Identifiable, Sendable
     public let free: Bool?
     public let reasoning: Bool?
     public let vision: Bool?
+    // What AIML API says on top (absent for other providers and from older plugins).
+    public let files: Bool?
+    public let web_search: Bool?
+    public let audio: Bool?
+    /// The provider says it doesn't keep what's sent ("zero data retention").
+    public let zdr: Bool?
+    /// A fraction: 0.55 is 55% off.
+    public let discount: Double?
+    /// Its rank by popularity, 1 the most.
+    public let popular: Int?
+    public let description: String?
+    public let max_output: Int?
 
     public init(id: String, name: String? = nil, maker: String? = nil, maker_name: String? = nil, created: Int? = nil,
                 context: Int? = nil, input: Double? = nil, output: Double? = nil, cache_read: Double? = nil,
-                free: Bool? = nil, reasoning: Bool? = nil, vision: Bool? = nil) {
+                free: Bool? = nil, reasoning: Bool? = nil, vision: Bool? = nil, files: Bool? = nil,
+                web_search: Bool? = nil, audio: Bool? = nil, zdr: Bool? = nil, discount: Double? = nil,
+                popular: Int? = nil, description: String? = nil, max_output: Int? = nil) {
         self.id = id
         self.name = name
         self.maker = maker
@@ -1108,6 +1128,14 @@ public struct CatalogModel: Codable, Equatable, Hashable, Identifiable, Sendable
         self.free = free
         self.reasoning = reasoning
         self.vision = vision
+        self.files = files
+        self.web_search = web_search
+        self.audio = audio
+        self.zdr = zdr
+        self.discount = discount
+        self.popular = popular
+        self.description = description
+        self.max_output = max_output
     }
 }
 
@@ -1117,7 +1145,7 @@ public struct CatalogResult: Codable, Equatable {
     public let complete: Bool
 }
 
-/// A company hosting an OpenRouter model.
+/// A company running a model (an OpenRouter host, or one of AIML API's companies).
 public struct ModelHost: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var id: String { tag }
     public let name: String
@@ -1134,6 +1162,8 @@ public struct ModelHost: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var country: String? = nil
     public var privacy_url: String? = nil
     public var terms_url: String? = nil
+    /// AIML API's usual company for the model.
+    public var `default`: Bool? = nil
 }
 
 public struct RoutingChoice: Codable, Equatable, Sendable {
@@ -1143,8 +1173,11 @@ public struct RoutingChoice: Codable, Equatable, Sendable {
     /// OpenRouter only uses hosts that don't store or train on your prompts.
     public let no_training: Bool?
     public let backup: String?
+    /// How AIML's "opentree" picks among its own suppliers: price, throughput, or nil (its default).
+    public let sort: String?
 
-    public init(mode: String, hosts: [String] = [], no_training: Bool? = nil, backup: String? = nil) {
+    public init(mode: String, hosts: [String] = [], no_training: Bool? = nil, backup: String? = nil, sort: String? = nil) {
+        self.sort = sort
         self.mode = mode
         self.hosts = hosts
         self.no_training = no_training
@@ -1156,11 +1189,21 @@ public struct HostsResult: Codable, Equatable {
     public let model: String
     public let hosts: [ModelHost]
     public let routing: RoutingChoice
+    /// Whose hosts these are ("aimlapi"; absent from older plugins).
+    public var provider: String? = nil
 }
 
 struct CatalogRequestData: Codable { let provider: String; let models: [String] }
-struct ModelRequestData: Codable { let model: String }
-struct RoutingRequestData: Codable { let model: String; let mode: String; let hosts: [String]; let no_training: Bool }
+/// `provider` nil: OpenRouter (nothing is sent, as before AIML API).
+struct ModelRequestData: Codable { let model: String; var provider: String? = nil }
+struct RoutingRequestData: Codable {
+    let model: String
+    var provider: String? = nil
+    let mode: String
+    let hosts: [String]
+    let no_training: Bool
+    var sort: String? = nil
+}
 
 // MARK: - Approval and question cards (docs/prompts.md)
 /// An agent asking for permission to do something risky, or asking you a question.

@@ -191,12 +191,16 @@ def setup_cli(parser) -> None:
     devices = sub.add_parser("devices", help="List paired phones, or revoke one")
     devices.add_argument("--revoke", action="append", default=[], metavar="DEVICE_ID",
                          help="Revoke this device so it can no longer connect (repeatable)")
+    sub.add_parser("aimlapi-key", help="Save an AIML API key for every agent (typed hidden)")
     parser.set_defaults(lekora_parser=parser)
 
 
 def handle_cli(args) -> int:
     import sys
     command = getattr(args, "lekora_command", None)
+    if command == "aimlapi-key":
+        from .aimlapi_key import run_aimlapi_key
+        return run_aimlapi_key(sys.stdout)
     if command not in ("pair", "devices"):
         args.lekora_parser.print_help()
         return 0

@@ -1,18 +1,27 @@
 import SwiftUI
 
 // The model picker's sheet (docs/model-picker.md): every model Hermes can switch to, with
-// prices and abilities; OpenRouter's whole tool-capable catalog to browse; and per model,
-// the companies hosting it and which of them OpenRouter may use.
+// prices and abilities; the whole tool-capable catalog of OpenRouter and of AIML API to
+// browse; and per model, the companies running it and which of them may be used.
+
+/// A provider whose whole list can be browsed, with each model's companies to choose from.
+public enum LKCatalogProvider: String, Hashable, Sendable {
+    case openRouter = "openrouter", aiml = "aimlapi"
+    var name: String { self == .aiml ? "AIML API" : "OpenRouter" }
+    /// What `models.hosts` and `models.routing.set` say (nothing for OpenRouter, as before AIML API).
+    var sent: String? { self == .openRouter ? nil : rawValue }
+}
 
 /// Where the picker gets details beyond Hermes' own list.
 public struct LKModelSource {
-    public var catalog: (_ provider: String, _ models: [String]) async throws -> [CatalogModel]
-    public var hosts: (_ model: String) async throws -> HostsResult
-    public var setRouting: (_ model: String, _ mode: String, _ hosts: [String], _ noTraining: Bool) async throws -> RoutingChoice
+    public var catalog: (_ provider: String, _ models: [String]) async throws -> CatalogResult
+    public var hosts: (_ model: String, _ provider: LKCatalogProvider) async throws -> HostsResult
+    public var setRouting: (_ model: String, _ provider: LKCatalogProvider, _ mode: String, _ hosts: [String],
+                            _ noTraining: Bool, _ sort: String?) async throws -> RoutingChoice
 
-    public init(catalog: @escaping (String, [String]) async throws -> [CatalogModel],
-                hosts: @escaping (String) async throws -> HostsResult,
-                setRouting: @escaping (String, String, [String], Bool) async throws -> RoutingChoice) {
+    public init(catalog: @escaping (String, [String]) async throws -> CatalogResult,
+                hosts: @escaping (String, LKCatalogProvider) async throws -> HostsResult,
+                setRouting: @escaping (String, LKCatalogProvider, String, [String], Bool, String?) async throws -> RoutingChoice) {
         self.catalog = catalog
         self.hosts = hosts
         self.setRouting = setRouting
@@ -87,7 +96,25 @@ public enum LKModelText {
             parts.append("Prices are for a million tokens, about 750,000 words: in is what it reads, out is what it writes.")
         }
         if let words = words(model.context) { parts.append("It keeps \(words) of a chat in mind.") }
+        if let words = words(model.max_output) { parts.append("It can write up to \(words) in one reply.") }
         return parts.isEmpty ? "Its price and context aren't known." : parts.joined(separator: " ")
+    }
+
+    /// What AIML API says a model can do, or comes with, in plain words. On the model's page only:
+    /// on cards they crowd out the rest.
+    static func extras(_ model: CatalogModel) -> [(text: String, symbol: String)] {
+        var extras: [(text: String, symbol: String)] = []
+        if model.files == true { extras.append(("Reads Files", "doc")) }
+        if model.web_search == true { extras.append(("Searches the Web", "globe")) }
+        if model.audio == true { extras.append(("Hears Audio", "waveform")) }
+        if model.zdr == true { extras.append(("AIML: Doesn't Keep Your Data", "lock.shield")) }
+        return extras
+    }
+
+    /// "55% Off"
+    static func off(_ discount: Double?) -> String? {
+        guard let discount, discount > 0 else { return nil }
+        return "\(Int((discount * 100).rounded()))% Off"
     }
 
     /// "1M context", "Reasoning", "Reads Images", and Hermes' own label when it says more than the price does.
@@ -97,6 +124,7 @@ public enum LKModelText {
         if let context = context(model.context) { tags.append("\(context) context") }
         if model.reasoning == true { tags.append("Reasoning") }
         if model.vision == true { tags.append("Reads Images") }
+        if let off = off(model.discount) { tags.append(off) }
         return tags
     }
 
@@ -114,7 +142,11 @@ public enum LKModelText {
     }
 
     /// What to do with the hosts, for each way of choosing.
-    static func hostHint(_ mode: String) -> String {
+    static func hostHint(_ mode: String, _ provider: LKCatalogProvider = .openRouter) -> String {
+        if provider == .aiml {
+            return mode == "one" ? "Tap the company to use. AIML's usual one first, then the cheapest."
+                : "AIML's usual one first, then the cheapest."
+        }
         switch mode {
         case "one": return "Tap the host to use. Cheapest first."
         case "prefer": return "Tap hosts in the order to try them. Cheapest first."
@@ -150,8 +182,13 @@ enum LKModelFilter: String, CaseIterable, Identifiable, Sendable {
 }
 
 enum LKModelSort: String, CaseIterable, Identifiable, Sendable {
-    case maker = "By Maker", cheapest = "Cheapest", newest = "Newest", context = "Largest Context"
+    case maker = "By Maker", popular = "Popular", cheapest = "Cheapest", newest = "Newest", context = "Largest Context"
     var id: String { rawValue }
+
+    /// Popular only where the list says which are.
+    static func offered(for models: [CatalogModel]) -> [LKModelSort] {
+        allCases.filter { $0 != .popular || models.contains { $0.popular != nil } }
+    }
 }
 
 /// What's typed and chosen above a list of models.
@@ -197,12 +234,14 @@ struct LKModelSection: Identifiable, Equatable, Sendable {
 
 /// A list that isn't complete yet: say so, rather than "no models".
 enum LKModelGap: Equatable, Sendable {
-    case none, loading(String), failed(String)
+    case none, loading(String), failed(LKCatalogProvider, String)
 
-    /// `catalog`: OpenRouter's list, nil until it came. `loaded`: every provider answered, or failed.
-    static func of(openRouter offered: Bool, catalog: [CatalogModel]?, problem: String?, loaded: Bool) -> LKModelGap {
-        if offered, catalog == nil {
-            return problem.map { .failed($0) } ?? .loading("Still loading OpenRouter's list…")
+    /// `offered`: the providers here with a whole list to come. `loaded`: every provider answered, or failed.
+    static func of(_ offered: [LKCatalogProvider], catalogs: [LKCatalogProvider: [CatalogModel]],
+                   problems: [LKCatalogProvider: String], loaded: Bool) -> LKModelGap {
+        for provider in offered where catalogs[provider] == nil {
+            if let problem = problems[provider] { return .failed(provider, problem) }
+            if provider == .openRouter || !loaded { return .loading("Still loading \(provider.name)'s list…") }
         }
         return loaded ? .none : .loading("Still loading prices…")
     }
@@ -221,6 +260,8 @@ enum LKModelList {
     static func sorted(_ models: [CatalogModel], by sort: LKModelSort) -> [CatalogModel] {
         func cost(_ model: CatalogModel) -> Double { (model.input ?? .infinity) + (model.output ?? .infinity) }
         switch sort {
+        // The ranked ones by rank, then the rest, newest first.
+        case .popular: return models.sorted { ($0.popular ?? .max, -($0.created ?? 0)) < ($1.popular ?? .max, -($1.created ?? 0)) }
         case .cheapest: return models.sorted { cost($0) < cost($1) }
         case .context: return models.sorted { ($0.context ?? 0) > ($1.context ?? 0) }
         // A maker's newest first too: the first few are the ones to choose from.
@@ -235,38 +276,55 @@ enum LKModelList {
             .sorted { $0.models.count != $1.models.count ? $0.models.count > $1.models.count : $0.name < $1.name }
     }
 
-    /// OpenRouter's whole catalog, as asked: by maker, or one list.
-    static func catalog(_ models: [CatalogModel], _ query: LKModelQuery, by sort: LKModelSort) -> [LKModelSection] {
+    /// A provider's whole catalog, as asked: by maker, or one list.
+    static func catalog(_ models: [CatalogModel], _ query: LKModelQuery, by sort: LKModelSort,
+                        provider: LKCatalogProvider = .openRouter) -> [LKModelSection] {
         let found = sorted(filter(chatting(models), query), by: sort)
         guard !found.isEmpty else { return [] }
+        let slug = provider.rawValue
         guard sort == .maker else {
-            return [LKModelSection(id: sort.rawValue, title: sort.rawValue, entries: entries(found, provider: "openrouter"))]
+            return [LKModelSection(id: sort.rawValue, title: sort.rawValue, entries: entries(found, provider: slug))]
         }
-        return byMaker(found).map { LKModelSection(id: $0.name, title: $0.name, entries: entries($0.models, provider: "openrouter")) }
+        return byMaker(found).map { LKModelSection(id: $0.name, title: $0.name, entries: entries($0.models, provider: slug)) }
     }
 
     /// Hermes' list: the current provider first, without the model in use (it's at the top of the page).
-    /// Searching or filtering looks in OpenRouter's whole catalog too, and shows the one in use where it is.
-    static func picker(_ providers: [PromptCard.ModelProvider], details: [String: [String: CatalogModel]], catalog: [CatalogModel],
+    /// Searching or filtering looks in the whole catalogs too, and shows the one in use where it is.
+    /// `catalogs`: the providers with a whole list (empty if it didn't load). Without one, AIML API is
+    /// a provider like any other (older plugins).
+    static func picker(_ providers: [PromptCard.ModelProvider], details: [String: [String: CatalogModel]],
+                       catalogs: [LKCatalogProvider: [CatalogModel]],
                        currentModel: String?, currentProvider: String?, _ query: LKModelQuery) -> [LKModelSection] {
+        let ordered = providers.filter(\.isCurrent) + providers.filter({ !$0.isCurrent })
+        /// OpenRouter, or a provider whose whole list the plugin has.
+        func whole(_ slug: String) -> LKCatalogProvider? {
+            guard let provider = LKCatalogProvider(rawValue: slug) else { return nil }
+            return provider == .openRouter || catalogs[provider] != nil ? provider : nil
+        }
         var sections: [LKModelSection] = []
-        for provider in providers.filter(\.isCurrent) + providers.filter({ !$0.isCurrent }) {
+        for provider in ordered {
+            // AIML API: only the models that can use tools, which its catalog holds.
+            let tools = provider.slug == LKCatalogProvider.aiml.rawValue ? Set((catalogs[.aiml] ?? []).map(\.id)) : []
             let models = provider.models
                 .filter { provider.slug != "openrouter" || canChat($0) }
+                .filter { tools.isEmpty || tools.contains($0) }
                 .filter { query.isActive || !(provider.slug == currentProvider && $0 == currentModel) }
                 .map { details[provider.slug]?[$0] ?? CatalogModel(id: $0) }
                 .filter { query.keeps($0, provider: provider.name, label: provider.modelLabels?[$0.id]) }
-            guard !models.isEmpty || (provider.slug == "openrouter" && !query.isActive) else { continue }
-            let more = !query.isActive && provider.slug != "openrouter" && provider.totalModels > provider.models.count
+            guard !models.isEmpty || (whole(provider.slug) != nil && !query.isActive) else { continue }
+            let more = !query.isActive && whole(provider.slug) == nil && provider.totalModels > provider.models.count
             sections.append(LKModelSection(id: provider.slug, title: provider.name,
                                            entries: entries(models, provider: provider.slug, labels: provider.modelLabels),
                                            note: more ? "Hermes lists \(provider.models.count) of \(provider.name)'s \(provider.totalModels) models." : nil))
         }
-        if query.isActive, let picks = providers.first(where: { $0.slug == "openrouter" }) {
-            let listed = Set(picks.models)
-            let rest = sorted(chatting(catalog).filter { !listed.contains($0.id) && query.keeps($0) }, by: .newest)
+        guard query.isActive else { return sections }
+        for row in ordered {
+            guard let provider = whole(row.slug) else { continue }
+            let listed = Set(row.models)
+            let rest = sorted(chatting(catalogs[provider] ?? []).filter { !listed.contains($0.id) && query.keeps($0) }, by: .newest)
             if !rest.isEmpty {
-                sections.append(LKModelSection(id: "openrouter more", title: "More on OpenRouter", entries: entries(rest, provider: "openrouter")))
+                sections.append(LKModelSection(id: "\(row.slug) more", title: "More on \(provider.name)",
+                                               entries: entries(rest, provider: row.slug)))
             }
         }
         return sections
@@ -298,9 +356,11 @@ struct LKModelPickerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var query = LKModelQuery()
     @State private var details: [String: [String: CatalogModel]] = [:]   // provider -> model id -> details
-    /// OpenRouter's whole catalog (nil: still on its way, or `catalogProblem`).
-    @State private var openRouter: [CatalogModel]?
-    @State private var catalogProblem: String?
+    /// The whole catalogs that came (not here: still on its way, or in `problems`).
+    @State private var catalogs: [LKCatalogProvider: [CatalogModel]] = [:]
+    @State private var problems: [LKCatalogProvider: String] = [:]
+    /// The plugin only knows the models Hermes lists (before AIML API's catalog).
+    @State private var plain: Set<LKCatalogProvider> = []
     /// Every provider's details came, or failed.
     @State private var loaded = false
     @State private var sections: [LKModelSection]?
@@ -319,12 +379,26 @@ struct LKModelPickerSheet: View {
     private var providers: [PromptCard.ModelProvider] { card.providers ?? [] }
 
     /// The list is made again when one of these changes.
-    private struct Shown: Equatable { let query: LKModelQuery; let details: Int; let catalog: Int }
-    private var shown: Shown { Shown(query: query, details: details.count, catalog: openRouter?.count ?? 0) }
+    private struct Shown: Equatable { let query: LKModelQuery; let details: Int; let catalogs: Int; let problems: Int }
+    private var shown: Shown { Shown(query: query, details: details.count, catalogs: catalogs.count, problems: problems.count) }
 
     private var gap: LKModelGap {
         guard actions.models != nil else { return .none }
-        return .of(openRouter: providers.contains { $0.slug == "openrouter" }, catalog: openRouter, problem: catalogProblem, loaded: loaded)
+        let offered = providers.compactMap { LKCatalogProvider(rawValue: $0.slug) }.filter { !plain.contains($0) }
+        return .of(offered, catalogs: catalogs, problems: problems, loaded: loaded)
+    }
+
+    /// The catalogs for the list: one that didn't load is there, empty, so it can be opened and tried again.
+    private var known: [LKCatalogProvider: [CatalogModel]] {
+        var known = catalogs
+        for provider in problems.keys where known[provider] == nil { known[provider] = [] }
+        return known
+    }
+
+    /// Where a model's companies can be chosen: OpenRouter, and AIML API once its catalog came.
+    private func advanced(_ slug: String) -> LKCatalogProvider? {
+        guard actions.models != nil, let provider = LKCatalogProvider(rawValue: slug) else { return nil }
+        return provider == .openRouter || catalogs[provider] != nil ? provider : nil
     }
 
     var body: some View {
@@ -339,15 +413,16 @@ struct LKModelPickerSheet: View {
                 #endif
                 .navigationDestination(for: LKModelRoute.self) { route in
                     switch route {
-                    case .browse:
-                        LKOpenRouterBrowser(models: openRouter, problem: catalogProblem,
-                                            current: card.currentProvider == "openrouter" ? card.currentModel : nil,
-                                            switching: switching, retry: { Task { await loadDetails(of: "openrouter") } },
-                                            choose: { ask($0, "openrouter") })
-                    case .detail(let model):
-                        LKModelDetail(model: model, isCurrent: card.currentProvider == "openrouter" && model.id == card.currentModel, actions: actions,
+                    case .browse(let provider):
+                        LKCatalogBrowser(provider: provider, models: catalogs[provider], problem: problems[provider],
+                                         current: card.currentProvider == provider.rawValue ? card.currentModel : nil,
+                                         switching: switching, retry: { Task { await loadDetails(of: provider.rawValue) } },
+                                         choose: { ask($0, provider.rawValue) })
+                    case .detail(let model, let provider):
+                        LKModelDetail(model: model, provider: provider,
+                                      isCurrent: card.currentProvider == provider.rawValue && model.id == card.currentModel, actions: actions,
                                       agentName: agentName,
-                                      pick: { scope in pick(model.id, "openrouter", confirmed: false, scope: scope) },
+                                      pick: { scope in pick(model.id, provider.rawValue, confirmed: false, scope: scope) },
                                       switching: switching)
                     }
                 }
@@ -378,14 +453,12 @@ struct LKModelPickerSheet: View {
                presenting: confirming) { choice in
             Button("This Chat Only") { pick(choice.model.id, choice.provider, confirmed: false, scope: "session") }
             Button("Always Use for \(agentName)") { pick(choice.model.id, choice.provider, confirmed: false, scope: "global") }
-            if choice.provider == "openrouter", actions.models != nil {
-                Button("Advanced…") { path.append(.detail(choice.model)) }
+            if let provider = advanced(choice.provider) {
+                Button("Advanced…") { path.append(.detail(choice.model, provider)) }
             }
             Button("Cancel", role: .cancel) {}
         } message: { choice in
-            Text(choice.provider == "openrouter"
-                 ? "This chat only, until you start a new one, or saved as \(agentName)'s model from now on (other agents keep theirs). Advanced lets you choose which companies host it, and whether they may train on your data."
-                 : "This chat only, until you start a new one, or saved as \(agentName)'s model from now on (other agents keep theirs).")
+            Text(Self.howLong(agentName, advanced: advanced(choice.provider)))
         }
     }
 
@@ -396,7 +469,7 @@ struct LKModelPickerSheet: View {
             LKSearchField("Search models", text: $query.search)
                 .padding(.horizontal, LK.Spacing.lg)
                 .padding(.bottom, LK.Spacing.xs)
-            LKModelFilterBar(filters: $query.filters, models: details.values.flatMap(\.values) + (openRouter ?? []),
+            LKModelFilterBar(filters: $query.filters, models: details.values.flatMap(\.values) + catalogs.values.flatMap { $0 },
                              labels: providers.flatMap { ($0.modelLabels ?? [:]).values })
             LKPage(spacing: LK.Spacing.sm) {
                 if !query.isActive { inUse }
@@ -406,9 +479,11 @@ struct LKModelPickerSheet: View {
                     }
                     ForEach(sections) { section in
                         LKSectionTitle(section.title, count: section.entries.isEmpty ? nil : section.entries.count)
-                        if section.id == "openrouter", actions.models != nil, !query.isActive {
-                            browseCard
-                            if !section.entries.isEmpty { LKDayHeader("Hermes' Picks") }
+                        if !query.isActive, actions.models != nil, let provider = LKCatalogProvider(rawValue: section.id),
+                           provider == .openRouter || known[provider] != nil {
+                            LKModelBrowseCard(provider: provider, count: catalogs[provider]?.count) { open(.browse(provider)) }
+                            // AIML API's list from Hermes is its most popular first.
+                            if !section.entries.isEmpty { LKDayHeader(provider == .aiml ? "Popular" : "Hermes' Picks") }
                         }
                         LKModelSectionRows(section: section, all: query.isSearching || sections.count == 1, expanded: $expanded) { entry in
                             LKModelRow(entry, isCurrent: entry.provider == card.currentProvider && entry.model.id == card.currentModel,
@@ -425,10 +500,10 @@ struct LKModelPickerSheet: View {
             if active { dropPricesMessage() }
         }
         .task(id: shown) {
-            let (providers, details, catalog, query) = (providers, details, openRouter ?? [], query)
+            let (providers, details, catalogs, query) = (providers, details, known, query)
             let (model, provider) = (card.currentModel, card.currentProvider)
             let made = await Task.detached(priority: .userInitiated) {
-                LKModelList.picker(providers, details: details, catalog: catalog, currentModel: model, currentProvider: provider, query)
+                LKModelList.picker(providers, details: details, catalogs: catalogs, currentModel: model, currentProvider: provider, query)
             }.value
             if !Task.isCancelled { sections = made }
         }
@@ -440,8 +515,8 @@ struct LKModelPickerSheet: View {
         switch gap {
         case .none: EmptyView()
         case .loading(let words): LKLoading(words)
-        case .failed(let reason):
-            LKEmpty.failed("OpenRouter's List Didn't Load", reason) { Task { await loadDetails(of: "openrouter") } }
+        case .failed(let provider, let reason):
+            LKEmpty.failed("\(provider.name)'s List Didn't Load", reason) { Task { await loadDetails(of: provider.rawValue) } }
                 .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // "OpenRouter's" stays whole
         }
     }
@@ -453,12 +528,19 @@ struct LKModelPickerSheet: View {
             let model = details[slug]?[id] ?? CatalogModel(id: id)
             LKModelInUseCard(model: model, from: providers.first { $0.slug == slug }?.name ?? card.currentProvider,
                              busy: switching == id, pick: { ask(model, slug) },
-                             advanced: slug == "openrouter" && actions.models != nil ? { open(.detail(model)) } : nil)
+                             advancedTitle: slug == "aimlapi" ? "Who Runs It" : "Hosts and Privacy",
+                             advanced: advanced(slug).map { provider in { open(.detail(model, provider)) } })
         }
     }
 
-    private var browseCard: some View {
-        LKModelBrowseCard(count: openRouter?.count) { open(.browse) }
+    /// Under "Use …?": what the two choices mean, and what Advanced is for.
+    static func howLong(_ agentName: String, advanced: LKCatalogProvider?) -> String {
+        let base = "This chat only, until you start a new one, or saved as \(agentName)'s model from now on (other agents keep theirs)."
+        switch advanced {
+        case .openRouter?: return base + " Advanced lets you choose which companies host it, and whether they may train on your data."
+        case .aiml?: return base + " Advanced lets you choose which company runs it."
+        case nil: return base
+        }
     }
 
     private func open(_ route: LKModelRoute) {
@@ -495,21 +577,25 @@ struct LKModelPickerSheet: View {
     @discardableResult
     private func loadDetails(of slug: String) async -> Bool {
         guard let source = actions.models, let provider = providers.first(where: { $0.slug == slug }) else { return false }
-        if slug == "openrouter" { catalogProblem = nil }
+        let catalog = LKCatalogProvider(rawValue: slug)
+        if let catalog { problems[catalog] = nil }
         do {
-            var models = try await source.catalog(slug, provider.models)
-            if slug == "openrouter" {
+            let result = try await source.catalog(slug, provider.models)
+            var models = result.models
+            if let catalog, catalog == .aiml, !result.complete {
+                plain.insert(catalog)  // an older plugin: a provider like any other
+            } else if let catalog {
                 models = LKModelList.chatting(models)
                 guard !models.isEmpty else {
-                    catalogProblem = "OpenRouter didn't answer. Try again in a moment."
+                    problems[catalog] = "\(catalog.name) didn't answer. Try again in a moment."
                     return false
                 }
-                openRouter = models
+                catalogs[catalog] = models
             }
             details[slug] = Dictionary(models.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             return true
         } catch {
-            if slug == "openrouter" { catalogProblem = LKModelText.problem(error) }
+            if let catalog { problems[catalog] = LKModelText.problem(error) }
             return false
         }
     }
@@ -640,8 +726,8 @@ struct LKModelButtonSheet: View {
 }
 
 enum LKModelRoute: Hashable {
-    case browse
-    case detail(CatalogModel)
+    case browse(LKCatalogProvider)
+    case detail(CatalogModel, LKCatalogProvider)
 }
 
 struct LKModelChoice: Equatable {
@@ -738,7 +824,8 @@ struct LKModelInUseCard: View {
     let from: String?
     var busy = false
     var pick: (() -> Void)?
-    /// Its hosts and privacy (OpenRouter).
+    var advancedTitle = "Hosts and Privacy"
+    /// Its hosts and privacy (OpenRouter), or who runs it (AIML API).
     var advanced: (() -> Void)?
 
     var body: some View {
@@ -752,7 +839,7 @@ struct LKModelInUseCard: View {
                 words.accessibilityElement(children: .combine)
             }
             if let advanced {
-                LKPillButton("Hosts and Privacy", systemImage: "slider.horizontal.3", action: advanced)
+                LKPillButton(advancedTitle, systemImage: "slider.horizontal.3", action: advanced)
             }
         }
         .lkSoftCard(padding: 16, tint: LK.Palette.accent)
@@ -777,6 +864,7 @@ struct LKModelInUseCard: View {
 
 /// "All 412 OpenRouter Models ›"
 struct LKModelBrowseCard: View {
+    var provider: LKCatalogProvider = .openRouter
     let count: Int?
     let action: () -> Void
 
@@ -784,7 +872,7 @@ struct LKModelBrowseCard: View {
         Button(action: action) {
             HStack(spacing: LK.Spacing.md) {
                 Image(systemName: "square.grid.2x2.fill").foregroundStyle(LK.Palette.accent).accessibilityHidden(true)
-                Text(count.map { "All \($0) OpenRouter Models" } ?? "All OpenRouter Models")
+                Text(count.map { "All \($0) \(provider.name) Models" } ?? "All \(provider.name) Models")
                     .font(LK.Typography.headline).foregroundStyle(.primary).multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
@@ -866,9 +954,10 @@ struct LKModelsNotFound: View {
     }
 }
 
-// MARK: - OpenRouter's whole catalog
+// MARK: - A provider's whole catalog
 
-struct LKOpenRouterBrowser: View {
+struct LKCatalogBrowser: View {
+    var provider: LKCatalogProvider = .openRouter
     /// nil: still on its way, or `problem`.
     let models: [CatalogModel]?
     var problem: String?
@@ -893,7 +982,7 @@ struct LKOpenRouterBrowser: View {
             }
             LKPage(spacing: LK.Spacing.sm) {
                 if models == nil, let problem {
-                    LKEmpty.failed("OpenRouter's List Didn't Load", problem, retry: retry)
+                    LKEmpty.failed("\(provider.name)'s List Didn't Load", problem, retry: retry)
                         .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // "OpenRouter's" stays whole
                 } else if let sections, models != nil {
                     if sections.isEmpty { LKModelsNotFound(query: query) }
@@ -909,21 +998,21 @@ struct LKOpenRouterBrowser: View {
                     }
                     if !sections.isEmpty { LKSectionNote(LKModelText.legend).padding(.top, LK.Spacing.sm) }
                 } else {
-                    LKLoading("Loading OpenRouter's models…")
+                    LKLoading("Loading \(provider.name)'s models…")
                 }
             }
             .id(sort)  // another order starts at its top
         }
         .background(LK.Canvas.page.ignoresSafeArea())
-        .navigationTitle("OpenRouter")
+        .navigationTitle(provider.name)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .task(id: Asked(query: query, sort: sort, models: models?.count ?? 0)) {
             guard let models else { return }
-            let (query, sort) = (query, sort)
+            let (query, sort, provider) = (query, sort, provider)
             // Off the main thread, so typing stays smooth with hundreds of models.
-            let made = await Task.detached(priority: .userInitiated) { LKModelList.catalog(models, query, by: sort) }.value
+            let made = await Task.detached(priority: .userInitiated) { LKModelList.catalog(models, query, by: sort, provider: provider) }.value
             if !Task.isCancelled { sections = made }
         }
     }
@@ -931,7 +1020,7 @@ struct LKOpenRouterBrowser: View {
     private var sortMenu: some View {
         Menu {
             Picker("Sort", selection: $sort) {
-                ForEach(LKModelSort.allCases) { Text($0.rawValue).tag($0) }
+                ForEach(LKModelSort.offered(for: models ?? [])) { Text($0.rawValue).tag($0) }
             }
         } label: {
             LKPillLabel(sort.rawValue, systemImage: "arrow.up.arrow.down")
@@ -945,22 +1034,50 @@ struct LKOpenRouterBrowser: View {
 
 /// What's chosen on a model's page, and what's saved in Hermes (pure, tested in ModelBrowserTests).
 struct LKRoutingDraft: Equatable {
+    /// AIML API's company that is itself a go-between, with choices of its own.
+    static let opentree = "opentree"
+
+    let provider: LKCatalogProvider
     private(set) var saved: RoutingChoice
     private(set) var mode: String
     var hosts: [String]
     var noTraining: Bool
+    /// How opentree picks: price, throughput, or nil (its default).
+    var sort: String?
 
-    init(_ saved: RoutingChoice = RoutingChoice(mode: "balanced")) {
+    init(_ saved: RoutingChoice = RoutingChoice(mode: "balanced"), provider: LKCatalogProvider = .openRouter) {
+        self.provider = provider
         self.saved = saved
         mode = saved.mode
         hosts = saved.hosts
         noTraining = saved.no_training ?? false
+        sort = saved.sort
     }
 
     var picksHosts: Bool { mode == "one" || mode == "only" || mode == "prefer" }
     var savedNoTraining: Bool { saved.no_training ?? false }
-    var changed: Bool { mode != saved.mode || (picksHosts && hosts != saved.hosts) || noTraining != savedNoTraining }
+    var opentreeChosen: Bool { provider == .aiml && mode == "one" && hosts == [Self.opentree] }
+    /// What would be saved. On AIML API, No Training and the sort only go with opentree (kept here
+    /// meanwhile, for coming back to it).
+    var wantedNoTraining: Bool { provider == .openRouter || mode == "custom" || opentreeChosen ? noTraining : false }
+    var wantedSort: String? { opentreeChosen || mode == "custom" ? sort : nil }
+    var changed: Bool {
+        mode != saved.mode || (picksHosts && hosts != saved.hosts) || wantedNoTraining != savedNoTraining || wantedSort != saved.sort
+    }
     var canSave: Bool { !picksHosts || !hosts.isEmpty }
+
+    /// opentree is the only company running the model: there's no company to pick, only its choices.
+    /// Its defaults need no setting at all.
+    mutating func onlyOpentree(sort new: String?, noTraining wanted: Bool) {
+        (sort, noTraining) = (new, wanted)
+        if new == saved.sort && wanted == savedNoTraining {
+            (mode, hosts) = (saved.mode, saved.hosts)
+        } else if new == nil && !wanted {
+            (mode, hosts) = ("balanced", [])
+        } else {
+            (mode, hosts) = ("one", [Self.opentree])
+        }
+    }
 
     mutating func choose(mode new: String) {
         guard new != mode else { return }
@@ -992,8 +1109,9 @@ struct LKRoutingDraft: Equatable {
                      then next: (RoutingChoice) -> Void) async -> String? {
         let wanted = draft.wrappedValue
         do {
-            let result = try await source.setRouting(model, wanted.mode, wanted.picksHosts ? wanted.hosts : [], wanted.noTraining)
-            draft.wrappedValue = LKRoutingDraft(result)  // as Hermes has it now ("Only" one host is "One Host")
+            let result = try await source.setRouting(model, wanted.provider, wanted.mode, wanted.picksHosts ? wanted.hosts : [],
+                                                     wanted.wantedNoTraining, wanted.wantedSort)
+            draft.wrappedValue = LKRoutingDraft(result, provider: wanted.provider)  // as Hermes has it now ("Only" one host is "One Host")
             next(result)
             return nil
         } catch {
@@ -1012,6 +1130,7 @@ struct LKRoutingDraft: Equatable {
 
 struct LKModelDetail: View {
     let model: CatalogModel
+    var provider: LKCatalogProvider = .openRouter
     let isCurrent: Bool
     let actions: LKPromptActions
     var agentName = "this agent"
@@ -1043,6 +1162,25 @@ struct LKModelDetail: View {
         ("only", "Only These", "Only the hosts you pick; fails if none are available."),
     ]
 
+    static let aimlModes: [(value: String, title: String, detail: String)] = [
+        ("balanced", "Automatic", "AIML API picks the company, and switches to another if one is down."),
+        ("one", "One Company", "Only the company you pick below. If it's down, there's no switching to another."),
+    ]
+
+    static let opentreeSorts: [(value: String?, title: String, detail: String)] = [
+        (nil, "Balanced", "It chooses the way it normally does."),
+        ("price", "Cheapest", "It goes for the lowest price."),
+        ("throughput", "Fastest", "It goes for the highest speed."),
+    ]
+
+    /// One company runs it, and the setting can't mean anything else: no choosing, just who it is.
+    static func onlyCompany(_ hosts: [ModelHost], _ saved: RoutingChoice) -> ModelHost? {
+        guard hosts.count == 1, let only = hosts.first else { return nil }
+        return saved.mode == "balanced" || (saved.mode == "one" && saved.hosts == [only.tag]) ? only : nil
+    }
+
+    private var modes: [(value: String, title: String, detail: String)] { provider == .aiml ? Self.aimlModes : Self.modes }
+
     private var changed: Bool { hosts != nil && draft.changed }
 
     var body: some View {
@@ -1050,10 +1188,15 @@ struct LKModelDetail: View {
             LKModelHeader(model: model, isCurrent: isCurrent, busy: switching == model.id, agentName: agentName) { scope in
                 if changed { leaving = .use(scope: scope) } else { pick(scope) }
             }
+            if let about = model.description, !about.isEmpty { LKModelAbout(text: about) }
             if let hosts {
                 Group {
-                    routing
-                    hostList(hosts)
+                    if provider == .aiml {
+                        companies(hosts)
+                    } else {
+                        routing
+                        hostList(hosts)
+                    }
                 }
                 .disabled(saving)
             } else if let failure {
@@ -1062,7 +1205,7 @@ struct LKModelDetail: View {
                     Task { await load() }
                 }
             } else {
-                LKLoading("Asking OpenRouter who runs it…")
+                LKLoading("Asking \(provider.name) who runs it…")
             }
         }
         // Pinned at the bottom, so it's at hand after picking hosts further down.
@@ -1088,6 +1231,7 @@ struct LKModelDetail: View {
         }
         .sensoryFeedback(.selection, trigger: draft.mode)
         .sensoryFeedback(.selection, trigger: draft.hosts)
+        .sensoryFeedback(.selection, trigger: draft.sort)
         .navigationTitle(model.maker_name ?? "Model")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -1126,7 +1270,7 @@ struct LKModelDetail: View {
     }
 
     private var unsaved: String {
-        let what = draft.noTraining && !draft.savedNoTraining ? "No Training on My Data isn't on until you save it."
+        let what = draft.wantedNoTraining && !draft.savedNoTraining ? "No Training on My Data isn't on until you save it."
             : "You changed who runs this model, and it isn't saved."
         return what + " " + (draft.canSave ? "Saving changes \(whatSavingChanges)" : "To save it, pick a host first.")
     }
@@ -1136,28 +1280,101 @@ struct LKModelDetail: View {
     @ViewBuilder
     private var routing: some View {
         LKSectionTitle("Who Runs It")
+        modeCard("OpenRouter sends your messages to one of the companies below, its hosts. How should it choose?")
+        LKRowsCard {
+            LKToggleRow("No Training on My Data", "hand.raised",
+                        words: "OpenRouter skips hosts that store or train on your prompts. Its public data doesn't say which ones, so all of them still show below.",
+                        isOn: $draft.noTraining)
+        }
+        savedNote
+    }
+
+    /// The ways of choosing, as chips, with what the chosen one means.
+    private func modeCard(_ question: String) -> some View {
         VStack(alignment: .leading, spacing: LK.Spacing.sm) {
-            Text("OpenRouter sends your messages to one of the companies below, its hosts. How should it choose?")
+            Text(question)
                 .font(LK.Typography.subheadline).foregroundStyle(.secondary)
             LKFlow(spacing: 6, lineSpacing: 0) {
-                ForEach(Self.modes, id: \.value) { choice in
+                ForEach(modes, id: \.value) { choice in
                     LKChip(title: choice.title, fill: LK.Canvas.page, selected: draft.mode == choice.value) { draft.choose(mode: choice.value) }
                 }
                 if draft.saved.mode == "custom" {
                     LKChip(title: "Custom", fill: LK.Canvas.page, selected: draft.mode == "custom") { draft.choose(mode: "custom") }
                 }
             }
-            Text(Self.modes.first { $0.value == draft.mode }?.detail ?? "Set by hand in Hermes' config. No Training on My Data is the only part changed here.")
+            Text(modes.first { $0.value == draft.mode }?.detail
+                 ?? (provider == .aiml ? "Set by hand in Hermes' config. Saving another choice here replaces it."
+                     : "Set by hand in Hermes' config. No Training on My Data is the only part changed here."))
                 .font(LK.Typography.body.weight(.medium))
                 .dynamicTypeSize(...DynamicTypeSize.accessibility3)  // "OpenRouter" stays whole
                 .fixedSize(horizontal: false, vertical: true)
         }
         .lkSoftCard(padding: 16)
+    }
+
+    // MARK: AIML API's companies
+
+    /// Who runs it: AIML picks (and switches if one is down), or one company; opentree has choices of its own.
+    @ViewBuilder
+    private func companies(_ hosts: [ModelHost]) -> some View {
+        LKSectionTitle("Who Runs It")
+        if let only = Self.onlyCompany(hosts, draft.saved) {
+            Text("\(only.name) is the only company running this model.")
+                .font(LK.Typography.body)
+                .fixedSize(horizontal: false, vertical: true)
+                .lkSoftCard(padding: 16)
+            LKRowsCard { hostWords(only, position: nil, chooses: false).accessibilityElement(children: .combine) }
+            if only.tag == LKRoutingDraft.opentree {
+                opentreeChoices(only.name, alone: true)
+                savedNote
+            }
+        } else if hosts.isEmpty && draft.saved.mode == "balanced" {
+            Text("AIML API lists no company for this model.")
+                .font(LK.Typography.subheadline).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .lkSoftCard(padding: 16)
+        } else {
+            modeCard("AIML API sends your messages to one of the companies below. How should it choose?")
+            hostList(hosts)
+            if draft.opentreeChosen {
+                opentreeChoices(hosts.first { $0.tag == LKRoutingDraft.opentree }?.name ?? LKRoutingDraft.opentree, alone: false)
+            }
+            savedNote
+        }
+    }
+
+    /// opentree picks among suppliers of its own, which AIML API doesn't name.
+    @ViewBuilder
+    private func opentreeChoices(_ name: String, alone: Bool) -> some View {
+        let set = { (sort: String?, noTraining: Bool) in
+            if alone {
+                draft.onlyOpentree(sort: sort, noTraining: noTraining)
+            } else {
+                (draft.sort, draft.noTraining) = (sort, noTraining)
+            }
+        }
+        LKSectionTitle("\(name)'s Choices")
+        VStack(alignment: .leading, spacing: LK.Spacing.sm) {
+            Text("\(name) is a go-between with suppliers of its own. How should it choose among them?")
+                .font(LK.Typography.subheadline).foregroundStyle(.secondary)
+            LKFlow(spacing: 6, lineSpacing: 0) {
+                ForEach(Self.opentreeSorts, id: \.title) { choice in
+                    LKChip(title: choice.title, fill: LK.Canvas.page, selected: draft.sort == choice.value) { set(choice.value, draft.noTraining) }
+                }
+            }
+            Text(Self.opentreeSorts.first { $0.value == draft.sort }?.detail ?? "")
+                .font(LK.Typography.body.weight(.medium))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .lkSoftCard(padding: 16)
         LKRowsCard {
             LKToggleRow("No Training on My Data", "hand.raised",
-                        words: "OpenRouter skips hosts that store or train on your prompts. Its public data doesn't say which ones, so all of them still show below.",
-                        isOn: $draft.noTraining)
+                        words: "\(name) skips suppliers that store or train on your prompts.",
+                        isOn: Binding(get: { draft.noTraining }, set: { set(draft.sort, $0) }))
         }
+    }
+
+    private var savedNote: some View {
         LKSectionNote("Saved for this agent in your Hermes settings and used from its next message. A backup of the settings is kept first.")
     }
 
@@ -1166,9 +1383,10 @@ struct LKModelDetail: View {
     @ViewBuilder
     private func hostList(_ hosts: [ModelHost]) -> some View {
         let gone = draft.gone(from: hosts)
-        LKSectionTitle("Hosts", count: hosts.isEmpty ? nil : hosts.count)
+        LKSectionTitle(provider == .aiml ? "Companies" : "Hosts", count: hosts.isEmpty ? nil : hosts.count)
         if !gone.isEmpty {
-            LKSectionNote(draft.mode == "one" ? "The host you chose no longer runs this model. Pick another."
+            LKSectionNote(provider == .aiml ? "The company you chose no longer runs this model. Pick another."
+                          : draft.mode == "one" ? "The host you chose no longer runs this model. Pick another."
                           : "\(gone.count == 1 ? "A host" : "\(gone.count) hosts") you chose no longer \(gone.count == 1 ? "runs" : "run") this model. Tap to take \(gone.count == 1 ? "it" : "them") out.")
             LKRowsCard {
                 ForEach(gone, id: \.self) { goneRow($0) }
@@ -1176,12 +1394,12 @@ struct LKModelDetail: View {
         }
         if hosts.isEmpty {
             Text(paidList ? "The hosts of this free model can't be shown yet. Update the Lekora plugin on your Hermes instance to see them."
-                 : "OpenRouter lists no hosts for this model.")
+                 : "\(provider.name) lists no \(provider == .aiml ? "company" : "hosts") for this model.")
                 .font(LK.Typography.subheadline).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .lkSoftCard(padding: 16)
         } else {
-            LKSectionNote(LKModelText.hostHint(draft.mode))
+            LKSectionNote(LKModelText.hostHint(draft.mode, provider))
             LKRowsCard {
                 ForEach(hosts) { hostRow($0) }
             }
@@ -1236,16 +1454,17 @@ struct LKModelDetail: View {
         .contextMenu { links(host) }
     }
 
-    private func hostWords(_ host: ModelHost, position: Int?) -> some View {
+    private func hostWords(_ host: ModelHost, position: Int?, chooses: Bool = true) -> some View {
         HStack(spacing: LK.Spacing.md) {
-            if draft.picksHosts { mark(position) }
+            if chooses && draft.picksHosts { mark(position) }
             VStack(alignment: .leading, spacing: 3) {
                 LKFlow(spacing: 6, lineSpacing: 4) {
                     Text([Self.flag(host.country), host.name].compactMap { $0 }.joined(separator: " "))
                         .font(LK.Typography.headline).foregroundStyle(.primary)
                     // Same company, different setups ("wafer/us", "inference-net/fp8"): tell them apart.
                     ForEach(Self.variant(of: host), id: \.self) { LKTag($0) }
-                    if let discount = host.discount, discount > 0 { LKTag("\(Int((discount * 100).rounded()))% Off", tint: LK.Palette.success) }
+                    if host.default == true && chooses { LKTag("Default", tint: LK.Palette.accent) }
+                    if let off = LKModelText.off(host.discount) { LKTag(off, tint: LK.Palette.success) }
                 }
                 if let prices = LKModelText.prices(input: host.input, output: host.output) {
                     Text(prices).font(LK.Typography.subheadline).monospacedDigit().foregroundStyle(.primary)
@@ -1304,8 +1523,13 @@ struct LKModelDetail: View {
     private func load() async {
         guard let source = actions.models else { return }
         do {
-            let result = try await source.hosts(model.id)
-            draft = LKRoutingDraft(result.routing)
+            let result = try await source.hosts(model.id, provider)
+            // An older plugin would answer with OpenRouter's hosts.
+            if provider == .aiml && result.provider != provider.rawValue {
+                failure = "The Lekora plugin on your Hermes instance needs an update to show who runs AIML API's models."
+                return
+            }
+            draft = LKRoutingDraft(result.routing, provider: provider)
             paidList = LKRoutingDraft.isPaidList(result.hosts, for: model.id)
             hosts = paidList ? [] : result.hosts
         } catch {
@@ -1361,6 +1585,8 @@ struct LKModelHeader: View {
                 LKTag("Uses Tools", symbol: "wrench.and.screwdriver", tint: LK.Palette.accent)
                 if model.reasoning == true { LKTag("Reasoning", symbol: "brain", tint: LK.Palette.accent) }
                 if model.vision == true { LKTag("Reads Images", symbol: "eye", tint: LK.Palette.accent) }
+                ForEach(LKModelText.extras(model), id: \.text) { LKTag($0.text, symbol: $0.symbol, tint: LK.Palette.accent) }
+                if let off = LKModelText.off(model.discount) { LKTag(off, symbol: "tag", tint: LK.Palette.success) }
             }
             .padding(.horizontal, 4)
 
@@ -1388,6 +1614,26 @@ struct LKModelHeader: View {
         }
         .padding(.top, LK.Spacing.sm)
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// What the provider says about the model (AIML API), a few lines until asked for more.
+struct LKModelAbout: View {
+    let text: String
+    @State private var all = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: LK.Spacing.xs) {
+            Text(text).font(LK.Typography.subheadline)
+                .lineLimit(all ? nil : 4)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            if !all && text.count > 160 {
+                LKPillButton("Show More", systemImage: "chevron.down") { all = true }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .lkSoftCard(padding: 16)
     }
 }
 

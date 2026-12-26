@@ -1,7 +1,7 @@
 """Which companies OpenRouter may use for a model: Hermes' ``provider_routing`` setting.
 
-The one place Lekora writes outside its own section of Hermes' config (AGENTS.md rule 8,
-exception agreed with the owner on 2026-11-09). Only the entry
+For OpenRouter this is the one routing setting Lekora writes outside its own section of Hermes'
+config (AGENTS.md rule 8, exception agreed with the owner on 2026-11-09). Only the entry
 ``provider_routing.models."<model id>"`` of the agent's own ``config.yaml`` is written,
 and only when the user saves a routing choice for that model. Hermes re-reads it on every
 request, so it applies from the next message.
@@ -10,6 +10,10 @@ Before every write the file is copied to ``<Hermes>/lekora-backups/config/<agent
 the very first copy (``config.yaml.original``, from before Lekora ever changed it) is kept
 forever, plus the ten newest dated copies. Writing goes through Hermes' own config writer
 (keeps comments, refuses to drop other settings).
+
+AIML API's choice is Lekora's own (Hermes has no setting for it), so it is kept in Lekora's section,
+``lekora.aimlapi_routing."<model id>"`` (``{provider, sort?, data_collection?}``), with the same
+backups; the plugin adds it to that agent's requests to AIML (aimlapi_provider.py).
 """
 
 from __future__ import annotations
@@ -86,6 +90,82 @@ def describe(routing: Optional[dict]) -> dict:
     return {"mode": "custom", "hosts": [], "no_training": no_training}
 
 
+OPENTREE = "opentree"  # AIML's only company with settings of its own
+AIML_SORTS = ("price", "throughput")            # what the app offers
+AIML_WIRE_SORTS = ("price", "throughput", "latency")
+
+
+def aimlapi_setting(mode: str, hosts: Optional[list[str]] = None, no_training: bool = False,
+                    sort: Optional[str] = None) -> Optional[dict]:
+    """AIML API's saved choice (None = Automatic: AIML picks, and switches if one is down).
+    ``sort`` and ``no_training`` only mean something to OpenTree, so they're dropped elsewhere."""
+    if mode == "balanced":
+        return None
+    if mode != "one":
+        raise RoutingError("INVALID_ROUTING", "Unknown routing choice")
+    if not hosts:
+        raise RoutingError("INVALID_ROUTING", "Choose a company")
+    setting: dict = {"provider": hosts[0]}
+    if hosts[0] == OPENTREE:
+        if sort in AIML_SORTS:
+            setting["sort"] = sort
+        elif sort:
+            raise RoutingError("INVALID_ROUTING", "Unknown way of choosing")
+        if no_training:
+            setting["data_collection"] = "deny"
+    return setting
+
+
+def aimlapi_describe(setting: Any) -> dict:
+    """The app's view of a saved AIML choice: {mode, hosts, no_training, sort?}."""
+    automatic = {"mode": "balanced", "hosts": [], "no_training": False}
+    custom = {"mode": "custom", "hosts": [], "no_training": False}
+    if not setting:
+        return automatic
+    if not isinstance(setting, dict):
+        return custom
+    provider, rest = setting.get("provider"), {k for k in setting if k != "provider"}
+    if provider in (None, "auto"):
+        return automatic if not rest else custom
+    if not isinstance(provider, str):
+        return custom
+    if not rest:
+        return {"mode": "one", "hosts": [provider], "no_training": False}
+    if provider != OPENTREE or rest - {"sort", "data_collection"}:
+        return custom
+    sort = setting.get("sort")
+    if sort is not None and sort not in AIML_SORTS:
+        return custom
+    view = {"mode": "one", "hosts": [provider], "no_training": setting.get("data_collection") == "deny"}
+    if sort:
+        view["sort"] = sort
+    return view
+
+
+def aimlapi_fields(setting: Any) -> dict:
+    """What a saved choice adds to a request to AIML: {provider?, provider_options?}."""
+    provider = setting.get("provider") if isinstance(setting, dict) else None
+    if not isinstance(provider, str) or not provider or provider == "auto":
+        return {}
+    fields: dict = {"provider": provider}
+    if provider == OPENTREE:  # every other company rejects provider_options
+        options = {}
+        if setting.get("sort") in AIML_WIRE_SORTS:
+            options["sort"] = setting["sort"]
+        if setting.get("data_collection") in ("allow", "deny"):
+            options["data_collection"] = setting["data_collection"]
+        if options:
+            fields["provider_options"] = options
+    return fields
+
+
+def aimlapi_saved(config: Any, model_id: str) -> Any:
+    """The entry ``lekora.aimlapi_routing."<model id>"`` of a config, if any."""
+    section = config.get("lekora") if isinstance(config, dict) else None
+    models = section.get("aimlapi_routing") if isinstance(section, dict) else None
+    return models.get(model_id) if isinstance(models, dict) else None
+
+
 class RoutingConfig:
     def __init__(self, backup_root: Path, read: Read = hermes_read, write: Write = hermes_write,
                  clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
@@ -116,28 +196,42 @@ class RoutingConfig:
 
     def save(self, profile_id: str, config_path: Path, model_id: str, routing: Optional[dict]) -> dict:
         """Write (or remove) the model's routing; returns {mode, hosts, backup}."""
+        backup = self._save_entry(profile_id, config_path, "provider_routing", "models", model_id, routing)
+        return dict(describe(routing), backup=backup)
+
+    def aimlapi_current(self, config_path: Path, model_id: str) -> dict:
+        return aimlapi_describe(aimlapi_saved(self._read(config_path) or {}, model_id))
+
+    def save_aimlapi(self, profile_id: str, config_path: Path, model_id: str, setting: Optional[dict]) -> dict:
+        backup = self._save_entry(profile_id, config_path, "lekora", "aimlapi_routing", model_id, setting)
+        return dict(aimlapi_describe(setting), backup=backup)
+
+    def _save_entry(self, profile_id: str, config_path: Path, section_key: str, models_key: str,
+                    model_id: str, value: Optional[dict]) -> Optional[str]:
+        """Set or remove ``<section>.<models>."<model id>"``; returns the backup made, or None
+        when there was nothing to change."""
         data = self._read(config_path) or {}
-        section = data.get("provider_routing")
+        section = data.get(section_key)
         section = dict(section) if isinstance(section, dict) else {}
-        models = dict(section.get("models") or {})
-        if (models.get(model_id) or None) == routing:
-            return dict(describe(routing), backup=None)  # nothing to change
+        models = dict(section.get(models_key) or {})
+        if (models.get(model_id) or None) == value:
+            return None
         backup = self.backup(profile_id, config_path)
-        if routing is None:
+        if value is None:
             models.pop(model_id, None)
         else:
-            models[model_id] = routing
+            models[model_id] = value
         if models:
-            section["models"] = models
+            section[models_key] = models
         else:
-            section.pop("models", None)
+            section.pop(models_key, None)
         updated = dict(data)
         if section:
-            updated["provider_routing"] = section
+            updated[section_key] = section
         else:
-            updated.pop("provider_routing", None)
+            updated.pop(section_key, None)
         self._write(config_path, updated)
-        return dict(describe(routing), backup=str(backup) if backup else None)
+        return str(backup) if backup else None
 
     def backup(self, profile_id: str, config_path: Path) -> Optional[Path]:
         """Copy config.yaml before a change; keep the original plus the newest ten."""

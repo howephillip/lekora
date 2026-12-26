@@ -1166,6 +1166,7 @@ class Gateway:
         if self.models is None:
             raise _Reject("UNAVAILABLE", "Model details aren't available on this host", True, False, msg_id)
         model = data.get("model")
+        aimlapi = data.get("provider") == "aimlapi"
         try:
             if type_ == "models.catalog":
                 provider = str(data.get("provider") or "")
@@ -1174,19 +1175,25 @@ class Gateway:
             elif not isinstance(model, str) or not model:
                 raise _Reject("INVALID_MESSAGE", "Which model?", True, False, msg_id)
             elif type_ == "models.hosts":
-                result = await asyncio.to_thread(self.models.hosts, profile_id, model)
+                hosts_of = self.models.aimlapi_hosts if aimlapi else self.models.hosts
+                result = await asyncio.to_thread(hosts_of, profile_id, model)
             else:
                 hosts = data.get("hosts") if isinstance(data.get("hosts"), list) else []
-                result = await asyncio.to_thread(self.models.set_routing, profile_id, model,
-                                                 str(data.get("mode") or ""), [str(h) for h in hosts],
-                                                 bool(data.get("no_training")))
+                args = (profile_id, model, str(data.get("mode") or ""), [str(h) for h in hosts],
+                        bool(data.get("no_training")))
+                if aimlapi:
+                    sort = str(data.get("sort") or "") or None
+                    result = await asyncio.to_thread(self.models.set_aimlapi_routing, *args, sort)
+                else:
+                    result = await asyncio.to_thread(self.models.set_routing, *args)
         except RoutingError as exc:
             raise _Reject(exc.code, exc.reason, True, False, msg_id)
         except _Reject:
             raise
         except Exception:
             log.exception("Lekora: %s failed", type_)
-            raise _Reject("UNAVAILABLE", "Couldn't get that from OpenRouter or Hermes right now", True, False, msg_id)
+            source = "AIML API" if aimlapi else "OpenRouter"
+            raise _Reject("UNAVAILABLE", f"Couldn't get that from {source} or Hermes right now", True, False, msg_id)
         await self._send(conn, self._envelope(type_ + ".result", result, msg_id=msg_id, profile_id=profile_id))
 
     async def _commands_list(self, conn: _Conn, msg_id: Optional[str], profile_id: Any) -> None:

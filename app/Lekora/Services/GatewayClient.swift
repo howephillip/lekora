@@ -1079,17 +1079,18 @@ public final class GatewayClient: ObservableObject {
                           reply: CatalogResult.self, timeout: 30)
     }
 
-    /// The companies hosting an OpenRouter model, and this agent's routing choice for it.
-    public func modelHosts(_ model: String, in profileId: String) async throws -> HostsResult {
-        try await request(type: "models.hosts", profileId: profileId, data: ModelRequestData(model: model),
+    /// The companies running a model, and this agent's routing choice for it. `provider` nil: OpenRouter.
+    public func modelHosts(_ model: String, provider: String? = nil, in profileId: String) async throws -> HostsResult {
+        try await request(type: "models.hosts", profileId: profileId, data: ModelRequestData(model: model, provider: provider),
                           reply: HostsResult.self, timeout: 30)
     }
 
-    /// Saves which hosts OpenRouter may use for a model (Hermes' provider_routing, backed up first).
-    public func setRouting(_ model: String, mode: String, hosts: [String] = [], noTraining: Bool = false,
-                           in profileId: String) async throws -> RoutingChoice {
+    /// Saves which companies may run a model (in the agent's Hermes settings, backed up first).
+    public func setRouting(_ model: String, provider: String? = nil, mode: String, hosts: [String] = [], noTraining: Bool = false,
+                           sort: String? = nil, in profileId: String) async throws -> RoutingChoice {
         try await request(type: "models.routing.set", profileId: profileId,
-                          data: RoutingRequestData(model: model, mode: mode, hosts: hosts, no_training: noTraining),
+                          data: RoutingRequestData(model: model, provider: provider, mode: mode, hosts: hosts,
+                                                   no_training: noTraining, sort: sort),
                           reply: RoutingChoice.self, timeout: 30)
     }
 

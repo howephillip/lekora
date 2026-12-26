@@ -1,11 +1,12 @@
 """Model details for the phone's model picker (spec: docs/model-picker.md).
 
-- ``catalog(provider, model_ids)``: OpenRouter's whole tool-capable catalog with prices and
-  capabilities; for other providers, prices/capabilities of the given models from Hermes'
+- ``catalog(provider, model_ids)``: OpenRouter's or AIML API's whole tool-capable catalog with
+  prices and capabilities; for other providers, prices/capabilities of the given models from Hermes'
   own price table (models.dev) where Hermes has them.
 - ``hosts(profile, model)``: the companies hosting an OpenRouter model, plus the agent's
   current routing choice for it.
 - ``set_routing(profile, model, mode, hosts)``: save that choice (routing_config.py).
+- ``aimlapi_hosts`` / ``set_aimlapi_routing``: the same two for AIML API.
 Blocking (network, disk): the gateway calls these in a thread.
 """
 
@@ -15,12 +16,14 @@ import logging
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from .aimlapi_catalog import AimlapiCatalog
 from .openrouter_catalog import OpenRouterCatalog
-from .routing_config import RoutingConfig, RoutingError, routing_for
+from .routing_config import RoutingConfig, RoutingError, aimlapi_setting, routing_for
 
 log = logging.getLogger(__name__)
 
 OPENROUTER = "openrouter"
+AIMLAPI = "aimlapi"
 ModelInfo = Callable[[str, str], Optional[dict]]
 
 
@@ -44,8 +47,10 @@ def hermes_model_info(provider: str, model: str) -> Optional[dict]:
 
 class ModelsService:
     def __init__(self, catalog: OpenRouterCatalog, routing: RoutingConfig,
-                 profile_home: Callable[[str], Path], model_info: ModelInfo = hermes_model_info) -> None:
+                 profile_home: Callable[[str], Path], model_info: ModelInfo = hermes_model_info,
+                 aimlapi: Optional[AimlapiCatalog] = None) -> None:
         self.openrouter = catalog
+        self.aimlapi = aimlapi or AimlapiCatalog(None)
         self.routing = routing
         self._profile_home = profile_home
         self._model_info = model_info
@@ -53,6 +58,8 @@ class ModelsService:
     def catalog(self, provider: str, model_ids: Optional[list[str]] = None) -> dict:
         if provider == OPENROUTER:
             return {"provider": provider, "models": self.openrouter.models(), "complete": True}
+        if provider == AIMLAPI:
+            return {"provider": provider, "models": self.aimlapi.models(), "complete": True}
         models = []
         for model_id in model_ids or []:
             try:
@@ -67,6 +74,33 @@ class ModelsService:
 
     def knows_openrouter_model(self, model_id: str) -> bool:
         return self.openrouter.find(model_id) is not None
+
+    def knows_aimlapi_model(self, model_id: str) -> bool:
+        return self.aimlapi.find(model_id) is not None
+
+    def aimlapi_hosts(self, profile_id: str, model_id: str) -> dict:
+        result = self.aimlapi.hosts(model_id)
+        if result is None:
+            raise ConnectionError("AIML API's model list is unavailable")
+        result.update(provider=AIMLAPI, routing=self.routing.aimlapi_current(self._config(profile_id), model_id))
+        return result
+
+    def set_aimlapi_routing(self, profile_id: str, model_id: str, mode: str, hosts: Optional[list[str]] = None,
+                            no_training: bool = False, sort: Optional[str] = None) -> dict:
+        usable = self.aimlapi.can_use(model_id)
+        if usable is None:
+            raise ConnectionError("AIML API's model list is unavailable")
+        if not usable:
+            raise RoutingError("UNKNOWN_MODEL", "That isn't an AIML API model agents can use")
+        config = self._config(profile_id)
+        setting = aimlapi_setting(mode, list(hosts or [])[:1], no_training, sort)
+        if setting:
+            # A company saved earlier that stopped running it may stay; no new unknown ones.
+            offered = {h["tag"] for h in (self.aimlapi.hosts(model_id) or {}).get("hosts", [])}
+            offered.update(self.routing.aimlapi_current(config, model_id)["hosts"])
+            if setting["provider"] not in offered:
+                raise RoutingError("INVALID_ROUTING", f"Not running this model: {setting['provider']}")
+        return self.routing.save_aimlapi(profile_id, config, model_id, setting)
 
     def hosts(self, profile_id: str, model_id: str) -> dict:
         result = dict(self.openrouter.hosts(model_id))

@@ -38,6 +38,17 @@ final class FakeHost: @unchecked Sendable {
 
     /// The routing saved by models.routing.set (docs/model-picker.md).
     var routing: [String: Any] = ["mode": "balanced", "hosts": []]
+    /// A plugin that knows AIML API (false: an older one, which answers as before).
+    var aimlapi = true
+
+    static var aimlModels: [[String: Any]] {
+        [["id": "deepseek/flash", "name": "DeepSeek Flash", "maker": "deepseek", "maker_name": "DeepSeek AI", "created": 3,
+          "context": 1048576, "input": 0.0675, "output": 0.27, "free": false, "reasoning": true, "vision": true,
+          "files": true, "web_search": true, "audio": false, "zdr": true, "discount": 0.55, "popular": 1,
+          "description": "Quick and cheap.", "max_output": 393216],
+         ["id": "openai/big", "name": "Big", "maker": "openai", "maker_name": "Open AI", "created": 2,
+          "context": 200000, "input": 3, "output": 15, "free": false]]
+    }
 
     /// Hearing replies (docs/voice.md §2).
     var voiceSettings: [String: Any] = ["speak": "off", "engine": "iphone", "rate": 0.5]
@@ -1066,6 +1077,13 @@ final class FakeHost: @unchecked Sendable {
                 "messages": page.map { messageData($0) }, "has_more": older.count > page.count,
             ], profileId: profile, on: connection)
 
+        case "models.catalog" where data["provider"] as? String == "aimlapi":
+            let listed = data["models"] as? [String] ?? []
+            send(type: "models.catalog.result", id: id, data: [
+                "provider": "aimlapi", "complete": aimlapi,
+                "models": aimlapi ? Self.aimlModels : listed.map { ["id": $0, "name": $0] }],
+                 profileId: message["profile_id"] as? String, on: connection)
+
         case "models.catalog":
             send(type: "models.catalog.result", id: id, data: [
                 "provider": data["provider"] as? String ?? "", "complete": true,
@@ -1076,6 +1094,13 @@ final class FakeHost: @unchecked Sendable {
                             "created": 1, "context": 131072, "input": 0, "output": 0, "free": true]]],
                  profileId: message["profile_id"] as? String, on: connection)
 
+        case "models.hosts" where aimlapi && data["provider"] as? String == "aimlapi":
+            send(type: "models.hosts.result", id: id, data: [
+                "model": data["model"] as? String ?? "", "provider": "aimlapi",
+                "hosts": [["name": "DeepSeek", "tag": "deepseek", "input": 0.0675, "output": 0.27, "default": true],
+                          ["name": "opentree", "tag": "opentree", "input": 0.1, "output": 0.4]],
+                "routing": routing], profileId: message["profile_id"] as? String, on: connection)
+
         case "models.hosts":
             send(type: "models.hosts.result", id: id, data: [
                 "model": data["model"] as? String ?? "",
@@ -1084,9 +1109,17 @@ final class FakeHost: @unchecked Sendable {
 
         case "models.routing.set":
             routing = ["mode": data["mode"] as? String ?? "", "hosts": data["hosts"] as? [String] ?? []]
+            if data["provider"] as? String == "aimlapi" {
+                if let sort = data["sort"] as? String { routing["sort"] = sort }
+                routing["no_training"] = data["no_training"] as? Bool ?? false
+            }
             var reply = routing
             reply["backup"] = "/home/x/.hermes/lekora-backups/config/bruce/config.yaml.20261109-120000"
             send(type: "models.routing.set.result", id: id, data: reply,
+                 profileId: message["profile_id"] as? String, on: connection)
+
+        case "voice.call_model.get":
+            send(type: "voice.call_model.get.result", id: id, data: aimlapi ? ["aimlapi": true] : [:],
                  profileId: message["profile_id"] as? String, on: connection)
 
         case "user.name.set":

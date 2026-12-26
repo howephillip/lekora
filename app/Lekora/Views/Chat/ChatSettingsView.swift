@@ -716,11 +716,12 @@ extension GatewayClient {
             },
             models: LKModelSource(
                 catalog: { provider, models in
-                    try await self.modelCatalog(provider: provider, models: models, in: profileId).models
+                    try await self.modelCatalog(provider: provider, models: models, in: profileId)
                 },
-                hosts: { model in try await self.modelHosts(model, in: profileId) },
-                setRouting: { model, mode, hosts, noTraining in
-                    try await self.setRouting(model, mode: mode, hosts: hosts, noTraining: noTraining, in: profileId)
+                hosts: { model, provider in try await self.modelHosts(model, provider: provider.sent, in: profileId) },
+                setRouting: { model, provider, mode, hosts, noTraining, sort in
+                    try await self.setRouting(model, provider: provider.sent, mode: mode, hosts: hosts, noTraining: noTraining,
+                                              sort: sort, in: profileId)
                 }))
     }
 }

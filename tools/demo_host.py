@@ -4,11 +4,13 @@ Runs the real Lekora plugin with made-up agents and scripted replies, on 127.0.0
 Start:  plugin/.venv/bin/python tools/demo_host.py     (prints a pairing link)
 In a chat, type: "approve" (an approval card), "ask" (a question card),
 "/model" (model picker), anything else (a streamed reply).
+The AIML API screens run on a few made-up-priced entries kept with the tests: no network, no key.
 """
 import asyncio, io, mimetypes, os, sys, tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugin"))
+from lekora.aimlapi_catalog import AimlapiCatalog
 from lekora.pairing import run_pair
 from lekora.plugin import LekoraConfig, LekoraService
 from lekora.prompts import Resolvers
@@ -83,6 +85,13 @@ def _model_info(provider, model):
         return None
     i, o, c = prices[model]
     return {"input": i, "output": o, "context": c, "reasoning": True, "vision": True, "tools": True}
+
+
+def _aimlapi_catalog():
+    """AIML API's screens without the network: a few entries of its list, read by the real parser."""
+    import json
+    fixture = Path(__file__).resolve().parents[1] / "plugin" / "tests" / "aimlapi_fixture.json"
+    return AimlapiCatalog(None, fetch=lambda url: json.loads(fixture.read_text(encoding="utf-8")))
 
 
 def _openrouter_picks():
@@ -435,6 +444,7 @@ class Demo:
                 {"slug": "anthropic", "name": "Anthropic", "is_current": True,
                  "models": ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"]},
                 {"slug": "openrouter", "name": "OpenRouter", "models": _openrouter_picks()},
+                {"slug": "aimlapi", "name": "AIML API", "models": self.svc.gateway.models.aimlapi.ids()},
             ], st["model"]["model"], st["model"]["provider"], chosen)
             return
         if cmd == "resume" and arg:
@@ -677,7 +687,12 @@ async def main():
     demo.svc = svc
     seed_demo_skills(tmp / "hermes")
     await svc.start()
-    # OpenRouter routing choices are kept in memory here (a real host writes the agent's Hermes config).
+    catalog = _aimlapi_catalog()
+    catalog.models()  # loaded now, so the picker has it from the start
+    svc.gateway.models.aimlapi = catalog
+    svc.prompts.aimlapi_model_ids = catalog.peek_ids
+    svc.gateway.call_model._has_aimlapi_key = lambda pid: True  # every demo agent "has a key"
+    # Routing choices are kept in memory here (a real host writes the agent's Hermes config).
     from lekora.routing_config import RoutingConfig
     saved = {}
     svc.gateway.models.routing = RoutingConfig(tmp / "backups", read=lambda path: saved.get(str(path), {}),

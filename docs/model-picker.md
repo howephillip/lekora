@@ -137,6 +137,29 @@ Cards as in `protocol.md` §6, with kinds `model` and `choice`; see §8. The Mod
   - the sheet can't be swiped away with unsaved picks, and Back and Use This Model ask first;
   - switching between "Prefer" and "Only" starts the picks over.
 
+## AIML API (owner's request, 2026-12-26)
+A second "one key, many models" provider, with the same screens as OpenRouter. Only models an agent can use are offered: they call tools (agents need tools) and keep at least 64,000 tokens of a chat in mind (Hermes won't start an agent on less). The few "…-image" ids Hermes refuses to switch to are left out too.
+
+- **Adding it:** on the Hermes machine run `hermes lekora aimlapi-key` and paste the key (it isn't shown). It saves the key for every agent through Hermes' own `.env` writer and says which agents got it. Then restart Hermes. After adding a new agent, run it again. An empty answer changes nothing.
+- **In Hermes:** the plugin adds a provider called `aimlapi` (also `aiml-api`, `ai-ml-api`) unless Hermes or an add-on already has one: the model list (popular first), context lengths, prices for cost tracking, and reasoning effort (`low`, `medium`, `high`; higher settings are sent as `high`) for models that think.
+- **Provider folder:** Hermes' own commands (`hermes chat`, which is also how it runs board tasks) look for a provider before plugins have loaded. So the key command also writes `plugins/model-providers/aimlapi/` for each agent. It is marked as written by Lekora, only loads Lekora's provider, and is safe to delete. A folder someone else made is left alone. Without it those commands say "Unknown provider 'aimlapi'".
+- **Models:** AIML's public list (`/v1/models?include=capabilities,pricing,providers`; no key sent), cached an hour next to `lekora.db`, a stale copy if AIML can't be reached.
+- **Who runs it:** AIML's first choice for the model, then its fallbacks, cheapest first. AIML publishes no uptime, region or policy links for them, and no list of the companies behind OpenTree.
+- **Routing:** saved in Lekora's own section of the agent's `config.yaml`, `lekora.aimlapi_routing."<model id>"`, with the same backups as OpenRouter's. It applies from the next message.
+
+  | Choice | Saved as | Sent to AIML |
+  |---|---|---|
+  | Automatic (AIML picks, and switches if one is down) | no entry | nothing |
+  | One company (no fallback) | `provider: <key>` | `provider` |
+  | OpenTree, cheapest or fastest | `+ sort: price` / `throughput` | `+ provider_options.sort` |
+  | OpenTree, no training on my data | `+ data_collection: deny` | `+ provider_options.data_collection` |
+
+  A model only OpenTree runs still offers OpenTree's two settings (saved as "one company: OpenTree"). AIML has no "prefer these" or "only these" across companies.
+- **How it reaches AIML:** the provider adds it (every agent in the running Hermes), and an `llm_request` middleware covers a provider defined by someone else's add-on (agents with Lekora on). Requests to other providers are never touched.
+- **Call Model:** AIML models are offered when the agent has a key. The saved slot also says `api_mode: chat_completions`: Hermes would otherwise send a GPT-5 model to OpenAI's Responses API, where the company choice doesn't apply. A `fallback_providers` entry for an AIML GPT-5 model, written by hand, needs the same line.
+- **Costs** are estimates from AIML's list prices, using the company you chose (else AIML's first choice; a fallback AIML switched to isn't known).
+- **Hermes setting worth knowing:** if an agent's `model.base_url` points somewhere other than AIML (a relay), Hermes trusts that server's model list instead.
+
 ## Known limits
 - Until the plugin on the Hermes machine is updated (2026-12-24): a switch is only "asked", a free model's hosts say an update is needed, a private (`:tee`) model still shows the plain model's hosts, and calls can't use a "…Latest" model.
 - The phone doesn't know the current model until the picker opens. Showing it in the chat header is a later polish (per-chat settings).

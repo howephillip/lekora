@@ -26,7 +26,11 @@ class CallModelError(Exception):
 
 class CallModel:
     def __init__(self, home_of: Callable[[str], Path], read: Callable[[Path], dict],
-                 write: Callable[[Path, dict], None], backup: Callable[[str, Path], Any]) -> None:
+                 write: Callable[[Path, dict], None], backup: Callable[[str, Path], Any],
+                 aimlapi_can_use: Callable[[str], Optional[bool]] = lambda model: None,
+                 has_aimlapi_key: Callable[[str], bool] = lambda profile_id: False) -> None:
+        self._aimlapi_can_use = aimlapi_can_use  # None: AIML's list couldn't be loaded
+        self._has_aimlapi_key = has_aimlapi_key
         self._home_of = home_of
         self._read = read
         self._write = write
@@ -36,7 +40,17 @@ class CallModel:
         return Path(self._home_of(profile_id)) / "config.yaml"
 
     def get(self, profile_id: str) -> dict:
-        """``{model, provider}`` when one is set; ``{}`` when calls use the agent's main model."""
+        """``{model, provider}`` when one is set; ``{}`` when calls use the agent's main model.
+        Plus ``aimlapi: true`` when the agent has an AIML API key, so the app offers its models."""
+        result = self._saved(profile_id)
+        try:
+            if self._has_aimlapi_key(profile_id):
+                result["aimlapi"] = True
+        except Exception:
+            log.debug("Lekora: could not check %s's AIML API key", profile_id, exc_info=True)
+        return result
+
+    def _saved(self, profile_id: str) -> dict:
         cfg = self._read(self._path(profile_id)) or {}
         aux = cfg.get("auxiliary") if isinstance(cfg.get("auxiliary"), dict) else {}
         slot = aux.get("voice_chat") if isinstance(aux.get("voice_chat"), dict) else {}
@@ -52,12 +66,24 @@ class CallModel:
             raise CallModelError("INVALID_REQUEST", "That isn't a model name")
         if provider == "openrouter" and not can_chat(model):
             raise CallModelError("INVALID_REQUEST", "OpenRouter only runs that model in batches. It can't answer calls.")
+        if provider == "aimlapi" and model:
+            usable = self._aimlapi_can_use(model)
+            if usable is None:
+                raise CallModelError("UNAVAILABLE", "AIML API's model list didn't load. Try again in a moment.")
+            if not usable:
+                raise CallModelError("INVALID_REQUEST", "AIML API doesn't offer that model to agents. It can't answer calls.")
         path = self._path(profile_id)
         cfg = self._read(path) or {}
         aux = dict(cfg.get("auxiliary") or {}) if isinstance(cfg.get("auxiliary"), dict) else {}
         if model:
-            wanted = {**(aux.get("voice_chat") if isinstance(aux.get("voice_chat"), dict) else {}),
-                      "provider": provider, "model": model}
+            slot = dict(aux["voice_chat"]) if isinstance(aux.get("voice_chat"), dict) else {}
+            if slot.get("provider") == "aimlapi" and provider != "aimlapi":
+                slot.pop("api_mode", None)  # written for AIML below; it mustn't follow to another provider
+            wanted = {**slot, "provider": provider, "model": model}
+            if provider == "aimlapi":
+                # Without this Hermes sends a call on a GPT-5 model to OpenAI's Responses API
+                # (it goes by the name), where the saved company choice doesn't apply.
+                wanted["api_mode"] = "chat_completions"
         else:
             wanted = None
         if (aux.get("voice_chat") or None) == wanted:
