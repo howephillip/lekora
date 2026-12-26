@@ -122,6 +122,8 @@ final class ChatHistoryTests: XCTestCase {
         let numbered = await waitUntil { gateway.timeline.entries.first { $0.text == "Thanks!" }?.seq == 4 }
         XCTAssertTrue(numbered, "matched by client_id")
         XCTAssertEqual(gateway.timeline.entries.filter { $0.text == "Thanks!" }.count, 1)
+        let answered = await waitUntil { gateway.timeline.entries.last?.text == "default says: Thanks!" }
+        XCTAssertTrue(answered)
         gateway.saveCacheNow()
         XCTAssertEqual(cacheStore.load(instanceId: host.instanceId)?.entries.last?.text, "default says: Thanks!")
     }

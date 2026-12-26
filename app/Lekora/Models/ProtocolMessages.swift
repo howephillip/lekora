@@ -197,7 +197,7 @@ public struct ChatSendData: Codable, Equatable {
     public let about: ArtifactRef?
     /// With `about`: comments on its lines, sent together.
     public let review: [ReviewComment]?
-    /// In a call, cutting in: what of the agent's last reply was actually heard (docs/voice.md §3).
+    /// In a call, cutting in: what of the agent's reply was actually heard, "" for nothing (docs/voice.md §3).
     public var heard: String? = nil
 
     public init(text: String, files: [String]? = nil, voice: VoiceDetails? = nil, hands_free: Bool? = nil,
@@ -334,7 +334,7 @@ struct VoiceReplyData: Codable {
     let streaming: Bool?
 }
 
-/// Direct voice: sound for one part of a reply as it's made (16-bit mono PCM, base64).
+/// Direct voice: sound for one part of a reply as it's made (base64: 16-bit mono PCM, or Opus packets when `codec` says so).
 public struct VoiceStreamData: Codable, Sendable {
     public let message_id: String
     public let index: Int
@@ -344,6 +344,47 @@ public struct VoiceStreamData: Codable, Sendable {
     public let last: Bool?
     /// With the last chunk: the words of this part (the phone knows what was heard).
     public var text: String? = nil
+    /// "opus": each packet follows its length (2 bytes, big-endian). nil: PCM.
+    public var codec: String? = nil
+    /// Opus, with a part's first chunk: samples to drop from the start of its sound.
+    public var skip: Int? = nil
+    /// The whole reply has been sent (nothing in `data`).
+    public var end: Bool? = nil
+
+    public init(message_id: String, index: Int, chunk: Int = 0, rate: Int = 24_000, data: String = "", last: Bool? = nil,
+                text: String? = nil, codec: String? = nil, skip: Int? = nil, end: Bool? = nil) {
+        self.message_id = message_id
+        self.index = index
+        self.chunk = chunk
+        self.rate = rate
+        self.data = data
+        self.last = last
+        self.text = text
+        self.codec = codec
+        self.skip = skip
+        self.end = end
+    }
+
+    /// The end of a reply comes without sound.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        message_id = try c.decode(String.self, forKey: .message_id)
+        index = try c.decodeIfPresent(Int.self, forKey: .index) ?? 0
+        chunk = try c.decodeIfPresent(Int.self, forKey: .chunk) ?? 0
+        rate = try c.decodeIfPresent(Int.self, forKey: .rate) ?? 24_000
+        data = try c.decodeIfPresent(String.self, forKey: .data) ?? ""
+        last = try c.decodeIfPresent(Bool.self, forKey: .last)
+        text = try c.decodeIfPresent(String.self, forKey: .text)
+        codec = try c.decodeIfPresent(String.self, forKey: .codec)
+        skip = try c.decodeIfPresent(Int.self, forKey: .skip)
+        end = try c.decodeIfPresent(Bool.self, forKey: .end)
+    }
+}
+
+/// `call.state`: whether this phone is in a hands-free call, and the compressed sound it can play.
+struct CallStateData: Codable {
+    let on: Bool
+    var codecs = ["opus"]
 }
 
 // MARK: - Direct voice (docs/voice.md §4)

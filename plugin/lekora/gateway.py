@@ -86,6 +86,15 @@ class _Outgoing:
     text: str
     sent: asyncio.Future
     key: Optional[str] = None
+    voice: Optional[tuple[str, str]] = None  # streamed voice (docs/voice.md §4): whose, and of which reply
+
+
+@dataclass(frozen=True)
+class _Call:
+    """What a phone said about its hands-free call (call.state)."""
+    on: bool
+    opus: bool
+    profile_id: Optional[str]
 
 
 @dataclass(eq=False)  # identity hashing: connections live in a set
@@ -102,12 +111,13 @@ class _Conn:
     _unsent: dict[str, _Outgoing] = field(default_factory=dict)  # by key, only those still in the queue
     _wake: asyncio.Event = field(default_factory=asyncio.Event)
     _ended: Optional[ConnectionClosed] = None
+    call: Optional[_Call] = None  # None: it never said (an older app)
 
     @property
     def authed(self) -> bool:
         return self.device_id is not None
 
-    def push(self, text: str, key: Optional[str] = None) -> asyncio.Future:
+    def push(self, text: str, key: Optional[str] = None, voice: Optional[tuple[str, str]] = None) -> asyncio.Future:
         """Queues ``text`` and returns at once; the result is done when it's written, or fails with
         ConnectionClosed. With a ``key``, it takes the place of an unsent one with the same key: of a reply
         being written, a slow connection only needs the latest version."""
@@ -115,7 +125,7 @@ class _Conn:
         if waiting is not None:
             waiting.text = text
             return waiting.sent
-        out = _Outgoing(text, asyncio.get_running_loop().create_future(), key)
+        out = _Outgoing(text, asyncio.get_running_loop().create_future(), key, voice)
         out.sent.add_done_callback(lambda done: done.cancelled() or done.exception())  # nobody has to look
         if self._ended is not None:
             out.sent.set_exception(self._ended)
@@ -125,6 +135,20 @@ class _Conn:
             self._unsent[key] = out
         self._wake.set()
         return out.sent
+
+    def drop_voice(self, profile_id: Optional[str] = None) -> set[str]:
+        """Streamed voice still waiting here (of this agent, or any) isn't sent anymore. Of which replies there was
+        any."""
+        dropped: set[str] = set()
+        kept: "deque[_Outgoing]" = deque()
+        for out in self.queue:
+            if out.voice is not None and profile_id in (None, out.voice[0]):
+                out.sent.cancel()
+                dropped.add(out.voice[1])
+            else:
+                kept.append(out)
+        self.queue = kept
+        return dropped - {""}
 
     async def write(self) -> None:
         """Sends what's queued, in order, until the connection ends."""
@@ -202,6 +226,7 @@ class Gateway:
         # Who follows an agent's reply as it's written (live calls): profile -> [(text so far, final)].
         self.reply_listeners: dict[str, list] = {}
         self._live_owner: dict[str, Any] = {}   # profile -> the connection whose live call it is
+        self._calls: dict[str, _Call] = {}      # device -> what it last said about its hands-free call
         self.name_changed: Optional[Callable[[], None]] = None  # set by the service
         self.groups_changed: Optional[Callable[[], None]] = None  # set by the service
         self.kanban: Optional[Any] = None      # Kanban: Hermes' board (docs/kanban.md)
@@ -470,17 +495,75 @@ class Gateway:
                 pass
         await self._broadcast_ephemeral(self._envelope("voice.segment", data, profile_id=profile_id))
 
+    @staticmethod
+    def _voice_form(conn: _Conn, profile_id: str) -> Optional[str]:
+        """How this phone takes the sound of this agent's replies as it's made (docs/voice.md §4): "opus",
+        "pcm", or None (it isn't in a call with this agent, so it would be of no use)."""
+        if conn.call is None:
+            return "pcm"  # an app from before call.state
+        if not conn.call.on or conn.call.profile_id not in (None, profile_id):
+            return None
+        return "opus" if conn.call.opus else "pcm"
+
+    def _voice_phones(self, profile_id: str, form: str) -> list[_Conn]:
+        return [conn for conn in self._conns if conn.authed and self._voice_form(conn, profile_id) == form
+                and self.store.is_device_active(conn.device_id)]
+
+    def voice_wanted(self, profile_id: str, form: str) -> bool:
+        return bool(self._voice_phones(profile_id, form))
+
     async def publish_voice_stream(self, profile_id: str, key: str, index: int, number: int, rate: int,
-                                   pcm: bytes, last: bool = False, text: Optional[str] = None) -> None:
-        """Direct voice (docs/voice.md §4): sound for part ``index`` of a reply as it's made
-        (16-bit mono PCM at ``rate``), for phones in a hands-free call to play at once."""
+                                   sound: bytes, last: bool = False, text: Optional[str] = None,
+                                   to: str = "pcm", codec: Optional[str] = None, skip: int = 0) -> bool:
+        """Direct voice (docs/voice.md §4): sound for part ``index`` of a reply as it's made, for phones in
+        a hands-free call to play at once. ``to``: the phones that take this form (``_voice_form``).
+        ``sound`` is 16-bit mono PCM at ``rate``, or with ``codec`` "opus" its packets (voice_codec.framed).
+        Whether any phone was there for it."""
+        phones = self._voice_phones(profile_id, to)
+        if not phones:
+            return False
         data: dict[str, Any] = {"message_id": key, "index": index, "chunk": number, "rate": rate,
-                                "data": base64.b64encode(pcm).decode("ascii")}
+                                "data": base64.b64encode(sound).decode("ascii")}
+        if codec:
+            data["codec"] = codec
+        if skip:
+            data["skip"] = skip
         if last:
             data["last"] = True
         if text:
             data["text"] = text  # the words of this part: the phone knows what was heard (docs/voice.md §3)
-        await self._broadcast_ephemeral(self._envelope("voice.stream", data, profile_id=profile_id))
+        payload = self._envelope("voice.stream", data, profile_id=profile_id)
+        for conn in phones:
+            conn.push(payload, voice=(profile_id, key))
+        return True
+
+    async def publish_voice_end(self, profile_id: str, key: str, parts: int) -> None:
+        """All of a reply's sound was sent: phones in the call play whatever they still hold."""
+        payload = self._envelope("voice.stream", {"message_id": key, "index": parts, "chunk": 0, "rate": 24000,
+                                                  "data": "", "end": True}, profile_id=profile_id)
+        for form in ("opus", "pcm"):
+            for conn in self._voice_phones(profile_id, form):
+                if conn.call is not None:  # an older app doesn't know it
+                    conn.push(payload, voice=(profile_id, ""))  # (no sound is lost with it)
+
+    def drop_voice_stream(self, profile_id: str, speaking: Optional[_Conn] = None) -> set[str]:
+        """You talked over this agent: its sound still waiting for a slow connection isn't sent, to any phone.
+        Of which replies the phone you're talking on (``speaking``) missed some that way."""
+        dropped = {conn: conn.drop_voice(profile_id) for conn in self._conns}
+        return dropped.get(speaking, set()) if speaking is not None else set().union(*dropped.values())
+
+    def _call_state(self, conn: _Conn, profile_id: Any, data: dict) -> None:
+        """A phone's hands-free call started or ended (call.state; again after each connect)."""
+        codecs = data.get("codecs")
+        conn.call = _Call(on=data.get("on") is True, opus=isinstance(codecs, list) and "opus" in codecs,
+                          profile_id=profile_id if isinstance(profile_id, str) else None)
+        assert conn.device_id is not None
+        self._calls[conn.device_id] = conn.call
+        if not conn.call.on:
+            conn.drop_voice()
+        elif conn.call.opus:
+            from .voice_codec import available
+            self._spawn(available())  # looked into now, not when the first words are waiting
 
     async def publish_voice_reply(self, profile_id: str, key: str, style: str, problem: Optional[str] = None,
                                   streaming: bool = False) -> None:
@@ -733,6 +816,8 @@ class Gateway:
                 await self.live.audio(env["profile_id"], data.get("data"))
         elif type_ in ("live.engine.get", "live.engine.set", "live.start", "live.stop", "live.ask", "live.mute"):
             await self._live_request(conn, msg_id, type_, env.get("profile_id"), data)
+        elif type_ == "call.state":
+            self._call_state(conn, env.get("profile_id"), data)
         elif type_ == "voice.log":
             # A hands-free call's diagnostics from the phone (never what was said).
             line = " ".join(str(data.get("line") or "").split())[:300]
@@ -857,6 +942,8 @@ class Gateway:
         # address never needs pairing again (owner, 2026-11-22).
         current = await self._current_endpoints()
         conn.device_id = device_id
+        # Back in the middle of a call: the voice goes on in its form until the phone says otherwise.
+        conn.call = self._calls.get(device_id)
         profiles = self._profiles()
         ack: dict[str, Any] = {
             "status": "ok",
@@ -978,6 +1065,13 @@ class Gateway:
             log.error("Lekora: couldn't save a message: %s", _what_failed(exc))
             raise _Reject("UNAVAILABLE", "Your Hermes instance couldn't save this message. Try again in a moment.",
                           True, False, msg_id) from None
+        heard = data.get("heard") if bool(data.get("hands_free")) and isinstance(data.get("heard"), str) else None
+        if data.get("hands_free") and group is None and self.voice_replies is not None:
+            # Said over the agent: nothing of what it was saying follows this message to the phone.
+            with _agent_still_gets_it("stopping the earlier reply's voice"):
+                before = self.voice_replies.cut_in(profile_id, all_of_it=heard is not None, conn=conn)
+                if heard is None and conn.call is not None and conn.call.on:
+                    heard = before  # its first sound was still on its way: the phone didn't know of it yet
         # Every phone gets it, the sender too: client_id tells it which bubble now has this seq.
         with _agent_still_gets_it("showing a message on the phones"):
             await self._broadcast(self.store.get_event(seq))
@@ -993,7 +1087,6 @@ class Gateway:
         if self.voice_replies is not None:
             with _agent_still_gets_it("preparing the voice reply"):
                 self.voice_replies.user_message(profile_id, bool(voice), bool(data.get("hands_free")))
-        heard = data.get("heard") if bool(data.get("hands_free")) and isinstance(data.get("heard"), str) else None
         task = asyncio.create_task(self._run_dispatch(conn, msg_id, profile_id, for_agent, attachments,
                                                       spoken=bool(data.get("hands_free")) and not voice,
                                                       in_call=bool(data.get("hands_free")), heard=heard,
@@ -1944,9 +2037,10 @@ class Gateway:
                     instructions = None
                 if in_call:
                     # A hands-free call (docs/voice.md §3): it's a spoken conversation.
-                    from .voice_replies import CALL_NOTE, interrupted_note
-                    cut = interrupted_note(heard) if heard is not None else None
-                    instructions = "\n\n".join(part for part in (CALL_NOTE, cut, instructions) if part)
+                    from .voice_replies import CALL_NOTE
+                    instructions = "\n\n".join(part for part in (CALL_NOTE, instructions) if part)
+                    if heard is not None:
+                        extra["heard"] = heard  # cut off: what of the last reply was heard (docs/voice.md §3)
                 if instructions:
                     extra["instructions"] = instructions  # personality voice (docs/voice.md §2)
             await self._dispatch(profile_id, text, msg_id or str(uuid.uuid4()), **extra)

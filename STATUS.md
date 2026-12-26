@@ -19,7 +19,16 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 >
 > **Handoff checked (2026-12-24, new session):** plugin 596 pass, app 306 pass; your instance is up and its plugin files match `main` exactly. Real-Hermes tests: 45 pass. The five approved exceptions that were missing from AGENTS.md (short replies; call model; skills switch; MCP servers; continuing chats) are now in it, at your OK.
 
-**Weekly phone refresh (2026-12-25):** Lekora was signed again and installed on your phone, and it opens. No app changes. It stops opening on Friday, January 1, 2027 at 7:47 PM Eastern unless it's refreshed before then. (For the build: delete the old built app first, or Xcode adds the new certificate without re-signing.)
+**Weekly phone refresh (2026-12-25):** Lekora stops opening on your phone 7 days after it was signed. It's now signed again and installed by itself every Monday and Thursday at 8 PM (Claude's Scheduled list, "Refresh Lekora on my iPhone"; it runs `tools/refresh_phone.sh`, which builds what's on `main`). The Mac has to be awake with the Claude app open, and the iPhone near it. Twice a week, so one missed run doesn't lock you out.
+
+## Built, waiting for your phone check: smooth calls, and the agent knows what you heard (your report, 2026-12-25; spec: `docs/voice.md` §3 and §4)
+- **Why it was choppy:** the agent's voice was sent uncompressed. It needed 64 KB a second; your Hermes machine managed 47 that evening, with pauses of 1 to 2 seconds. The voice service wasn't the problem.
+- **Now:** the voice is compressed (about 7 KB a second) and goes only to the phone in the call. If the connection still stalls, the pause falls between sentences.
+- **Cutting in:** it stops there, and nothing more of that reply is made or sent. The agent is told exactly what you heard, and that you don't know the rest. That stays with the conversation, so it still holds many turns later. Before, it was told for one turn only.
+- **Also:** after hanging up in the middle of a reply, the chat no longer starts reading that reply out from the beginning. After an incoming phone call or a change of headphones, the call hears you again by itself.
+- **Checked:** all app and plugin tests, the real-Hermes tests, and two reviews by agents that hadn't written it (what they found is fixed). Not checked: a real call on your phone.
+- **To check on your phone:** a call with a longer answer; then cut in early and ask about something it hadn't said yet.
+- **Known limits:** if you send a picture in the same turn, or once Hermes shortens a long chat, the agent can lose the note about what you didn't hear.
 
 ## Built, waiting for your phone check: fast calls again after sending a photo (your report, 2026-12-25; specs: `docs/files.md`, `docs/voice.md`)
 - **What was wrong:** your agent took 31 to 51 seconds to start answering on a call. Hermes sends a chat's newest photos to the AI again with every reply, and that chat had a full-size 7.8 MB photo in it. Hearing you (1 s) and making the voice (0.5 s) were fine.

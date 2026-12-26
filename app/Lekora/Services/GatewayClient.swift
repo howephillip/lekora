@@ -588,6 +588,8 @@ public final class GatewayClient: ObservableObject {
         cacheChanged()
     }
     private var fillsInTimes = false
+    /// Counts the connections made.
+    private(set) var connections = 0
 
     /// Try Again under a message that wasn't delivered or may not have arrived.
     public func sendAgain(_ messageId: String) async {
@@ -638,8 +640,36 @@ public final class GatewayClient: ObservableObject {
         timeline.removeOutgoing(id: messageId)
     }
 
+    /// The chat a hands-free call is on in, if there is one.
+    private(set) var callChat: String?
+    private var callStateSent: Task<Void, Never>?
+
+    /// The hands-free call with `chat` is on: its voice comes to this phone.
+    func callStarted(in chat: String) {
+        callChat = chat
+        sendCallState()
+    }
+
+    /// Whether this phone is in a call, so the instance sends the voice only then (docs/voice.md §4): also after every
+    /// connect, as the instance keeps it per connection. An older plugin answers with an error, which means nothing here.
+    private func sendCallState() {
+        guard case .connected = state, let wsTask = webSocketTask, let instanceId = savedHost?.instanceId else { return }
+        let earlier = callStateSent
+        callStateSent = Task { [weak self] in
+            await earlier?.value  // one after the other: the last one counts
+            guard let self, self.webSocketTask === wsTask else { return }
+            let envelope = Envelope(type: "call.state", instance_id: instanceId, profile_id: self.callChat ?? self.activeProfileId,
+                                    data: CallStateData(on: self.callChat != nil))
+            try? await self.send(envelope, on: wsTask)
+        }
+    }
+
     /// The hands-free call ended: words still on their way go as an ordinary message.
     func callEnded(in chat: String) {
+        if callChat != nil {
+            callChat = nil
+            sendCallState()
+        }
         for message in outbox where message.profileId == chat && message.handsFree {
             change(message.id) {
                 $0.handsFree = false
@@ -1674,6 +1704,8 @@ public final class GatewayClient: ObservableObject {
 
             startHeartbeat()
             startReceiveLoop(wsTask: wsTask)
+            connections += 1
+            sendCallState()
             if let rev = ack.rev {
                 // What's waiting goes once the missed messages are here (`caughtUp`).
                 if !resendSafe { Task { await self.askWhetherCaughtUp(rev: rev, on: wsTask) } }
@@ -2249,8 +2281,11 @@ public final class GatewayClient: ObservableObject {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    /// The file on the phone, fetched from the instance in pieces if needed.
-    public func fileURL(for file: ChatFile) async throws -> URL {
+    /// The file on the phone, fetched from the instance in pieces if needed. During a call the connection is for the
+    /// voice: the sound of the chat's voice notes is only fetched once it's over (`inCall`: the call itself needs it).
+    public func fileURL(for file: ChatFile, inCall: Bool = false) async throws -> URL {
+        if let cached = cachedFileURL(file) { return cached }
+        while !inCall, callChat != nil, file.kind == "audio" { try await Task.sleep(nanoseconds: 300_000_000) }
         if let cached = cachedFileURL(file) { return cached }
         if let running = downloads[file.file_id] { return try await running.value }
         let task = Task { @MainActor [weak self] () throws -> URL in
@@ -2339,7 +2374,7 @@ public final class GatewayClient: ObservableObject {
     /// and waveform; Hermes transcribes it (docs/voice.md). Throws, with nothing sent, when the phone can't keep its
     /// own copy; after that the recording isn't needed any more.
     public func sendVoiceNote(at recording: URL, duration: Double, waveform: [Double],
-                              handsFree: Bool = false, to chat: String? = nil) throws {
+                              handsFree: Bool = false, heard: String? = nil, to chat: String? = nil) throws {
         guard let instanceId = savedHost?.instanceId else {
             throw HostError(code: "DISCONNECTED", reason: "Not connected to the Hermes instance.")
         }
@@ -2348,6 +2383,7 @@ public final class GatewayClient: ObservableObject {
         var message = OutgoingMessage(instanceId: instanceId, profileId: chat, text: "")
         message.voice = VoiceDetails(duration: duration, waveform: waveform)
         message.handsFree = handsFree
+        message.heard = handsFree ? heard : nil
         do {
             message.files = [try delivery.keep(recording, name: recording.lastPathComponent, mime: "audio/mp4", for: message)]
         } catch {
@@ -3054,6 +3090,7 @@ public final class GatewayClient: ObservableObject {
             kanbanChanges += 1
         case "voice.stream":
             guard let envelope = try? decoder.decode(Envelope<VoiceStreamData>.self, from: data) else { return }
+            if let callChat, let from = envelope.profile_id, from != callChat { return }  // another agent's
             onVoiceStream?(envelope.data)
         case "live.audio":
             guard let envelope = try? decoder.decode(Envelope<LiveAudioData>.self, from: data) else { return }
@@ -3071,7 +3108,8 @@ public final class GatewayClient: ObservableObject {
                 try? bytes.write(to: target, options: .atomic)
             }
             var parts = liveSpeech[envelope.data.message_id] ?? []
-            if envelope.data.index >= parts.count { parts.append(envelope.data.file) }
+            // In order: after one that was missed while disconnected, the saved message brings them all.
+            if envelope.data.index == parts.count { parts.append(envelope.data.file) }
             liveSpeech[envelope.data.message_id] = parts
             if let script = envelope.data.script {
                 var scripts = liveScripts[envelope.data.message_id] ?? [:]

@@ -97,7 +97,11 @@ public struct SpeechDetector {
 /// The microphone side: continuous listening with echo cancellation, recording each turn.
 @MainActor
 final class HandsFreeMicrophone {
-    private let engine = AVAudioEngine()
+    struct NoInput: LocalizedError {
+        var errorDescription: String? { "The iPhone has no microphone to give right now." }
+    }
+
+    private var engine = AVAudioEngine()
     private var file: AVAudioFile?
     private var fileURL: URL?
     private var levels: [Double] = []
@@ -126,6 +130,7 @@ final class HandsFreeMicrophone {
         let input = engine.inputNode
         try? input.setVoiceProcessingEnabled(true)  // echo cancellation: it doesn't hear the agent
         let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else { throw NoInput() }
         sampleRate = format.sampleRate
         input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
@@ -137,6 +142,14 @@ final class HandsFreeMicrophone {
         try engine.start()
     }
 
+    /// After iOS stopped it: a phone call, other headphones.
+    func restart() throws {
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        engine = AVAudioEngine()
+        preRoll = []
+        try start()
+    }
 
     func stop() {
         speech.stop()
@@ -409,7 +422,7 @@ public final class HandsFreeSession: ObservableObject {
     }
     @Published public var muted = false {
         didSet {
-            if muted, phase == .hearing { microphone.dropTurn(); phase = .listening }
+            if muted, phase == .hearing, deciding == nil { microphone.dropTurn(); carryOn() }
             detector.reset()
             if muted { level.quiet() }
         }
@@ -424,17 +437,21 @@ public final class HandsFreeSession: ObservableObject {
     let gateway: GatewayClient
     /// Whose call it is: words go there, whatever chat is open by the time they're sent.
     private let chat: String
-    let player = VoicePlayer()
     let speaker = ReplySpeaker()
     private let microphone = HandsFreeMicrophone()
-    private let transcriber = LiveTranscriber()
-    private let sounds = SoundListener()
+    private var transcriber = LiveTranscriber()
+    private var sounds = SoundListener()
     private var detector = SpeechDetector()
     private var watching: AnyCancellable?
-    /// The reply being waited for or played: everything after this point in the chat.
+    /// When your last words were done.
     private var since = Date()
-    private var replyId: String?
-    private var appended = 0
+    /// What the agent has said since then, and what of it you heard.
+    private var reply = CallReply()
+    /// You've said something in this call: what the agent says from then on is spoken.
+    private var answering = false
+    /// The connection your last words went out on, and whether they cut the agent off.
+    private var connection = 0
+    private var cutShort = false
     private var thinkingTimeout: Task<Void, Never>?
     private var ticker: Task<Void, Never>?
     /// The call is on: started and not ended.
@@ -445,6 +462,12 @@ public final class HandsFreeSession: ObservableObject {
     private var run = 0
     /// The current turn began while the agent was talking (it's paused once words meant for it are heard).
     private var interrupting = false
+    /// What was going on when the current turn began: it goes on if that wasn't you.
+    private var before: Phase = .listening
+    /// Your turn is over and its words are being worked out (since when): nothing moves until that's known.
+    private var deciding: Date?
+    /// The words of yours that were checked last.
+    private var checked = ""
     /// The agent's voice is paused because you may be talking; it goes on if that wasn't you
     /// (owner, 2026-11-22: "it completely stops and then never continues").
     private var agentPaused = false
@@ -465,7 +488,6 @@ public final class HandsFreeSession: ObservableObject {
     public init(gateway: GatewayClient) {
         self.gateway = gateway
         chat = gateway.activeProfileId
-        player.belongsToCall = true
         speaker.belongsToCall = true
     }
 
@@ -473,7 +495,7 @@ public final class HandsFreeSession: ObservableObject {
     /// a call that misbehaves can be understood afterwards (docs/voice.md §3, "Diagnostics").
     private func note(_ line: String) {
         HandsFreeLog.log.info("\(line, privacy: .public)")
-        gateway.reportVoiceLog(line, profileId: gateway.activeProfileId)
+        gateway.reportVoiceLog(line, profileId: chat)
     }
 
     private var peak: Float = -100
@@ -486,6 +508,11 @@ public final class HandsFreeSession: ObservableObject {
         // Call Again, after one that failed or ended: as new.
         phase = .starting
         lastWordsUndelivered = false
+        answering = false
+        interrupting = false
+        agentPaused = false
+        deciding = nil
+        microphoneWait = 2
         // From the first moment: everything else goes quiet (a voice note still loading too).
         AudioSessionOwner.handsFree = true
         let allowed = await AVAudioApplication.requestRecordPermission()
@@ -495,9 +522,14 @@ public final class HandsFreeSession: ObservableObject {
             return
         }
         microphone.onLevel = { [weak self] level, duration in self?.heard(level: level, duration: duration) }
+        // New ones each time: both go by how much they've been given, and a new recognizer starts at 0.
+        transcriber.stop()
+        let transcriber = LiveTranscriber()
+        self.transcriber = transcriber
+        sounds = SoundListener()
         let recognizes = await transcriber.prepare()
         guard mine == run else {
-            if !running { transcriber.stop() }  // it only got ready after the call ended
+            transcriber.stop()  // it only got ready after the call ended
             return
         }
         if recognizes {
@@ -527,11 +559,13 @@ public final class HandsFreeSession: ObservableObject {
             phase = .failed("The microphone couldn't start: \(error.localizedDescription)")
             return
         }
+        gateway.callStarted(in: chat)
         note("microphone: \(microphone.formatDescription)")
         ticker = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 300_000_000)
                 guard !Task.isCancelled, let self else { return }
+                self.checkMicrophone()
                 self.checkDelivery()
                 self.tick()
             }
@@ -544,8 +578,10 @@ public final class HandsFreeSession: ObservableObject {
     }
 
     public func end() {
+        if phase == .speaking || agentPaused { noteReply("not over when the call ended") }
         run += 1
         running = false
+        answering = false
         level.quiet()
         thinkingTimeout?.cancel()
         ticker?.cancel()
@@ -555,7 +591,6 @@ public final class HandsFreeSession: ObservableObject {
         AudioSessionOwner.handsFree = false
         watching = nil
         microphone.stop()
-        player.stop()
         speaker.stop()
         thinkingCue.stop()
         gateway.callEnded(in: chat)  // words still on their way go as an ordinary message
@@ -591,7 +626,9 @@ public final class HandsFreeSession: ObservableObject {
         switch phase {
         case .listening, .speaking, .thinking:
             if detector.feed(level: heardOverAgent(dB), duration: duration) == .started {
+                before = phase
                 interrupting = phase != .listening
+                checked = ""
                 turnSeconds = 0
                 loudSeconds = 0
                 microphone.beginTurn()
@@ -599,24 +636,28 @@ public final class HandsFreeSession: ObservableObject {
                 phase = .hearing
             }
         case .hearing:
+            // (A few seconds at most: the call doesn't stay deaf if recognition never answers.)
+            if let deciding, Date().timeIntervalSince(deciding) < 5 { return }
             // Talking over the agent pauses it, but only once words meant for it are heard: not a
             // cough, a door, its own voice leaking back, or "mm-hm" (owner, 2026-11-13 and 2026-11-22).
             // If the turn then turns out not to be you, it goes on where it was.
             if interrupting, !agentPaused, agentTalking {
                 if !transcriber.ready {
                     pauseAgent()  // no words to go by: any sustained sound
-                } else if Interruption.isMeant(heard: transcriber.wordsSoFar, agent: agentText) {
-                    pauseAgent()
+                } else if transcriber.wordsSoFar != checked {
+                    checked = transcriber.wordsSoFar
+                    if Interruption.isMeant(heard: checked, agent: agentText) { pauseAgent() }
                 }
             }
             if detector.feed(level: interrupting && !agentPaused ? heardOverAgent(dB) : dB, duration: duration) == .ended {
                 finishTurn()
             } else if !detector.talking {
+                if interrupting, agentPaused, transcriber.ready, Interruption.isMeant(heard: transcriber.wordsSoFar, agent: agentText) {
+                    finishTurn()  // short, but words for it: "stop"
+                    return
+                }
                 microphone.dropTurn()  // too short to be meant
-                let wasInterrupting = interrupting
-                interrupting = false
-                resumeAgent()
-                phase = wasInterrupting && agentTalking ? .speaking : .listening
+                carryOn()
             }
         default:
             break
@@ -625,50 +666,61 @@ public final class HandsFreeSession: ObservableObject {
 
     private func finishTurn() {
         guard let turn = microphone.endTurn(trailingSilence: detector.endAfter) else {
-            phase = .listening
+            carryOn()
             return
         }
         let wasInterrupting = interrupting
-        interrupting = false
         detector.reset()
         let ended = Date()
+        deciding = ended
+        let mine = run
+        let agentSaid = agentText  // (gone once you hang up)
+        let transcriber = transcriber, sounds = sounds
         Task {
             if transcriber.ready {
                 // Words, not loudness, decide: noise with nothing said is never sent.
                 let pieces = await transcriber.endTurn()
                 try? FileManager.default.removeItem(at: turn.url)
                 let said = pieces.map(\.text).joined(separator: " ")
-                if wasInterrupting, !Interruption.isMeant(heard: said, agent: agentText) {
+                if wasInterrupting, !Interruption.isMeant(heard: said, agent: mine == run ? agentText : agentSaid) {
+                    guard mine == run else { return }
                     // Only the agent's own words, a stray word or "mm-hm" while it talked: not meant
                     // for it. It goes on where it was.
                     note("turn of \(String(format: "%.1f", turn.duration)) s while the agent talked: not meant for it, dropped; it goes on")
-                    resumeAgent()
-                    phase = agentTalking ? .speaking : .listening
+                    carryOn()
                     return
                 }
                 guard !pieces.isEmpty else {
+                    guard mine == run else { return }
                     note("turn of \(String(format: "%.1f", turn.duration)) s: no words recognised, dropped (\(transcriber.stats))")
-                    resumeAgent()
-                    phase = wasInterrupting && agentTalking ? .speaking : .listening
+                    carryOn()
                     return
                 }
-                // Cutting in: the agent is told what of its reply you actually heard.
-                let heardOfReply = wasInterrupting && replyId != nil ? heardSoFar : nil
+                if mine == run, agentTalking, !agentPaused { pauseAgent() }  // for it after all: not a word more
                 // How it was said: laughs, sighs… where they happened.
                 let heard = await sounds.sounds(since: transcriber.turnStartSeconds)
                 let words = SoundCue.weave(words: pieces, sounds: heard)
+                guard mine == run else {
+                    await gateway.sendMessage(words, to: chat)  // you hung up meanwhile: an ordinary message
+                    return
+                }
                 turnSounds = SoundCue.summary(sounds.peaks(since: transcriber.turnStartSeconds))
                 let tags = Set(heard.map(\.tag)).sorted().joined(separator: " ")
                 note("turn of \(String(format: "%.1f", turn.duration)) s: sent \(words.count) characters\(tags.isEmpty ? "" : ", heard \(tags)")")
-                beginWaiting()
+                let known = cutOff()
+                beginWaiting(cutShort: known != nil)
                 turnEnded = ended
                 wordsReady = Date()
-                await gateway.sendMessage(words, handsFree: true, heard: heardOfReply, to: chat)  // straight to the agent: no upload
+                await gateway.sendMessage(words, handsFree: true, heard: known, to: chat)  // straight to the agent: no upload
                 sentAt = Date()
                 return
             }
             // No recognition on this iPhone: send the recording (Hermes transcribes it), but
             // only a real stretch of sound.
+            guard mine == run else {
+                try? FileManager.default.removeItem(at: turn.url)
+                return
+            }
             // Leaving out the quiet that ended the turn.
             let spoken = max(turnSeconds - detector.endAfter, 0.1)
             let speechy = min(loudSeconds / spoken, 1)
@@ -676,14 +728,15 @@ public final class HandsFreeSession: ObservableObject {
             guard turn.duration >= 1.2, speechy >= 0.35 else {
                 note("turn dropped (too short or mostly background)")
                 try? FileManager.default.removeItem(at: turn.url)
-                resumeAgent()
-                phase = wasInterrupting && agentTalking ? .speaking : .listening
+                carryOn()
                 return
             }
             note("turn: sent the recording")
-            beginWaiting()
+            let known = cutOff()
+            beginWaiting(cutShort: known != nil)
             do {
-                try gateway.sendVoiceNote(at: turn.url, duration: turn.duration, waveform: turn.waveform, handsFree: true, to: chat)
+                try gateway.sendVoiceNote(at: turn.url, duration: turn.duration, waveform: turn.waveform, handsFree: true,
+                                          heard: known, to: chat)
             } catch {
                 note("turn didn't send: \(error.localizedDescription)")
                 lastWordsUndelivered = true
@@ -693,16 +746,33 @@ public final class HandsFreeSession: ObservableObject {
         }
     }
 
-    /// What of the current reply has been heard so far (streamed voice, or the iPhone voice).
-    private var heardSoFar: String {
-        let streamed = microphone.speech.heardText
-        return streamed.isEmpty ? speaker.heardText : streamed
+    /// What of the agent's reply you've heard up to now ("" for nothing), to go with your words. nil: you heard all it
+    /// said, so nothing is cut off.
+    private func cutOff() -> String? {
+        guard answering else { return nil }
+        if let known = heardOfReply {
+            noteReply("cut off after about \(EchoFilter.count(known)) words")
+            return known
+        }
+        // Your last words didn't arrive, so the agent hasn't been told yet what they cut off.
+        return gateway.outbox.last {
+            $0.profileId == chat && $0.handsFree && $0.heard != nil && ($0.state == .failed || $0.state == .unsure)
+        }?.heard
+    }
+
+    /// What of the reply has sounded so far; nil when that's all of it. It stays the same while the agent is paused.
+    private var heardOfReply: String? {
+        reply.heard(in: messages, parts: microphone.speech.heardParts, aloud: speaker.speakingId.map { ($0, speaker.heardText) })
+    }
+
+    /// How the reply went, for the call log: never its words.
+    private func noteReply(_ how: String) {
+        note("reply \(how)\(audioArrived == nil ? "" : "; \(microphone.speech.stats)")")
     }
 
     private func pauseAgent() {
         agentPaused = true
         microphone.speech.pause()
-        player.pause()
         speaker.pause()
         note("you started talking: the agent paused")
     }
@@ -712,40 +782,74 @@ public final class HandsFreeSession: ObservableObject {
         guard agentPaused else { return }
         agentPaused = false
         microphone.speech.resume()
-        player.continuePlaying()
         speaker.resume()
     }
 
-    private func beginWaiting() {
+    /// That wasn't a turn: everything goes on as it was before.
+    private func carryOn() {
+        interrupting = false
+        deciding = nil
+        resumeAgent()
+        phase = agentTalking ? .speaking : before
+        followReply()  // what came in meanwhile
+    }
+
+    /// Your words are about to go: nothing the agent said until now is played any more, and its answer is waited for.
+    private func beginWaiting(cutShort: Bool) {
         agentPaused = false
-        player.stop()
+        interrupting = false
+        deciding = nil
         speaker.stop()
         microphone.speech.stop()
-        // Whatever of an earlier reply is still arriving isn't played into this turn.
-        staleStreams.formUnion(seenStreams)
-        streamKey = nil
-        streamedParts = []
-        playedFiles = []
+        answering = true
+        self.cutShort = cutShort
+        connection = gateway.connections
+        letGo()
+        if let sounding { reply.letGo(sounding) }
+        turn += 1
+        given = []
+        allSent = []
+        sounding = nil
+        fetching = false
+        failedFetches = 0
         phase = .thinking
         turnEnded = nil
         wordsReady = nil
         sentAt = nil
         audioArrived = nil
         since = Date()
-        replyId = nil
-        appended = 0
         lastWordsUndelivered = false
         thinkingTimeout?.cancel()
         thinkingTimeout = Task { [weak self] in
             var waited = 0
             while waited < 120 {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
-                guard !Task.isCancelled, let self, self.phase == .thinking else { return }
-                if !self.isReconnecting { waited += 1 }  // the agent can't answer while the connection is down
+                guard !Task.isCancelled, let self else { return }
+                // The agent can't answer while the connection is down. A noise in between doesn't end the wait.
+                if self.phase == .thinking, !self.isReconnecting { waited += 1 }
             }
             self?.phase = .listening  // no reply after two minutes: your turn again
         }
     }
+
+    /// A phone call or other headphones stop the microphone. Without this the agent would talk on, and not hear you.
+    private func checkMicrophone() {
+        guard !microphone.isRunning, Date() >= microphoneDue else { return }
+        microphoneDue = Date().addingTimeInterval(1)
+        if phase == .hearing, deciding == nil {
+            microphone.dropTurn()
+            carryOn()
+        }
+        guard (try? microphone.restart()) != nil else { return }  // (not while the phone call lasts)
+        // Each time it waits longer: should starting it ever disturb the agent's voice, that can't go on and on.
+        microphoneDue = Date().addingTimeInterval(microphoneWait)
+        microphoneWait = min(microphoneWait * 2, 60)
+        detector.reset()
+        detector.remeasure()
+        note("the microphone had stopped; on again: \(microphone.formatDescription)")
+    }
+    private var microphoneDue = Date.distantPast
+    private var microphoneWait: TimeInterval = 2
 
     /// A few times a second: is the connection there, and did your words get to the agent?
     private func checkDelivery() {
@@ -769,56 +873,74 @@ public final class HandsFreeSession: ObservableObject {
 
     // MARK: - The agent's reply
 
-    private var messages: [ChatEntry] { gateway.timeline.entries(for: gateway.activeProfileId) }
+    private var messages: [ChatEntry] { gateway.timeline.entries(for: chat) }
 
-    /// Watches the chat after your turn: your transcript, then the agent's reply, played as it comes.
-    private func followReply() {
-        guard phase == .thinking || phase == .speaking,
-              let reply = messages.last(where: { $0.role == .agent && ($0.date ?? .distantPast) >= since.addingTimeInterval(-1) })
-        else { return }
-        if replyId != reply.id {
-            replyId = reply.id
-            appended = 0
-        }
-        let key = reply.voiceKey ?? reply.id
-        let isVoice = reply.voicing != nil || gateway.voiceReplies[key] != nil || reply.spoken != nil
-        // A voice reply is only ever heard in the agent's voice: never the iPhone's on top.
-        if isVoice, speaker.speakingId == reply.id { speaker.stop() }
-        if isVoice, gateway.streamingReplies.contains(key) {
-            followStreamed(reply, key: key)
-        } else if isVoice {
-            let parts = (reply.spoken?.isEmpty == false ? reply.spoken : gateway.liveSpeech[key]) ?? []
-            let done = reply.spoken != nil || reply.voiceProblem != nil
-            if !parts.isEmpty, audioArrived == nil { audioArrived = Date() }
-            if appended < parts.count { playNext(parts, of: reply.id) }
-            player.expectsMore = !done
-            if done, appended >= parts.count, !player.isPlaying, phase == .speaking || parts.isEmpty {
-                replyFinished()
-            }
-        } else if gateway.hermesVoice[gateway.activeProfileId]?.available != false, reply.status == .streaming {
-            // The agent has (or may have) its own voice: wait for it rather than starting the
-            // iPhone voice, which would then talk on top of it (owner, 2026-11-13).
-            return
-        } else {
-            // No Hermes voice (or a finished reply that never got one): the iPhone voice reads it.
-            thinkingTimeout?.cancel()
-            phase = .speaking
-            let settings = gateway.voiceSettings[gateway.activeProfileId] ?? .standard
-            speaker.follow(id: reply.id, text: reply.text, final: reply.status != .streaming, settings: settings)
-            if reply.status != .streaming, speaker.speakingId == nil { replyFinished() }
-        }
+    /// Whatever the agent has said until now is from before your last words. If they cut it off, so is a reply that was
+    /// only announced: the agent is told that none of it was heard.
+    private func letGo() {
+        reply.begin(after: messages, announced: cutShort ? Array(gateway.voiceReplies.keys) : [])
     }
 
+    /// The instance hasn't confirmed your last words yet. It does that before the agent gets them, so what the agent says
+    /// until then isn't its answer. (After a new connection that holds only if you cut it off: what was said meanwhile
+    /// comes first, and your words may have been part of that.)
+    private var wordsOnTheirWay: Bool {
+        (cutShort || connection == gateway.connections)
+            && gateway.outbox.contains {
+                $0.profileId == chat && $0.handsFree && $0.createdAt >= since && ($0.state == .waiting || $0.state == .handed)
+            }
+    }
+
+    /// Watches the chat after your turn: the agent's messages, one after another, played as they come.
+    private func followReply() {
+        guard answering, phase == .thinking || phase == .speaking || phase == .listening else { return }
+        guard !wordsOnTheirWay else {
+            if cutShort { letGo() }
+            return
+        }
+        let said = reply.current(in: messages)
+        for entry in said where !reply.finished.contains(reply.key(of: entry)) {
+            guard follow(entry) else { return }
+            reply.finished.insert(reply.key(of: entry))
+        }
+        if !said.isEmpty { replyFinished() }
+    }
+
+    /// Plays what there is of one of the agent's messages. True once all of it has been heard.
+    private func follow(_ entry: ChatEntry) -> Bool {
+        let key = reply.key(of: entry)
+        if entry.voicing != nil || gateway.voiceReplies[key] != nil || entry.spoken != nil {
+            // A voice reply is only ever heard in the agent's voice: never the iPhone's on top.
+            if speaker.speakingId == entry.id { speaker.stop() }
+            reply.readAloud.remove(entry.id)
+            return followVoice(entry, key: key)
+        }
+        // The agent has (or may have) its own voice: wait for it rather than starting the
+        // iPhone voice, which would then talk on top of it (owner, 2026-11-13).
+        if gateway.hermesVoice[chat]?.available != false, entry.status == .streaming { return false }
+        // No Hermes voice (or a finished reply that never got one): the iPhone voice reads it.
+        let settings = gateway.voiceSettings[chat] ?? .standard
+        reply.readAloud.insert(entry.id)
+        speaker.follow(id: entry.id, text: entry.text, final: entry.status != .streaming, settings: settings)
+        if speaker.speakingId != nil, phase != .speaking {
+            thinkingTimeout?.cancel()
+            phase = .speaking
+        }
+        return entry.status != .streaming && speaker.speakingId == nil
+    }
+
+    // MARK: - The agent's own voice: sound streamed as it's made (docs/voice.md §4), or a file for each part
+
+    /// Parts ("key#index") given to the speaker, as a stream or a file: each is played once.
+    private var given: Set<String> = []
+    /// Messages the instance has sent all the sound of.
+    private var allSent: Set<String> = []
+    /// The message whose sound came last.
+    private var sounding: String?
     private var fetching = false
-
-    // MARK: - Direct voice: sound streamed as it's made (docs/voice.md §4)
-
-    private var streamKey: String?
-    /// Parts ("key#index") heard as a stream; their saved files aren't played again.
-    private var streamedParts: Set<String> = []
-    private var playedFiles: Set<String> = []
-    private var seenStreams: Set<String> = []
-    private var staleStreams: Set<String> = []
+    private var failedFetches = 0
+    /// Counts your turns: a file fetched for an earlier one isn't played.
+    private var turn = 0
 
     /// While the agent talks, only sound clearly louder than its own voice leaking back from
     /// the speaker counts as you (you close to the phone: about -20 dB; its voice: -30 to -45).
@@ -827,68 +949,101 @@ public final class HandsFreeSession: ObservableObject {
         return min(dB, detector.threshold - 1)
     }
 
-    /// What the agent is saying now (to tell its voice leaking back from yours).
-    private var agentText: String { messages.last(where: { $0.id == replyId })?.text ?? "" }
+    /// What the agent has said so far (to tell its voice leaking back from yours).
+    private var agentText: String { EchoFilter.said(reply.text(in: messages), words: wordsSaid) }
+
+    /// How many words of its reply the agent has said.
+    private var wordsSaid: Int { EchoFilter.count(heardOfReply ?? reply.text(in: messages)) }
 
     /// The agent has sound playing or waiting to go on (a pause still counts: it may resume).
-    private var agentTalking: Bool { agentPaused || player.isPlaying || speaker.speakingId != nil || microphone.speech.isSpeaking }
+    private var agentTalking: Bool { agentPaused || speaker.speakingId != nil || microphone.speech.isSpeaking }
 
     private func streamed(_ chunk: VoiceStreamData) {
-        guard phase == .thinking || phase == .speaking || (phase == .hearing && interrupting) else { return }
-        guard !staleStreams.contains(chunk.message_id) else { return }
-        seenStreams.insert(chunk.message_id)
-        // This turn's reply (or the agent's next message in it): queued after what's playing.
-        streamKey = chunk.message_id
+        guard running, answering, !reply.isOld(chunk.message_id) else { return }
+        guard !wordsOnTheirWay else { return reply.letGo(chunk.message_id) }
+        if chunk.end == true {
+            allSent.insert(chunk.message_id)
+            microphone.speech.endOfReply()
+            _ = nextFile(of: chunk.message_id, in: gateway.liveSpeech[chunk.message_id] ?? [])
+            return
+        }
         let piece = "\(chunk.message_id)#\(chunk.index)"
-        if chunk.last == true {
-            microphone.speech.finish(piece: piece, text: chunk.text)
-            microphone.speech.flush()
-        }
-        guard let pcm = Data(base64Encoded: chunk.data), !pcm.isEmpty else { return }
-        streamedParts.insert(piece)
-        let first = audioArrived == nil
-        if first { audioArrived = Date() }
-        thinkingTimeout?.cancel()
-        microphone.speech.play(pcm: pcm, rate: chunk.rate, piece: piece)
-        if phase == .thinking { phase = .speaking }
-        if first { reportTiming() }
-    }
-
-    /// A streamed reply: parts that weren't streamed (the voice service failed) play from their
-    /// files; it's over once it's saved and everything has been heard.
-    private func followStreamed(_ reply: ChatEntry, key: String) {
-        let parts = (reply.spoken?.isEmpty == false ? reply.spoken : gateway.liveSpeech[key]) ?? []
-        for (index, part) in parts.enumerated()
-        where !streamedParts.contains("\(key)#\(index)") && !playedFiles.contains(part.file_id) {
-            playedFiles.insert(part.file_id)
-            fetching = true
-            Task {
-                defer { fetching = false }
-                guard let url = try? await gateway.fileURL(for: part) else { return }
-                thinkingTimeout?.cancel()
-                microphone.speech.play(file: url)
-                if phase == .thinking { phase = .speaking }
+        // Sound this version can't play isn't noted: that part is played from its file.
+        if let sound = Data(base64Encoded: chunk.data), !sound.isEmpty, chunk.codec == nil || chunk.codec == "opus" {
+            let first = audioArrived == nil
+            soundArrived(piece, of: chunk.message_id)
+            if chunk.codec == nil {
+                microphone.speech.play(pcm: sound, rate: chunk.rate, piece: piece)
+            } else {
+                microphone.speech.play(opus: sound, rate: chunk.rate, skip: chunk.skip ?? 0, piece: piece)
             }
+            if first { reportTiming() }
         }
-        let done = reply.spoken != nil || reply.voiceProblem != nil
-        if done, !fetching, !microphone.speech.isSpeaking, phase == .speaking || (parts.isEmpty && reply.voiceProblem != nil) {
-            replyFinished()
+        if chunk.last == true, given.contains(piece) { microphone.speech.finish(piece: piece, text: chunk.text) }
+    }
+
+    /// Sound of the reply is there, about to be played.
+    private func soundArrived(_ piece: String, of key: String) {
+        given.insert(piece)
+        sounding = key
+        thinkingTimeout?.cancel()
+        if audioArrived == nil { audioArrived = Date() }
+        if phase == .thinking || phase == .listening {
+            phase = .speaking
+        } else if phase == .hearing, !agentTalking,
+                  !interrupting || !transcriber.ready || Interruption.isMeant(heard: transcriber.wordsSoFar, agent: agentText) {
+            // You're talking: it waits until it's clear whether that was for it. (A noise while it was thinking doesn't
+            // hold it up; words that follow pause it.)
+            agentPaused = true
+            microphone.speech.pause()
         }
     }
 
-    private func playNext(_ parts: [ChatFile], of id: String) {
+    /// The first part that still has to be played from its file. Without one, and with everything sent, the speaker has
+    /// all there is of this message.
+    private func nextFile(of key: String, in parts: [ChatFile]) -> Int? {
+        let next = parts.indices.first { !given.contains("\(key)#\($0)") }
+        if next == nil, allSent.contains(key) { reply.ended.insert(key) }
+        return next
+    }
+
+    /// The parts that weren't streamed are played from their files, in order. True once everything has been heard.
+    private func followVoice(_ entry: ChatEntry, key: String) -> Bool {
+        let parts = (entry.spoken?.isEmpty == false ? entry.spoken : gateway.liveSpeech[key]) ?? []
+        if entry.spoken != nil || entry.voiceProblem != nil, allSent.insert(key).inserted, sounding == key {
+            microphone.speech.endOfReply()  // (an older plugin doesn't say so itself)
+        }
+        if let next = nextFile(of: key, in: parts) {
+            playFile(parts[next], as: "\(key)#\(next)", of: key)
+            return false
+        }
+        return reply.ended.contains(key) && !fetching && !microphone.speech.isSpeaking
+    }
+
+    private func playFile(_ part: ChatFile, as piece: String, of key: String) {
         guard !fetching else { return }
         fetching = true
+        let mine = turn
         Task {
-            defer { fetching = false }
-            while appended < parts.count, replyId == id {
-                guard let url = try? await gateway.fileURL(for: parts[appended]) else { break }
-                thinkingTimeout?.cancel()
-                phase = .speaking
-                player.append(id: id, url: url)
-                if appended == 0 { reportTiming() }
-                appended += 1
+            let url = try? await gateway.fileURL(for: part, inCall: true)
+            guard mine == turn, running else { return }
+            if let url {
+                failedFetches = 0
+                let first = audioArrived == nil
+                soundArrived(piece, of: key)
+                microphone.speech.play(file: url, piece: piece)
+                if first { reportTiming() }
+            } else {
+                // Tried again in a moment. A part that can't be had doesn't hold up the rest.
+                if case .connected = gateway.state { failedFetches += 1 }
+                if failedFetches >= 3 {
+                    failedFetches = 0
+                    given.insert(piece)
+                }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard mine == turn, running else { return }
             }
+            fetching = false
             followReply()
         }
     }
@@ -906,7 +1061,7 @@ public final class HandsFreeSession: ObservableObject {
             total: now.timeIntervalSince(ended) + detector.endAfter,
             sounds: turnSounds.isEmpty ? nil : turnSounds)
         HandsFreeLog.log.info("Hands-free timing: \(timing.total, format: .fixed(precision: 1), privacy: .public)s from your last word to the first sound")
-        gateway.reportVoiceTiming(timing, profileId: gateway.activeProfileId)
+        gateway.reportVoiceTiming(timing, profileId: chat)
         turnEnded = nil
     }
 
@@ -914,6 +1069,7 @@ public final class HandsFreeSession: ObservableObject {
     /// The reply is done: your turn.
     private func replyFinished() {
         guard phase == .speaking || phase == .thinking else { return }
+        noteReply("finished")
         phase = .listening
         detector.reset()
     }
@@ -922,7 +1078,7 @@ public final class HandsFreeSession: ObservableObject {
     func tick() {
         guard phase == .speaking else { silentSince = nil; return }
         guard !agentTalking, !fetching else { silentSince = nil; return }
-        // Nothing playing: the reply decides whether it's over (all its sound heard and saved).
+        // Nothing playing: the reply decides whether it's over (all its sound heard and sent).
         // A gap while more is on its way (slow internet, the next sentence) is not the end
         // (owner, 2026-11-13: replies stopped and the call went back to listening).
         followReply()
@@ -930,7 +1086,8 @@ public final class HandsFreeSession: ObservableObject {
         let now = Date()
         if let since = silentSince, now.timeIntervalSince(since) > 20 {
             note("reply: nothing more arrived for 20 s, your turn")
-            replyFinished()
+            phase = .listening  // (if more does come, it's still played)
+            detector.reset()
         } else if silentSince == nil {
             silentSince = now
         }
@@ -938,191 +1095,152 @@ public final class HandsFreeSession: ObservableObject {
     private var silentSince: Date?
 }
 
+/// What the agent has said in a call since your last words, and what you know of it (docs/voice.md §3): you don't know what
+/// never sounded. Apart from the microphone and the speaker, so it can be tested.
+struct CallReply {
+    /// Its messages from before your last words, by id and by the id their sound comes under: they never sound again.
+    private var old: Set<String> = []
+    private var oldSeq = 0
+    /// The texts of messages still being written, as last seen, by the id their sound comes under.
+    private var drafts: [String: String] = [:]
+    /// A message that was being written when the connection was lost comes back under another id.
+    private var renamed: [String: String] = [:]
 
-/// Plays the agent's streamed voice as it arrives (docs/voice.md §4): 16-bit mono PCM pieces,
-/// and whole files for parts that weren't streamed, one after another.
-@MainActor
-final class StreamSpeaker {
-    private let engine = AVAudioEngine()
-    private let node = AVAudioPlayerNode()
-    private var format: AVAudioFormat?
-    private var queued = 0
-    private var generation = 0
-    /// A little sound is kept in hand before playing, so uneven arrival over the internet
-    /// doesn't stutter (owner, 2026-11-13); after running dry, a little less to resume.
-    private var holding: [(buffer: AVAudioPCMBuffer, piece: String?)] = []
-    private var heldSeconds: Double = 0
-    private var flowing = false
-    private let startAfter: Double = 0.5
-    private let resumeAfter: Double = 0.3
-    /// Everything queued has been heard.
-    var onIdle: (() -> Void)?
-    var isSpeaking: Bool { queued > 0 || !holding.isEmpty }
+    /// Messages the speaker has all the sound of; those heard to the end; those the iPhone voice reads.
+    var ended: Set<String> = []
+    var finished: Set<String> = []
+    var readAloud: Set<String> = []
 
-    private func ready(rate: Double) -> AVAudioFormat? {
-        if let format, format.sampleRate == rate, engine.isRunning { return format }
-        guard queued == 0 || format == nil, let wanted = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1) else {
-            return format
+    /// Your words: whatever the agent has said (`entries`), or announced as given here, is from before.
+    mutating func begin(after entries: [ChatEntry], announced: [String] = []) {
+        for entry in current(in: entries) { old.formUnion([entry.id, key(of: entry)]) }
+        old.formUnion(announced)
+        oldSeq = max(oldSeq, entries.compactMap(\.seq).max() ?? 0)
+        ended = []
+        finished = []
+        readAloud = []
+    }
+
+    /// This one is from before as well.
+    mutating func letGo(_ key: String) { old.insert(key) }
+
+    func isOld(_ key: String) -> Bool { old.contains(key) }
+
+    /// The id a message's sound comes under.
+    func key(of entry: ChatEntry) -> String { renamed[entry.id] ?? entry.voiceKey ?? entry.id }
+
+    /// The agent's messages since your last words, in order.
+    mutating func current(in entries: [ChatEntry]) -> [ChatEntry] {
+        var said: [ChatEntry] = []
+        for entry in entries.reversed() {
+            if let seq = entry.seq, seq <= oldSeq { break }
+            if entry.role == .agent { said.insert(entry, at: 0) }
         }
-        if format == nil { engine.attach(node) } else { node.stop(); engine.disconnectNodeOutput(node) }
-        engine.connect(node, to: engine.mainMixerNode, format: wanted)
-        format = wanted
-        if !engine.isRunning {
-            engine.prepare()
-            do { try engine.start() } catch {
-                HandsFreeLog.log.error("Streamed voice couldn't start: \(error.localizedDescription, privacy: .public)")
-                return nil
+        let here = Set(said.map(\.id))
+        for entry in said {
+            let key = key(of: entry)
+            if entry.status == .streaming {
+                drafts[key] = entry.text
+            } else if drafts.removeValue(forKey: key) == nil,
+                      let draft = drafts.first(where: { !here.contains($0.key) && Self.isSame(entry.text, as: $0.value) }) {
+                renamed[entry.id] = draft.key
+                drafts[draft.key] = nil
             }
         }
-        return wanted
+        return said.filter { !isOld($0.id) && !isOld(key(of: $0)) }
     }
 
-    /// What each streamed part said and how much of it has played (docs/voice.md §3: the agent is told
-    /// what you heard when you cut in).
-    private struct Piece { let key: String; var text: String?; var frames: Double = 0; var played: Double = 0; var complete = false }
-    private var pieces: [Piece] = []
-    private(set) var paused = false
-
-    /// The words of a streamed part, given with its last chunk.
-    func finish(piece key: String, text: String?) {
-        if let i = pieces.firstIndex(where: { $0.key == key }) {
-            pieces[i].text = text ?? pieces[i].text
-            pieces[i].complete = true
-        } else if let text {
-            pieces.append(Piece(key: key, text: text, complete: true))
-        }
+    /// Whether a saved message is the one that was being written.
+    private static func isSame(_ text: String, as draft: String) -> Bool {
+        text == draft || (draft.count >= 20 && text.hasPrefix(draft))
     }
 
-    /// What of the reply has actually been heard: whole parts played to the end, then the share of the
-    /// part playing now.
-    var heardText: String {
-        var out: [String] = []
-        for piece in pieces {
-            guard let text = piece.text else { continue }
-            if piece.complete, piece.frames > 0, piece.played >= piece.frames {
-                out.append(text)
-                continue
-            }
-            if piece.frames > 0, piece.played > 0 {
-                let words = text.split(separator: " ")
-                let share = min(piece.played / piece.frames, 1)
-                out.append(words.prefix(Int((Double(words.count) * share).rounded(.down))).joined(separator: " "))
-            }
-            break
-        }
-        return out.filter { !$0.isEmpty }.joined(separator: " ")
+    /// All it said, the way it's spoken.
+    mutating func text(in entries: [ChatEntry]) -> String {
+        current(in: entries).map(Self.spoken).joined(separator: " ")
     }
 
-    /// Paused while you start talking over it; it goes on if that wasn't you.
-    func pause() {
-        guard !paused else { return }
-        paused = true
-        node.pause()
-    }
+    private static func spoken(_ entry: ChatEntry) -> String { SpeechText.clean(entry.spokenText ?? entry.text) }
 
-    func resume() {
-        guard paused else { return }
-        paused = false
-        if queued > 0 { node.play() }
-    }
-
-    func play(pcm: Data, rate: Int, piece: String? = nil) {
-        guard rate > 0, let format = ready(rate: Double(rate)) else { return }
-        let frames = pcm.count / 2
-        guard frames > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
-              let out = buffer.floatChannelData?[0] else { return }
-        buffer.frameLength = AVAudioFrameCount(frames)
-        pcm.withUnsafeBytes { raw in
-            let samples = raw.bindMemory(to: Int16.self)
-            for i in 0..<frames { out[i] = Float(Int16(littleEndian: samples[i])) / 32_768 }
-        }
-        if let piece, !pieces.contains(where: { $0.key == piece }) { pieces.append(Piece(key: piece)) }
-        hold(buffer, piece: piece)
-    }
-
-    /// The end of a streamed part: play whatever is held.
-    func flush() {
-        guard !holding.isEmpty else { return }
-        flowing = true
-        let held = holding
-        holding = []
-        heldSeconds = 0
-        held.forEach { schedule($0.buffer, piece: $0.piece) }
-    }
-
-    private func hold(_ buffer: AVAudioPCMBuffer, piece: String?) {
-        if flowing {
-            schedule(buffer, piece: piece)
-            return
-        }
-        holding.append((buffer, piece))
-        heldSeconds += Double(buffer.frameLength) / buffer.format.sampleRate
-        if heldSeconds >= (generation == startedGeneration ? resumeAfter : startAfter) {
-            startedGeneration = generation
-            flush()
-        }
-    }
-    private var startedGeneration = -1
-
-    func play(file url: URL) {
-        guard let file = try? AVAudioFile(forReading: url),
-              let target = ready(rate: format?.sampleRate ?? file.processingFormat.sampleRate),
-              let input = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)),
-              (try? file.read(into: input)) != nil,
-              let converter = AVAudioConverter(from: file.processingFormat, to: target) else { return }
-        let capacity = AVAudioFrameCount(Double(input.frameLength) * target.sampleRate / file.processingFormat.sampleRate) + 1024
-        guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
-        var given = false
-        var error: NSError?
-        converter.convert(to: output, error: &error) { _, status in
-            if given { status.pointee = .endOfStream; return nil }
-            given = true
-            status.pointee = .haveData
-            return input
-        }
-        if error == nil, output.frameLength > 0 {
-            flush()
-            schedule(output, piece: nil)
-        }
-    }
-
-    private func schedule(_ buffer: AVAudioPCMBuffer, piece: String? = nil) {
-        queued += 1
-        let current = generation
-        let frames = Double(buffer.frameLength)
-        if let piece, let i = pieces.firstIndex(where: { $0.key == piece }) { pieces[i].frames += frames }
-        node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, self.generation == current else { return }
-                if let piece, let i = self.pieces.firstIndex(where: { $0.key == piece }) { self.pieces[i].played += frames }
-                self.queued = max(self.queued - 1, 0)
-                if self.queued == 0 {
-                    self.flowing = false  // ran dry: hold a little again before resuming
-                    self.onIdle?()
-                }
+    /// What you heard of it: "" for nothing. nil when it said nothing, or you heard all of it: then nothing is cut off.
+    /// `parts`: its voice, as far as it has sounded. `aloud`: the message the iPhone voice is reading, and what it has said.
+    mutating func heard(in entries: [ChatEntry], parts: [HeardPart], aloud: (id: String, text: String)? = nil) -> String? {
+        let messages = current(in: entries)
+        var known: [String] = []
+        func soFar() -> String { known.filter { !$0.isEmpty }.joined(separator: " ") }
+        for entry in messages {
+            let key = key(of: entry), text = Self.spoken(entry), written = entry.status != .streaming
+            if finished.contains(key) {
+                known.append(text)
+            } else if readAloud.contains(entry.id) {
+                let reading = aloud?.id == entry.id
+                known.append(reading ? aloud?.text ?? "" : written ? text : "")
+                if reading || !written { return soFar() }
+            } else {
+                let own = parts.filter { Self.message(of: $0) == key }
+                let (words, all) = Self.heard(own, of: text, written: written, ended: ended.contains(key))
+                known.append(words)
+                if !all { return soFar() }
             }
         }
-        if !node.isPlaying && !paused { node.play() }
+        // Sound that's here before its message.
+        let keys = Set(messages.map { self.key(of: $0) })
+        var early: [String] = []
+        for part in parts where !keys.contains(Self.message(of: part)) && !early.contains(Self.message(of: part)) {
+            early.append(Self.message(of: part))
+        }
+        for key in early {
+            let own = parts.filter { Self.message(of: $0) == key }
+            let (words, all) = Self.heard(own, of: "", written: false, ended: ended.contains(key))
+            known.append(words)
+            if !all { return soFar() }
+        }
+        return nil
     }
 
-    /// Stop at once (you talked over it, or the call ended).
-    func stop() {
-        generation += 1
-        queued = 0
-        holding = []
-        heldSeconds = 0
-        flowing = false
-        paused = false
-        pieces = []
-        node.stop()
+    private static func message(of part: HeardPart) -> String {
+        part.piece.lastIndex(of: "#").map { String(part.piece[..<$0]) } ?? part.piece
+    }
+
+    /// About how fast a voice talks, for a part whose words aren't known (yet).
+    static let charactersPerSecond = 14.0
+
+    /// What was heard of one message (`parts`: its sound), and whether that's all of it.
+    private static func heard(_ parts: [HeardPart], of text: String, written: Bool, ended: Bool) -> (words: String, all: Bool) {
+        let words = EchoFilter.split(text)
+        var said: [Substring] = []
+        var guessed = false
+        for part in parts {
+            if part.text != nil {
+                said += EchoFilter.split(part.words)
+            } else {
+                // It goes on in the message where the parts before it ended.
+                guessed = true
+                let rest = words.dropFirst(said.count).joined(separator: " ")
+                let share = part.seconds * charactersPerSecond / Double(rest.count + 1)
+                said += EchoFilter.split(HeardPart.opening(of: rest, share: min(share, 1)))
+            }
+            guard part.whole else { return (said.joined(separator: " "), false) }
+        }
+        return (said.joined(separator: " "), ended || (written && !guessed && said.count >= words.count))
     }
 }
-
 
 /// Telling your words from the agent's own voice leaking back into the microphone.
 public enum EchoFilter {
     static func words(_ text: String) -> [String] {
         text.lowercased().split { !$0.isLetter && !$0.isNumber && $0 != "'" }.map(String.init)
+    }
+
+    static func split(_ text: String) -> [Substring] { text.split(whereSeparator: \.isWhitespace) }
+
+    static func count(_ text: String) -> Int { split(text).count }
+
+    /// The first words of `text`, and a few more: only what the agent has said by now can leak back, a word from further
+    /// on in its reply is yours. All of it from the start, as recognition gives back its whole phrase: what leaked in
+    /// before you began talking too (measured: with only the last words, one noise in four passed for you).
+    static func said(_ text: String, words: Int, margin: Int = 12) -> String {
+        split(text).prefix(max(words, 0) + margin).joined(separator: " ")
     }
 
     /// How many of the words heard aren't in what the agent is saying.

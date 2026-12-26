@@ -281,10 +281,13 @@ async def test_cutting_in_tells_the_agent_what_was_actually_heard(fgw, store, fi
             break
         await asyncio.sleep(0.02)
     in_call, typed = fgw.received[-2][3], fgw.received[-1][3]
-    assert "heard only this much" in in_call and "The first is" in in_call and "did not hear the rest" in in_call
+    assert fgw.heard == ["There are three options. The first is", None], "passed on for Hermes, only from a call"
+    assert "three options" not in in_call, "not said twice"
     assert typed is None, "nothing added outside a call (rule 7)"
     from lekora.voice_replies import CALL_NOTE, interrupted_note
     assert "one to three short" in CALL_NOTE, "call replies are short, like a phone call"
+    told = interrupted_note("There are three options. The first is")
+    assert "heard only this much" in told and "The first is" in told and "did not hear the rest" in told
     assert "before hearing any of it" in interrupted_note("")
     await ws.close()
 

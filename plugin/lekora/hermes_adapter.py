@@ -31,6 +31,7 @@ from gateway.platforms.event import MessageEvent, MessageType
 
 from . import hermes_streaming
 from .agent_bridge import SKILL_CATEGORY, SKILL_NAME, AgentBridge, ensure_skill, install_command
+from .heard import unheard_note
 from .hermes_files import TOOL_NAME, TOOL_SCHEMA, TOOLSET, inbound_media, send_file_async, send_file_tool
 from .hermes_routes import DEFAULT_PROFILE_ID, ProfileRouter, check_routed
 from .prompts import CARD_MESSAGE_PREFIX, Resolvers
@@ -257,6 +258,7 @@ class LekoraAdapter(BasePlatformAdapter):
         self._live = LiveReplies(
             lambda: self._service.gateway if self._service is not None else None,
             cursor=lambda: hermes_streaming.cursor_of(self.gateway_runner))
+        self._unheard: dict[str, str] = {}  # by Hermes chat: a note waiting for the turn it goes with
         # A copy started inside another agent's profile stays idle (see connect), so it
         # must not become that agent's home channel either: its job output would be lost.
         if named_profile_in_scope(getattr(self, "_owner_profile", None)) is None:
@@ -702,7 +704,7 @@ class LekoraAdapter(BasePlatformAdapter):
     # -- AgentBridge: phone -> agent -----------------------------------------
     async def deliver_to_agent(self, profile_id: str, text: str, message_id: str,
                                files: Optional[list[dict]] = None, instructions: Optional[str] = None,
-                               spoken: bool = False) -> None:
+                               spoken: bool = False, heard: Optional[str] = None) -> None:
         if not self._message_handler:
             return
         # Routes were refreshed when the gateway checked this profile (offered_profiles),
@@ -729,7 +731,66 @@ class LekoraAdapter(BasePlatformAdapter):
             event.media_urls = media.media_urls
             event.media_types = media.media_types
             event.media_text_inlined = media.media_text_inlined
+        try:
+            self._tell_unheard(profile_id, event, heard)
+        except Exception:
+            logger.warning("Lekora: couldn't tell the agent what of its reply was heard", exc_info=True)
         await self.handle_message(event)
+
+    def _tell_unheard(self, chat_id: str, event: MessageEvent, heard: Optional[str]) -> None:
+        """The user cut off a spoken reply (docs/voice.md §3): the agent is told what they never heard.
+
+        The note goes through Hermes' own notes for one turn: Hermes adds them to the user's message in
+        the model's copy only and sends that same copy again on every later turn, so it's still known
+        ten turns on, and no chat app shows it. (A plugin hook would do the same, but hooks run only for
+        agents that switched the plugin on, and every agent takes calls.) Hermes internals: re-check on
+        upgrades. Without them the note is part of this turn's instruction, and lasts one turn."""
+        runner, key = self.gateway_runner, self._session_key_for(chat_id)
+        note = self._unheard_note(chat_id, event.message_id, heard) if heard is not None else None
+        take = getattr(runner, "_consume_pending_turn_sidecar_notes", None)
+        put = getattr(runner, "_set_pending_turn_sidecar_notes", None)
+        if not (key and callable(take) and callable(put)):
+            if note:
+                event.channel_prompt = "\n\n".join(filter(None, (event.channel_prompt, note)))
+            return
+        waiting = self._unheard.pop(key, None)
+        if waiting is None and not note:
+            return
+        notes = take(key)
+        if waiting in notes:
+            if runner._is_session_running(key) and not heard:
+                note = None  # the message it's about is still in line, and nothing was written since
+                self._unheard[key] = waiting
+            else:
+                notes.remove(waiting)  # its message never became a turn of its own
+        if note and any(not kind.startswith("audio/") for kind in event.media_types or []):
+            # With a picture, Hermes would make the note part of the message people see.
+            event.channel_prompt = "\n\n".join(filter(None, (event.channel_prompt, note)))
+        elif note and not self._answers_a_question(key):
+            notes.append(note)
+            self._unheard[key] = note
+        put(key, notes)
+
+    @staticmethod
+    def _answers_a_question(session_key: str) -> bool:
+        """The agent is waiting for an answer: the next message goes into its running turn, not a new one."""
+        try:
+            from tools.clarify_gateway import get_pending_for_session
+            return get_pending_for_session(session_key, include_choice_prompts=True) is not None
+        except Exception:
+            return False
+
+    def _unheard_note(self, chat_id: str, message_id: str, heard: str) -> Optional[str]:
+        replies: list[str] = []
+        events, _ = self._service.gateway.store.messages_before(chat_id, None, 60)
+        for event in reversed(events):
+            said = event.payload
+            if said.get("role") == "user" and said.get("client_id") != message_id:
+                break
+            if said.get("role") == "assistant" and not said.get("card"):
+                replies.insert(0, said.get("spoken_text") or said.get("text") or "")
+        writing = [live.text for live in self._live._live.values() if live.chat_id == chat_id and live.seq is None]
+        return unheard_note(replies + writing, heard, writing=bool(writing))
 
     # -- lifecycle -----------------------------------------------------------
     async def connect(self, *, is_reconnect: bool = False) -> bool:

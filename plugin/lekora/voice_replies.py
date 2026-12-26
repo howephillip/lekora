@@ -18,12 +18,17 @@ agent knew nothing about).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
+import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
+
+from . import voice_codec
+from .voice_codec import PACKET_SAMPLES, PACKETS_PER_SECOND, OpusEncoder
 
 log = logging.getLogger(__name__)
 
@@ -91,7 +96,17 @@ class _Reply:
     queued: Optional[float] = None        # the first piece was ready to speak
     # Direct voice (docs/voice.md §4): (label, speak) streaming this reply's sound, or None.
     direct: Optional[tuple] = None
-    first_sent: bool = False
+    first_sent: bool = False              # it began sounding: a phone was sent some of it
+    streaming: bool = False               # phones were told its sound comes as a stream
+    plain: bool = False                   # no Opus for the rest of it (ffmpeg failed)
+    cut: bool = False                     # you talked over it: no more is made or sent
+    words: list[str] = field(default_factory=list)  # the pieces that were spoken, as text
+    through: bool = False                 # all its sound went out
+    events: Optional[asyncio.Queue] = None      # the piece being streamed: its sound as it's made
+    keeping: Optional[asyncio.Task] = None      # the last streamed piece being kept as a file
+    before: Optional["_Reply"] = None     # the chat's message before it, if that was still being spoken
+    busy: bool = False                    # a piece is being made
+    said: asyncio.Event = field(default_factory=asyncio.Event)  # nothing more of it will sound
 
 
 # (profile, text) -> audio files, in order (blocking; Hermes' own text_to_speech)
@@ -134,9 +149,173 @@ INLINE_AUDIO_BYTES = 256 * 1024
 # Direct voice: the first sound goes out after this much audio, the rest in steady pieces.
 FIRST_STREAM_SECONDS = 0.1
 STREAM_SECONDS = 0.3
+# ffmpeg makes Opus in a few hundredths of a second; after this long with nothing it has failed.
+ENCODER_PATIENCE = 1.5
+# A message waits for the one before it to be spoken; not for one that Hermes left unfinished this long.
+UNFINISHED_WAIT = 2.0
+# The end of a reply follows its last part's file, which takes a moment to make; never longer than this.
+LAST_PART_WAIT = 1.0
 
 
 CUT_OFF = "Hermes restarted before this reply was spoken."
+TALKED_OVER = "You talked over this before it was spoken."
+NOTHING_TO_SAY = "Nothing in this reply could be read aloud."
+NOT_SPOKEN = "This reply couldn't be spoken."
+
+
+class _Outlet:
+    """One piece's sound on its way to the phones that take it in one form."""
+
+    def __init__(self, form: str) -> None:
+        self.form = form                  # opus | pcm: which phones (gateway.publish_voice_stream)
+        self.at = 0                       # how much of the piece's PCM (bytes) is dealt with
+        self.missed = False               # some of its sound reached nobody (no phone was connected)
+        self.number = 0                   # the next chunk's number
+        self.done = False                 # its last chunk went out
+
+
+class _Piece:
+    """One piece of a reply as it's made, sent on in steady chunks (docs/voice.md §4): small (Opus) to
+    the phones in a call that take it, as PCM to the others, and nothing where nobody listens."""
+
+    def __init__(self, gateway: Any, reply: _Reply, index: int, rate: int, events: asyncio.Queue,
+                 on_first: Callable[[], None]) -> None:
+        self.gateway, self.reply, self.index, self.rate = gateway, reply, index, rate
+        self.events, self.on_first = events, on_first
+        self.pcm = bytearray()
+        self.plain, self.small = _Outlet("pcm"), _Outlet("opus")
+        self.encoder: Optional[OpusEncoder] = None
+        self.began = 0                    # where in the PCM the encoder began
+        self.packets: list[bytes] = []    # made, not sent yet
+        self.sent = 0                     # packets sent
+        self.moved = 0.0                  # when the encoder last kept up
+        self.finishing = False            # all the sound went in: its last packets are awaited
+
+    async def prepare(self) -> None:
+        """Starts the encoder if a phone takes Opus; early, while the voice service is still busy with
+        the first sound, so that starting it costs no time."""
+        if self.encoder is not None or self.reply.plain or not self.gateway.voice_wanted(self.reply.profile_id, "opus"):
+            return
+        if not await voice_codec.available():
+            return
+        try:
+            self.encoder = await OpusEncoder.start(
+                self.rate, lambda encoder, packets: self.events.put_nowait(("packets", encoder, packets)))
+        except Exception as exc:
+            self._no_opus(str(exc))
+            return
+        self.began, self.packets, self.sent, self.moved = self.small.at, [], 0, time.monotonic()
+        self.encoder.write(bytes(self.pcm[self.began:]))
+
+    async def add(self, rate: int, chunk: bytes) -> None:
+        if rate != self.rate:             # the voice service's own rate, known only now
+            self.close()
+            self.rate = rate
+        if self._owed() < voice_codec.RATE // 4:
+            self.moved = time.monotonic()
+        self.pcm += chunk
+        if self.encoder is not None:
+            self.encoder.write(chunk)
+        else:
+            await self.prepare()
+        await self._send_sound()
+
+    async def packed(self, encoder: OpusEncoder, packets: Optional[list[bytes]], text: Optional[str]) -> bool:
+        """Packets from the encoder (None: it's done). ``text``: once all the sound went in, the piece's
+        words. Whether that was the last of the piece."""
+        if encoder is not self.encoder:
+            return False                  # one that was given up
+        if packets is None:
+            if text is None or self._owed() > PACKET_SAMPLES:
+                await self.failed("it stopped early")
+                return text is not None and await self.finish(text)
+            await self._send_packets()
+            self.encoder = None
+            self.small.done = True
+            await self._send(self.small, voice_codec.RATE, b"", last=True, text=text, codec="opus")
+            return True
+        self.packets += packets
+        self.moved = time.monotonic()
+        if len(self.packets) >= PACKETS_PER_SECOND * (STREAM_SECONDS if self.small.number else FIRST_STREAM_SECONDS):
+            await self._send_packets()
+        return False
+
+    async def finish(self, text: str) -> bool:
+        """All the sound is here. Whether it's all sent too (else the encoder's last packets follow)."""
+        await self._send_sound(final=True, text=text)
+        if self.encoder is None:
+            return True
+        self.encoder.finish()
+        self.finishing, self.moved = True, time.monotonic()
+        return False
+
+    def patience(self) -> Optional[float]:
+        """How long the encoder may still take over what it was given; None: it owes nothing."""
+        if self.encoder is None or (not self.finishing and self._owed() < voice_codec.RATE // 4):
+            return None
+        return max(self.moved + ENCODER_PATIENCE - time.monotonic(), 0)
+
+    async def failed(self, why: str) -> None:
+        """The encoder is no use: phones get PCM from exactly where the last sent packet ended."""
+        assert self.encoder is not None
+        done = max(self.sent * PACKET_SAMPLES - self.encoder.skip, 0)
+        self.small.at = min(self.began + done * self.rate // voice_codec.RATE * 2, len(self.pcm))
+        self._no_opus(why)
+        await self._send_sound()
+
+    def close(self) -> None:
+        if self.encoder is not None:
+            self.encoder.close()
+            self.encoder = None
+
+    def _no_opus(self, why: str) -> None:
+        voice_codec.log_once("Lekora: ffmpeg couldn't make a call's voice small, so the rest of that reply went "
+                             "uncompressed: %s", why)
+        self.reply.plain = True
+        self.close()
+
+    def _owed(self) -> int:
+        """Samples (at the Opus rate) that went into the encoder and haven't come out."""
+        if self.encoder is None:
+            return 0
+        given = (len(self.pcm) - self.began) // 2 * voice_codec.RATE // self.rate
+        return given - ((self.sent + len(self.packets)) * PACKET_SAMPLES - self.encoder.skip)
+
+    async def _send_sound(self, final: bool = False, text: Optional[str] = None) -> None:
+        """PCM, once there's enough of it for the next chunk (or all there is, ``final``)."""
+        for outlet in (self.plain, self.small):
+            if outlet.done or (outlet is self.small and self.encoder is not None):
+                continue                  # (with an encoder, its phones get packets)
+            waiting = len(self.pcm) - outlet.at
+            if waiting and (final or waiting >= self.rate * 2 * (STREAM_SECONDS if outlet.number else FIRST_STREAM_SECONDS)):
+                data = bytes(self.pcm[outlet.at:])
+                outlet.at = len(self.pcm)
+                await self._send(outlet, self.rate, data)
+            if final:
+                outlet.done = True
+                await self._send(outlet, self.rate, b"", last=True, text=text)
+
+    async def _send_packets(self) -> None:
+        assert self.encoder is not None
+        if self.packets:
+            packets, self.packets = self.packets, []
+            skip = 0 if self.sent else self.encoder.skip
+            self.sent += len(packets)
+            await self._send(self.small, voice_codec.RATE, voice_codec.framed(packets), codec="opus", skip=skip)
+
+    async def _send(self, outlet: _Outlet, rate: int, data: bytes, **more: Any) -> None:
+        if self.reply.cut:
+            return
+        if outlet.missed:
+            more.pop("text", None)        # the phone lacks some of it: it mustn't count all the words as heard
+        if await self.gateway.publish_voice_stream(self.reply.profile_id, self.reply.key, self.index, outlet.number,
+                                                   rate, data, to=outlet.form, **more):
+            outlet.number += 1
+            if data and not self.reply.first_sent:
+                self.reply.first_sent = True
+                self.on_first()
+        elif data:
+            outlet.missed = True
 
 
 class VoiceReplies:
@@ -156,6 +335,9 @@ class VoiceReplies:
         self._hands_free: dict[str, bool] = {}
         self._asked: dict[str, float] = {}
         self._timings: dict[str, dict] = {}   # profile -> the last reply's timing
+        self._rates: dict[str, int] = {}      # voice service -> the sample rate it last sent
+        self._through: dict[str, dict[str, str]] = {}  # profile -> replies since your last words whose sound all went out
+        self._cuts: dict[str, int] = {}       # profile -> how often you cut in
 
     def expire_leftovers(self) -> int:
         """At startup, before any phone connects: a voice reply whose sound was still being made when
@@ -174,6 +356,34 @@ class VoiceReplies:
         # Hands-free conversation (docs/voice.md §3): its replies are always spoken.
         self._hands_free[profile_id] = hands_free
         self._asked[profile_id] = time.monotonic()
+        self._through.pop(profile_id, None)
+
+    def cut_in(self, profile_id: str, all_of_it: bool, conn: Any = None) -> Optional[str]:
+        """You're talking in a call: whatever this agent was still saying stops here. Nothing more of it is
+        made or sent; the voice note keeps what was made, and the text isn't touched. If nothing had begun
+        sounding, it's left alone (you'll still hear it), unless ``all_of_it``: the phone said what you heard,
+        so the agent is told you don't know the rest.
+
+        None if that stopped nothing on its way to this phone (``conn``). Else what the phone was sent all of
+        before it: what you heard, if the phone had nothing to report ("": nothing)."""
+        unsaid = [r for r in self._replies.values() if r.profile_id == profile_id and not r.said.is_set()]
+        stopped = {reply.key for reply in unsaid if reply.first_sent and not reply.through}
+        stopped |= self.gateway.drop_voice_stream(profile_id, conn)
+        if stopped or all_of_it:          # then what was to follow it isn't said either
+            self._cuts[profile_id] = self._cuts.get(profile_id, 0) + 1
+            for reply in unsaid:
+                reply.cut = True
+                reply.said.set()
+                if reply.events is not None:
+                    reply.events.put_nowait(("cut", None, None))
+        if not stopped:
+            return None
+        known = []
+        for key, words in self._through.get(profile_id, {}).items():
+            if key in stopped:
+                break
+            known.append(words)
+        return " ".join(known)
 
     def _choose(self, profile_id: str) -> Optional[dict]:
         """Voice-mode settings for a new reply, or None (a text reply)."""
@@ -213,6 +423,7 @@ class VoiceReplies:
         if key in self._decided:
             return self._decided[key]
         self._decided[key] = None  # while deciding: a second update doesn't decide again
+        cuts = self._cuts.get(profile_id, 0)
         settings = await asyncio.to_thread(self._choose, profile_id)
         if settings is None:
             return None
@@ -224,13 +435,19 @@ class VoiceReplies:
                 reply.direct = await asyncio.to_thread(self.direct.resolve, profile_id)
             except Exception:
                 log.warning("Lekora: direct voice isn't usable for %s", profile_id, exc_info=True)
+        reply.streaming = reply.direct is not None
+        reply.before = next((r for r in reversed(self._replies.values())
+                             if r.profile_id == profile_id and not r.said.is_set()), None)
+        if self._cuts.get(profile_id, 0) != cuts:  # you cut in while this was being decided
+            reply.cut = True
+            reply.said.set()
         self._replies[key] = reply
         self._decided[key] = style
         if len(self._decided) > 500:
             for old in list(self._decided)[:250]:
                 self._decided.pop(old, None)
         reply.worker = asyncio.create_task(self._speak_all(reply))
-        await self.gateway.publish_voice_reply(profile_id, key, style, streaming=reply.direct is not None)
+        await self.gateway.publish_voice_reply(profile_id, key, style, streaming=reply.streaming)
         return style
 
     # ---- following replies -------------------------------------------------------------
@@ -268,23 +485,36 @@ class VoiceReplies:
     async def _speak_all(self, reply: _Reply) -> None:
         index = 0
         while True:
+            reply.busy = False
             piece = await reply.queue.get()
             if piece is None:
                 break
-            if reply.problem:
-                continue  # the voice can't be played here: nothing more to make
+            if reply.problem or reply.cut:
+                continue  # the voice can't be played here, or you talked over it: nothing more to make
+            reply.busy = True
+            await self._wait_its_turn(reply)
+            if reply.cut:
+                continue
             made = time.monotonic()
             first = index == 0
             if reply.direct is not None:
                 streamed = await self._stream_piece(reply, piece, index, made)
                 if streamed is not None:
-                    await self._keep_streamed(reply, piece, index, streamed)
+                    # Alongside: the next piece doesn't wait for this one's file.
+                    reply.keeping = asyncio.create_task(self._keep_streamed(reply, piece, index, streamed, made,
+                                                                              reply.keeping))
+                    reply.words.append(piece)
                     index += 1
+                    continue
+                if reply.cut:
                     continue
             script, paths = await self._speak(reply, piece)
             made = time.monotonic() - made
+            if reply.keeping is not None:
+                await reply.keeping  # the parts stay in order
             if paths:
                 reply.scripts.append(script)
+                reply.words.append(piece)
             for number, path in enumerate(paths):
                 try:
                     part = await asyncio.to_thread(
@@ -294,80 +524,140 @@ class VoiceReplies:
                     log.exception("Lekora: couldn't keep a voice reply part")
                     continue
                 reply.parts.append(part)
-                # The words go with the first audio part of each piece (what you hear).
-                await self.gateway.publish_voice_segment(reply.profile_id, reply.key, index, part,
-                                                         inline=path if number == 0 and first else None)
+                if not reply.cut:
+                    # The words go with the first audio part of each piece (what you hear).
+                    await self.gateway.publish_voice_segment(reply.profile_id, reply.key, index, part,
+                                                             inline=path if number == 0 and first else None)
                 if not reply.first_sent:
                     reply.first_sent = True
                     self._first_sound(reply, piece, made)
                 index += 1
+        if reply.first_sent and not reply.cut and not reply.problem:
+            reply.through = True
+            self._through.setdefault(reply.profile_id, {})[reply.key] = " ".join(reply.words)
+        await self._wait_its_turn(reply)
+        if reply.keeping is not None:
+            await asyncio.wait({reply.keeping}, timeout=LAST_PART_WAIT)
+        if reply.streaming and not reply.cut:
+            await self.gateway.publish_voice_end(reply.profile_id, reply.key, index)
+        reply.said.set()
+        if reply.keeping is not None:
+            await reply.keeping
         self._replies.pop(reply.key, None)
         if reply.seq is not None:
-            await self.gateway.attach_spoken(reply.seq, reply.parts, reply.style, reply.problem)
+            problem = reply.problem
+            if not reply.parts and problem is None:  # phones show its text, not a voice note that never comes
+                problem = TALKED_OVER if reply.cut else NOT_SPOKEN if reply.queued else NOTHING_TO_SAY
+            await self.gateway.attach_spoken(reply.seq, reply.parts, reply.style, problem)
+
+    async def _wait_its_turn(self, reply: _Reply) -> None:
+        """The agent's next message sounds after the one before it, never in between: phones play a stream
+        in the order it arrives."""
+        before, reply.before = reply.before, None
+        while before is not None and before.streaming and reply.streaming and not before.said.is_set():
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(before.said.wait(), UNFINISHED_WAIT)
+                return
+            if before.seq is None and not before.busy and before.queue.empty():
+                return  # never saved, and nothing more of it came
 
     # ---- direct voice (docs/voice.md §4) ---------------------------------------------
 
     async def _stream_piece(self, reply: _Reply, piece: str, index: int, started: float) -> Optional[tuple[int, bytes]]:
         """Streams one piece's sound to the phones as it's made. Its (rate, PCM), or None when
-        the voice service failed before any sound (then the old way speaks it, and the rest)."""
+        the voice service failed before any sound (then the old way speaks it, and the rest).
+        When you talk over it, it ends there: what was made until then."""
         label, speak = reply.direct
         loop = asyncio.get_running_loop()
-        queue: asyncio.Queue = asyncio.Queue()
+        events: asyncio.Queue = asyncio.Queue()
+
+        def tell(kind: str, given: Any, item: Any) -> None:
+            loop.call_soon_threadsafe(events.put_nowait, (kind, given, item))
 
         def work() -> None:
+            chunks: Any = None
             try:
+                if reply.cut:
+                    return
                 rate, chunks = speak(piece)
                 for chunk in chunks:
-                    loop.call_soon_threadsafe(queue.put_nowait, ("chunk", rate, chunk))
-                loop.call_soon_threadsafe(queue.put_nowait, ("end", rate, b""))
+                    if reply.cut:
+                        return
+                    tell("sound", rate, chunk)
+                tell("end", rate, None)
             except Exception as exc:
-                loop.call_soon_threadsafe(queue.put_nowait, ("error", 0, exc))
+                tell("error", 0, exc)
+            finally:
+                if hasattr(chunks, "close"):  # cut off: the voice service is told to stop
+                    with contextlib.suppress(Exception):
+                        chunks.close()
 
+        reply.events = events
         worker = loop.run_in_executor(None, work)
-        pcm, pending, number, rate = bytearray(), bytearray(), 0, 24000
+        sound = _Piece(self.gateway, reply, index, self._rates.get(label, voice_codec.RATE), events,
+                       lambda: self._first_sound(reply, piece, time.monotonic() - started))
+        words: Optional[str] = None       # the piece's, once all its sound is here
         try:
-            while True:
-                kind, given, item = await queue.get()
-                if kind == "error":
-                    reason = getattr(item, "reason", str(item))
-                    log.warning("Lekora: %s couldn't stream for %s: %s", label, reply.profile_id, reason)
-                    if number == 0:
-                        reply.direct = None  # the old way from here on
+            await sound.prepare()
+            while not reply.cut:
+                try:
+                    kind, given, item = (events.get_nowait() if not events.empty() else
+                                         await asyncio.wait_for(events.get(), sound.patience()))
+                except asyncio.TimeoutError:
+                    await sound.failed("it stopped answering")
+                    if words is not None and await sound.finish(words):
+                        break
+                    continue
+                if kind == "sound":
+                    self._rates[label] = given
+                    await sound.add(given, item)
+                elif kind == "packets":
+                    if await sound.packed(given, item, words):
+                        break
+                elif kind in ("end", "error"):
+                    if kind == "error":
+                        log.warning("Lekora: %s couldn't stream for %s: %s", label, reply.profile_id,
+                                    getattr(item, "reason", str(item)))
+                        if not sound.plain.at:
+                            reply.direct = None  # the old way from here on
+                            return None
+                    if not sound.pcm:
                         return None
-                    break  # part of it was heard: keep what came
-                rate = given or rate
-                if kind == "chunk":
-                    pending += item
-                    pcm += item
-                enough = rate * 2 * (FIRST_STREAM_SECONDS if number == 0 else STREAM_SECONDS)
-                if pending and (len(pending) >= enough or kind == "end"):
-                    await self.gateway.publish_voice_stream(reply.profile_id, reply.key, index, number, rate, bytes(pending))
-                    pending.clear()
-                    number += 1
-                    if not reply.first_sent:
-                        reply.first_sent = True
-                        self._first_sound(reply, piece, time.monotonic() - started)
-                if kind == "end":
-                    break
+                    words = piece  # (after an error, part of it was heard: what came is kept)
+                    if await sound.finish(words):
+                        break
         finally:
-            await worker
-        await self.gateway.publish_voice_stream(reply.profile_id, reply.key, index, number, rate, b"", last=True,
-                                                text=piece)
-        return (rate, bytes(pcm)) if pcm else None
+            reply.events = None
+            sound.close()
+            if not reply.cut:  # else it ends by itself, at the voice service's next sound
+                await worker
+        return (sound.rate, bytes(sound.pcm)) if sound.pcm else None
 
-    async def _keep_streamed(self, reply: _Reply, piece: str, index: int, streamed: tuple[int, bytes]) -> None:
-        """The streamed sound, kept as the voice note's part (for replay and other phones)."""
+    async def _keep_streamed(self, reply: _Reply, piece: str, index: int, streamed: tuple[int, bytes],
+                             started: float, after: Optional[asyncio.Task]) -> None:
+        """The streamed sound, kept as the voice note's part (for replay and other phones), after the
+        part before it."""
+        if after is not None:
+            await after
         rate, pcm = streamed
         try:
             path = await asyncio.to_thread(_write_audio, rate, pcm)
-            part = await asyncio.to_thread(self.gateway.files.add_agent_file, reply.profile_id, path,
-                                           f"Voice reply part {index + 1}{path.suffix}")
+            try:
+                part = await asyncio.to_thread(self.gateway.files.add_agent_file, reply.profile_id, path,
+                                               f"Voice reply part {index + 1}{path.suffix}")
+            finally:
+                await asyncio.to_thread(shutil.rmtree, path.parent, True)
         except Exception:
             log.exception("Lekora: couldn't keep a streamed voice part")
             return
         reply.scripts.append(piece)
         reply.parts.append(part)
+        if reply.cut:
+            return  # the saved message brings them all
         await self.gateway.publish_voice_segment(reply.profile_id, reply.key, index, part)
+        if not reply.first_sent:  # no phone in a call: this is the first they hear of it
+            reply.first_sent = True
+            self._first_sound(reply, piece, time.monotonic() - started)
 
     # ---- speed (docs/voice.md §3) ------------------------------------------------------
 
@@ -428,12 +718,13 @@ class VoiceReplies:
                 return script, []
             except Exception as exc:
                 log.warning("Lekora: Hermes couldn't speak for %s (try %d): %s", reply.profile_id, attempt, exc)
+                if reply.cut:
+                    break
         return script, []
 
 
 def _write_audio(rate: int, pcm: bytes) -> Path:
-    """PCM as a file the iPhone plays: AAC (.m4a) when ffmpeg is here, else WAV."""
-    import shutil
+    """PCM as a file the iPhone plays: AAC (.m4a) when ffmpeg is here, else WAV. In a folder of its own."""
     import subprocess
     import tempfile
     import wave

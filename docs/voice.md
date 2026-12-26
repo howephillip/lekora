@@ -90,16 +90,36 @@ Owner's choices (2026-11-12): full-screen like a call; talking over the agent in
     - otherwise, two words that aren't its own and aren't acknowledgements ("yeah", "okay", "mm-hm",
       "right", "got it"…).
     Acknowledgements alone never interrupt.
-  - **What you heard.** Each streamed part's last `voice.stream` carries its words (`text`). The phone
-    counts what has actually played: whole parts, then the share of the current one (the iPhone voice
-    by the words it has said). Cutting in sends `heard` with the turn. The plugin then adds to the call
-    note (rule 7 call exception): "The user interrupted your previous reply. They heard only this much
-    of it: «…». They did not hear the rest…".
+  - **What you heard** (owner, 2026-11-22, and again 2026-12-25: "if I cut it off in the first 10%, I don't know what
+    the other 90% was"). Each streamed part's last `voice.stream` carries its words (`text`). The phone counts what has
+    actually played, up to the moment you cut in. Cutting in sends `heard` with the turn, covering all of the agent's
+    messages of that turn; `""` when none of it was heard, and nothing when you heard it all.
+    - The plugin finds that point in the reply (`plugin/lekora/heard.py`; when unsure, it counts less as heard, never
+      more) and hands Hermes a note for that turn: "They heard it only up to «…». Everything you wrote after that, from
+      «…» up to this message, was never spoken. The user does not know any of it. Never say or imply that you already
+      told them… If it still matters, say it as new."
+    - The note goes through Hermes' own notes for one turn (rule 7 call exception). Hermes keeps them with your message
+      in the model's copy only and sends the same copy on every later turn, so the agent still knows ten turns on. Chat
+      apps show your message as you said it, and the agent's whole reply. Until 2026-12-25 the note was part of the
+      system prompt for one turn only: after that the agent saw its whole reply in its history and said "I already told
+      you that".
+    - Limits: it's gone once Hermes summarises that part of a long chat; a turn with a picture attached is told for that
+      turn only (Hermes would show the note); on a Hermes without these notes, one turn as before.
+    - Once you've cut in, the plugin stops making and sending the voice of that reply. A message that was still waiting
+      to be spoken shows its text ("You talked over this before it was spoken.").
+    - If you speak while a reply's first sound is still on its way, the phone doesn't know of it: then the plugin says
+      what you heard (the messages of that turn it had sent all of).
+    - Only what the agent has said by now counts as its own voice leaking back; words from further on in its reply are
+      yours. A noise while it's thinking doesn't hold its reply back.
+  - **The microphone comes back** after an incoming phone call or a change of headphones: iOS stops it, and the call
+    checks a few times a second and starts it again. (Before, the agent talked on without hearing you.)
   - **Tests.** App:
     - `testOnlyWordsMeantForTheAgentInterruptIt`;
     - `testWhatWasHeardIsTrackedAndAPauseHoldsTheRest` (real audio playback);
     - `testTheThinkingSoundIsAShortQuietLoop`;
-    - `testHeardTextTravelsOnlyWithCallTurns`.
+    - `testHeardTextTravelsOnlyWithCallTurns`;
+    - `CallReplyTests` (what you know of the agent's messages, however they were spoken and in whatever order they came);
+    - `CallVoiceTests` (when sound plays and waits, what counts as heard, Opus).
 
     Plugin:
     - `test_cutting_in_tells_the_agent_what_was_actually_heard`;
@@ -116,10 +136,18 @@ Owner's choice (2026-11-13): to cut the wait for the voice (1–2.3 s for the fi
 - **Where:** in the plugin, on the Hermes instance (keys never go to the phone). Per agent: the **Voice** row in Chat Settings (called Direct Voice until 2026-12-24), saved on the instance (Lekora's store; nothing in Hermes' settings changes).
 - **Voice From:** **Automatic** (default): the agent's own Hermes voice through Hermes' own streaming voices (ElevenLabs, OpenAI-compatible, Gemini, xAI, plugin voices that stream), with Hermes' settings and keys; nothing to set up. When Hermes can't stream that voice (e.g. a custom voice script), replies are made a sentence at a time as before. **Fish Audio** (voice ID, model, speed), **ElevenLabs** (voice ID, model), **OpenAI-compatible** (server, model, voice): Lekora connects to that service with plain HTTPS, asking for streamed 16-bit mono PCM. **Sentence by Sentence** (it was called Off, which on a page named Voice read as no voice at all): as before.
 - **Keys:** the one already in the agent's Hermes `.env` (Fish: `FISH_API_KEY`, `FISH_AUDIO_API_KEY` or `FISH_AUDIO`; `ELEVENLABS_API_KEY`; `OPENAI_API_KEY`), or one pasted in the app, kept on the instance and never sent back (the app only learns where the key comes from). "Forget Saved Key" asks first, then goes back to the instance's key.
-- **Streaming:** each piece of the reply (the first sentence at once, then pieces of 40+ characters) is spoken by the service; its sound goes to the phones as `voice.stream` messages: the first after 0.1 s of audio, then every 0.3 s. A hands-free call plays them on its own audio player, keeping 0.5 s in hand before starting (0.3 s after running dry), so uneven arrival over the internet doesn't stutter (owner, 2026-11-13); whatever of an earlier reply still arrives after you've spoken is not played (not the microphone's engine: wiring it into the microphone's engine stopped calls recognising speech, 2026-11-13). Each piece is also kept as a voice-note part (AAC with ffmpeg, else WAV) and sent as `voice.segment` as before, for the chat, replay and other phones.
+- **Streaming:** each piece of the reply (the first sentence at once, then pieces of 40+ characters) is spoken by the service; its sound goes to the phones as `voice.stream` messages: the first after 0.1 s of audio, then every 0.3 s. A hands-free call plays them on its own audio player (not the microphone's engine: wiring it into the microphone's engine stopped calls recognising speech, 2026-11-13). Whatever of an earlier reply still arrives after you've spoken is not played. Each piece is also kept as a voice-note part (AAC with ffmpeg, else WAV) and sent as `voice.segment` as before, for the chat, replay and other phones; making that file no longer holds up the next piece, and during a call the phone doesn't fetch it.
+- **Smooth over a slow connection** (owner, 2026-12-25: "it keeps stuttering… it stops, and then it'll continue and stop").
+  - **Cause, measured:** the sound was sent uncompressed: 64 KB for every second of talking. The owner's Hermes machine could upload 47 KB/s that evening, with pauses of 1.2 to 2.2 s, and the phone began again after only 0.3 s in hand, so it broke off again and again. The voice service wasn't the cause: it makes speech three to four times faster than it's spoken.
+  - **Small sound:** during a call the plugin sends Opus (`plugin/lekora/voice_codec.py`, with ffmpeg on the instance): about 7 KB for a second of talking. Without an ffmpeg that can make Opus, the sound goes uncompressed as before, and the Hermes log says so once.
+  - **Only where it's needed:** the phone tells the plugin when a call is on (`call.state`), and the sound goes only to that phone. Once you've cut in, nothing more of the old reply is made or sent.
+  - **When it plays** (`VoicePacing` in `StreamSpeaker.swift`): 1 s in hand before an unfinished sentence starts (a short sentence that's all there starts at once), so a pause falls between sentences and not inside a word; after a pause, 1 s in hand again; 2 s before the first sound once a call has had trouble. Nothing is kept back for good: a part that ended plays after 0.7 s without news.
+  - **Checked:** `tools/call_link_check.py` plays 200 made-up replies over a modelled connection. On that evening's: silence 47.5% of the time before, 0.3% now; breaks inside a sentence 182 a minute before, 0.24 now; first sound 1.5 s before, 0.9 s now.
+  - **In the log:** after each reply the call log says how much played, how often it broke off and how long it was silent.
 - **If the service fails** before any sound (wrong key, no credit, unknown voice): that piece and the rest of the reply use the agent's Hermes voice the usual way; the reason goes to the Hermes log. **Hear a Sample** speaks a short line, so a wrong setting shows straight away (it costs a few seconds of speech).
 - **Text:** Hermes' own clean-up before speaking (numbers, symbols); [tags] like [laughs] are kept for voices that act them (e.g. Fish drama-3).
 - **Not Live 3:** Fish's Live 3 is a whole conversation model that would talk instead of the Hermes agent; it's being considered separately by the owner.
+- Tests: plugin `test_voice_codec.py` (Opus made and read back, ffmpeg missing, failing or hanging), `test_heard.py` and `test_heard_hermes.py` (the note's words, and that a real Hermes keeps it in the model's copy only).
 - Tests: plugin `test_direct_voice.py` (settings cleaned, each service asked for streamed PCM with its key and voice, whole samples only, keys from the instance or the app and never sent back, Automatic uses Hermes' streaming voice or the old way, a reply streamed as it's made and kept as a voice note, a service failure falls back, settings and a sample from the phone, real chunked HTTP against a local server, readable errors); app `HearingRepliesTests.testDirectVoiceSettingsSampleAndStream`; checked against the real Hermes on the owner's Pi: its Fish voice is a custom script Hermes can't stream, its Fish key is found, [tags] survive Hermes' clean-up.
 
 ## Protocol

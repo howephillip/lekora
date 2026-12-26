@@ -240,6 +240,300 @@ final class HearingRepliesTests: XCTestCase {
     }
 }
 
+/// A call's protocol, and what you heard of a reply you talked over (docs/voice.md §3 and §4).
+@MainActor
+final class CallReplyTests: XCTestCase {
+    private func connected() async throws -> (GatewayClient, FakeHost) {
+        let host = try FakeHost()
+        host.profiles = [["profile_id": "default", "name": "Default", "avatar": "sparkles"]]
+        try await host.start()
+        let store = InMemoryCredentialStore()
+        try SavedHost(instanceId: host.instanceId, instanceName: host.instanceName, deviceId: "dev_1",
+                      deviceToken: host.acceptedDeviceToken, endpoints: [host.endpoint],
+                      enabledProfileIds: ["default"], activeProfileId: "default").save(to: store)
+        let gateway = GatewayClient(keychain: store, requireTLS: false)
+        gateway.fileCacheRoot = FileManager.default.temporaryDirectory.appendingPathComponent("lk-call-\(UUID().uuidString)")
+        await gateway.resumeSavedSession()
+        return (gateway, host)
+    }
+
+    private func states(_ host: FakeHost) -> [Bool] {
+        host.received(type: "call.state").compactMap { ($0["data"] as? [String: Any])?["on"] as? Bool }
+    }
+
+    // MARK: The protocol
+
+    func testStreamedVoiceDecodesOldAndNew() throws {
+        func chunk(_ json: String) throws -> VoiceStreamData { try JSONDecoder().decode(VoiceStreamData.self, from: Data(json.utf8)) }
+        let pcm = try chunk(#"{"message_id":"r","index":0,"chunk":2,"rate":24000,"data":"AQACAA==","last":true,"text":"Hi there."}"#)
+        XCTAssertNil(pcm.codec, "an older plugin's sound isn't compressed")
+        XCTAssertNil(pcm.end)
+        XCTAssertEqual(pcm.text, "Hi there.")
+        let opus = try chunk(#"{"message_id":"r","index":1,"chunk":0,"rate":24000,"data":"AAH4","codec":"opus","skip":156}"#)
+        XCTAssertEqual(opus.codec, "opus")
+        XCTAssertEqual(opus.skip, 156)
+        let end = try chunk(#"{"message_id":"r","index":2,"end":true}"#)
+        XCTAssertEqual(end.end, true)
+        XCTAssertEqual(end.index, 2)
+        XCTAssertEqual(end.data, "", "the end comes without sound")
+    }
+
+    func testTheInstanceIsToldWhenACallStartsEndsAndAfterEveryConnect() async throws {
+        let (gateway, host) = try await connected()
+        defer { host.stop() }
+        let first = await waitUntil { self.states(host) == [false] }
+        XCTAssertTrue(first, "connected, and not in a call")
+        gateway.callStarted(in: "default")
+        let on = await waitUntil { self.states(host) == [false, true] }
+        XCTAssertTrue(on)
+        let sent = host.received(type: "call.state").last
+        XCTAssertEqual(sent?["profile_id"] as? String, "default")
+        XCTAssertEqual((sent?["data"] as? [String: Any])?["codecs"] as? [String], ["opus"])
+
+        host.dropConnections()
+        _ = await waitUntil { if case .connected = gateway.state { return false } else { return true } }
+        await gateway.resumeSavedSession()
+        let again = await waitUntil { self.states(host) == [false, true, true] }
+        XCTAssertTrue(again, "a new connection knows nothing of the call")
+
+        gateway.callEnded(in: "default")
+        let off = await waitUntil { self.states(host).last == false }
+        XCTAssertTrue(off)
+        gateway.callEnded(in: "default")
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(states(host).count, 4, "said once")
+    }
+
+    func testAnOlderPluginNotKnowingCallsShowsNothing() async throws {
+        let (gateway, host) = try await connected()
+        defer { host.stop() }
+        await gateway.sendMessage("Hello")
+        _ = await waitUntil { gateway.timeline.entries.contains { $0.role == .agent } }
+        let told = await waitUntil { !host.received(type: "call.state").isEmpty }
+        XCTAssertTrue(told)
+        let before = gateway.timeline.entries
+        let id = try XCTUnwrap(host.received(type: "call.state").first?["id"] as? String)
+        gateway.handleIncoming(Data("""
+            {"v":1,"id":"\(id)","type":"error","instance_id":"\(host.instanceId)","ts":"2026-12-25T20:00:00Z",\
+            "data":{"code":"INVALID_MESSAGE","reason":"Unknown message type: call.state","recoverable":true}}
+            """.utf8))
+        XCTAssertEqual(gateway.timeline.entries, before)
+        if case .connected = gateway.state {} else { XCTFail("still connected") }
+    }
+
+    func testOnlyTheCallsOwnAgentIsHeard() async throws {
+        let (gateway, host) = try await connected()
+        defer { host.stop() }
+        var heard: [String] = []
+        gateway.onVoiceStream = { heard.append($0.message_id) }
+        gateway.callStarted(in: "default")
+        host.sendVoiceStream(messageId: "other", index: 0, chunk: 0, pcm: Data([1, 0]), profile: "writer")
+        host.sendVoiceStream(messageId: "mine", index: 0, chunk: 0, pcm: Data([1, 0]), profile: "default")
+        let came = await waitUntil { heard.contains("mine") }
+        XCTAssertTrue(came)
+        XCTAssertEqual(heard, ["mine"])
+    }
+
+    func testVoiceNotesAreFetchedAfterTheCall() async throws {
+        let (gateway, host) = try await connected()
+        defer { host.stop() }
+        func file(_ name: String) throws -> ChatFile {
+            let meta = host.storeFile(Data("ID3 \(name)".utf8), name: name, mime: "audio/mpeg")
+            return try JSONDecoder().decode(ChatFile.self, from: JSONSerialization.data(withJSONObject: meta))
+        }
+        let note = try file("note.mp3"), needed = try file("needed.mp3")
+        gateway.callStarted(in: "default")
+        let waiting = Task { try await gateway.fileURL(for: note) }
+        let own = try await gateway.fileURL(for: needed, inCall: true)
+        XCTAssertEqual(try Data(contentsOf: own), Data("ID3 needed.mp3".utf8), "what the call plays comes at once")
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertNil(gateway.cachedFileURL(note), "the chat's voice note waits: the connection is for the voice")
+        gateway.callEnded(in: "default")
+        let url = try await waiting.value
+        XCTAssertEqual(try Data(contentsOf: url), Data("ID3 note.mp3".utf8), "and is there once the call is over")
+    }
+
+    func testWhatWasHeardGoesWithARecordedTurnToo() async throws {
+        let (gateway, host) = try await connected()
+        defer { host.stop() }
+        let recording = FileManager.default.temporaryDirectory.appendingPathComponent("turn-\(UUID().uuidString).m4a")
+        try Data("sound".utf8).write(to: recording)
+        defer { try? FileManager.default.removeItem(at: recording) }
+        try gateway.sendVoiceNote(at: recording, duration: 1.5, waveform: [0.5], handsFree: true, heard: "", to: "default")
+        let sent = await waitUntil { !host.received(type: "chat.send").isEmpty }
+        XCTAssertTrue(sent)
+        XCTAssertEqual((host.received(type: "chat.send").first?["data"] as? [String: Any])?["heard"] as? String, "")
+    }
+
+    // MARK: What was heard
+
+    private func said(_ id: String, _ text: String, seq: Int? = nil, writing: Bool = false, voiceKey: String? = nil) -> ChatEntry {
+        ChatEntry(id: id, profileId: "default", role: .agent, text: text, seq: seq, status: writing ? .streaming : .sent, voiceKey: voiceKey)
+    }
+
+    private func you(_ id: String, seq: Int?) -> ChatEntry { ChatEntry(id: id, profileId: "default", role: .user, text: "Which one?", seq: seq) }
+
+    private func whole(_ piece: String, _ text: String?, seconds: Double = 2) -> HeardPart {
+        HeardPart(piece: piece, text: text, seconds: seconds, share: 1, whole: true)
+    }
+
+    private func partly(_ piece: String, _ text: String?, share: Double?, seconds: Double = 1) -> HeardPart {
+        HeardPart(piece: piece, text: text, seconds: seconds, share: share, whole: false)
+    }
+
+    /// Your words went after `earlier`; what came since is in the chat after them.
+    private func after(_ earlier: [ChatEntry]) -> CallReply {
+        var reply = CallReply()
+        reply.begin(after: earlier)
+        return reply
+    }
+
+    func testAReplyPlayedToTheEndIsntCutOff() {
+        var reply = after([])
+        let chat = [you("u", seq: 1), said("a", "There are three options. Ramen is the best.", seq: 2)]
+        let parts = [whole("a#0", "There are three options."), whole("a#1", "Ramen is the best.")]
+        XCTAssertNil(reply.heard(in: chat, parts: parts), "all of it was heard")
+        XCTAssertNil(reply.heard(in: [chat[0]], parts: []), "it hasn't said anything yet")
+        let writing = [chat[0], said("a", "There are three options. Ramen is the best.", writing: true)]
+        XCTAssertNotNil(reply.heard(in: writing, parts: parts), "it was still writing")
+        reply.ended = ["a"]
+        XCTAssertNil(reply.heard(in: writing, parts: parts), "the instance said that was all")
+    }
+
+    func testCuttingInTellsOnlyWhatSounded() {
+        var reply = after([])
+        let chat = [said("a", "There are three options. Ramen is the best. Sushi is far.", seq: 2)]
+        let known = reply.heard(in: chat, parts: [whole("a#0", "There are three options."),
+                                                  partly("a#1", "Ramen is the best.", share: 0.6), partly("a#2", "Sushi is far.", share: 0, seconds: 0)])
+        XCTAssertEqual(known, "There are three options. Ramen is")
+    }
+
+    func testCuttingInBetweenTwoSentences() {
+        var reply = after([])
+        let chat = [said("a", "There are three options. Ramen is the best.", writing: true)]
+        XCTAssertEqual(reply.heard(in: chat, parts: [whole("a#0", "There are three options.")]), "There are three options.",
+                       "the next one hadn't come yet")
+    }
+
+    func testAReplyThatNeverSoundedIsntKnownAtAll() {
+        var reply = after([])
+        XCTAssertEqual(reply.heard(in: [said("a", "There are three", writing: true)], parts: []), "")
+        XCTAssertEqual(reply.heard(in: [], parts: [partly("a#0", nil, share: nil, seconds: 0)]), "", "its sound came before its words")
+    }
+
+    func testAllMessagesOfTheTurnCountInOrder() {
+        var reply = after([])
+        let chat = [said("a", "Let me check.", seq: 2), said("b", "It is sunny today. Take a hat.", writing: true)]
+        let first = whole("a#0", "Let me check.")
+        XCTAssertEqual(reply.heard(in: chat, parts: [first, partly("b#0", "It is sunny today.", share: 0.6)]), "Let me check. It is")
+        XCTAssertEqual(reply.heard(in: chat, parts: [first]), "Let me check.", "nothing of the second")
+        XCTAssertEqual(reply.heard(in: chat, parts: [partly("a#0", "Let me check.", share: 0.3)]), "Let",
+                       "cut off in the first: nothing after it was heard either")
+        XCTAssertNil(reply.heard(in: [chat[0]], parts: [first]), "between them, with nothing left unheard")
+    }
+
+    func testWordsNotKnownYetAreEstimatedFromTheReply() {
+        var reply = after([])
+        let chat = [said("a", "Sure thing. The first place is on Fifth and it stays open late tonight.", writing: true)]
+        let known = reply.heard(in: chat, parts: [whole("a#0", "Sure thing."), partly("a#1", nil, share: nil, seconds: 1.9)])
+        XCTAssertEqual(known, "Sure thing. The first place is on", "1.9 seconds are about 26 characters: whole words only")
+    }
+
+    func testPartsPlayedFromFilesCountToo() {
+        var reply = after([])
+        let chat = [said("seq-2", "One two three four. Five six seven eight nine ten.", seq: 2, voiceKey: "reply-1")]
+        let first = whole("reply-1#0", nil, seconds: 1.5)
+        XCTAssertEqual(reply.heard(in: chat, parts: [first, partly("reply-1#1", nil, share: 0, seconds: 0)]), "One two three four.")
+        XCTAssertEqual(reply.heard(in: chat, parts: [first, whole("reply-1#1", nil, seconds: 9)])?.hasSuffix("ten."), true,
+                       "a guess never says that all of it was heard")
+        reply.ended = ["reply-1"]
+        XCTAssertNil(reply.heard(in: chat, parts: [first, whole("reply-1#1", nil)]))
+    }
+
+    func testTheIPhoneVoiceCountsToo() {
+        var reply = after([])
+        let chat = [said("a", "Let me check.", seq: 2), said("b", "It is sunny today.", seq: 3)]
+        reply.readAloud = ["a", "b"]
+        XCTAssertEqual(reply.heard(in: chat, parts: [], aloud: ("b", "It is")), "Let me check. It is")
+        reply.finished = ["a", "b"]
+        XCTAssertNil(reply.heard(in: chat, parts: []))
+        reply.finished = ["a"]
+        reply.readAloud = ["a"]
+        XCTAssertEqual(reply.heard(in: chat, parts: []), "Let me check.", "the second hadn't begun")
+    }
+
+    func testMarkdownIsntPartOfWhatWasHeard() {
+        var reply = after([])
+        reply.finished = ["a"]
+        let chat = [said("a", "It's **sunny**.", seq: 2), said("b", "Take a hat.", writing: true)]
+        XCTAssertEqual(reply.heard(in: chat, parts: []), "It's sunny.")
+    }
+
+    // MARK: What was cut off stays quiet
+
+    func testNothingFromBeforeYourWordsIsPlayedOrCounted() {
+        let cut = said("a", "There are three options and the first", writing: true)
+        var reply = after([you("u", seq: 1), cut])
+        XCTAssertTrue(reply.isOld("a"), "its late sound isn't played")
+        // The agent stops, and what it had written is saved after your words.
+        let chat = [you("u", seq: 1), you("v", seq: 2), said("a", "There are three options and the first is", seq: 3), said("b", "Okay.", writing: true)]
+        XCTAssertEqual(reply.current(in: chat).map(\.id), ["b"])
+        XCTAssertEqual(reply.heard(in: chat, parts: []), "", "only the new one counts")
+    }
+
+    func testACutOffReplyThatComesBackUnderAnotherIdStaysQuiet() {
+        var reply = after([said("live-1", "There are three options and the first", writing: true)])
+        let chat = [you("v", seq: 2), said("seq-3", "There are three options and the first is ramen.", seq: 3), said("seq-4", "Okay.", seq: 4)]
+        XCTAssertEqual(reply.current(in: chat).map(\.id), ["seq-4"], "after a new connection")
+    }
+
+    func testAReplyGoesOnUnderAnotherIdAfterANewConnection() {
+        var reply = after([])
+        _ = reply.current(in: [said("live-1", "There are three options.", writing: true)])
+        let back = said("seq-3", "There are three options. Ramen is best.", seq: 3)
+        XCTAssertEqual(reply.current(in: [back]).map(\.id), ["seq-3"])
+        XCTAssertEqual(reply.key(of: back), "live-1", "so what was heard of it isn't played again")
+        XCTAssertEqual(reply.heard(in: [back], parts: [whole("live-1#0", "There are three options.")]), "There are three options.")
+    }
+
+    func testTheSameShortAnswerTwiceIsHeardTwice() {
+        var reply = after([])
+        _ = reply.current(in: [said("live-1", "Done.", writing: true)])
+        let first = said("live-1", "Done.", seq: 2)
+        _ = reply.current(in: [first])
+        reply.begin(after: [first])
+        XCTAssertEqual(reply.current(in: [first, said("seq-4", "Done.", seq: 4)]).map(\.id), ["seq-4"])
+    }
+
+    func testAReplyOnlyAnnouncedIsLetGoWithTheOneCutOff() {
+        var reply = CallReply()
+        reply.begin(after: [], announced: ["reply-9"])
+        XCTAssertTrue(reply.isOld("reply-9"))
+        XCTAssertTrue(reply.current(in: [said("seq-5", "Late.", seq: 5, voiceKey: "reply-9")]).isEmpty)
+        reply.begin(after: [])
+        XCTAssertFalse(reply.isOld("reply-10"))
+        reply.letGo("reply-10")
+        XCTAssertTrue(reply.isOld("reply-10"))
+    }
+
+    // MARK: Talking over it
+
+    /// Only what it has said by now can leak back: words from further on in a long reply are yours.
+    func testWordsFromFurtherOnInTheReplyAreYours() {
+        let text = (1...60).map { "word\($0)" }.joined(separator: " ") + " can you tell me about sushi"
+        let now = EchoFilter.said(text, words: 10)
+        XCTAssertTrue(now.hasPrefix("word1 "))
+        XCTAssertTrue(now.hasSuffix(" word22"))
+        XCTAssertTrue(Interruption.isMeant(heard: "can you tell me", agent: now), "it hasn't got there yet")
+        XCTAssertFalse(Interruption.isMeant(heard: "word8 word9", agent: now), "its own voice")
+        let later = EchoFilter.said(text, words: 50)
+        XCTAssertFalse(Interruption.isMeant(heard: (20...45).map { "word\($0)" }.joined(separator: " "), agent: later),
+                       "recognition gives back the whole phrase, also what leaked in long before the noise")
+        XCTAssertEqual(EchoFilter.said("", words: 0), "")
+        XCTAssertEqual(EchoFilter.said("one two", words: 30), "one two")
+    }
+}
+
 /// More Voice Options (docs/voice.md): saving, the words, and the iPhone's voices in their groups.
 @MainActor
 final class VoiceOptionsTests: XCTestCase {

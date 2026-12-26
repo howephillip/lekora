@@ -441,6 +441,10 @@ public struct WalkingSkeletonPingView: View {
                 if live.count != old?.count || live.id != old?.id { playLiveParts(live) }
                 if live.done { player.expectsMore = false }
             }
+            // Hanging up ends what was being said: the chat doesn't start reading it out from the beginning.
+            .onChange(of: handsFree) { _, inCall in
+                if !inCall, let reply = messages.last(where: { $0.role == .agent }) { silenced.insert(reply.id) }
+            }
             #if os(iOS)
             .sheet(isPresented: $showingPastChats) {
                 NavigationStack {

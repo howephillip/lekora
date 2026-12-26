@@ -479,6 +479,9 @@ Requests with `profile_id` set, answered with `<type>.result`:
 ## 17. Direct voice (spec: `voice.md` §4)
 - `voice.reply` may carry `streaming: true`: the reply's sound also comes as `voice.stream`.
 - `voice.stream` (plugin → phones, not stored; `profile_id`): `{message_id, index, chunk, rate, data, last?}`: part `index` of the reply, chunk number `chunk`, 16-bit little-endian mono PCM at `rate` Hz (base64). `last: true` (empty `data`) ends the part. The saved part follows as `voice.segment`.
+  - With `codec: "opus"` (only to a phone that said it can, see `call.state`): `rate` is 24000 and `data` is base64 of Opus packets, each preceded by its length (2 bytes, big-endian); mono, 20 ms each. `skip` (with a part's first chunk): samples to drop from the start of the decoded sound. About a tenth of the size.
+  - `end: true` (no `data`; `index` is the number of parts): the whole reply has been sent; the phone plays whatever it still holds.
+- `call.state` (phone → plugin, no reply; `profile_id`): `{on, codecs: ["opus"]}`, when a hands-free call starts or ends and after every connect. `voice.stream` goes only to phones in a call, and to older apps that never send this (as PCM).
 - `voice.direct.get` → `voice.direct.get.result` `{settings, keys, hermes_streaming, labels}`: `settings` `{source: auto|fish|elevenlabs|openai|off, fish {voice_id, model, speed}, elevenlabs {voice_id, model_id}, openai {base_url, model, voice}}`; `keys` per service: "app", the Hermes `.env` name in use, or ""; `hermes_streaming`: e.g. "Hermes (elevenlabs)" or null; `labels`: each service's name to show.
 - `voice.direct.set` `{settings, key?: {provider, value}}` (value "" forgets a saved key) → `voice.direct.set.result` (same as get). Keys are never sent to phones.
 - `voice.direct.test` `{text?}` → `voice.direct.test.result` `{file}`: a short sample in the chosen voice. Errors, with the reason in plain words: `VOICE_NOT_STREAMING` (this choice can't stream), `VOICE_NOT_CHOSEN`, `VOICE_NOT_FOUND`, `VOICE_KEY_REFUSED`, `VOICE_NO_CREDIT`, `VOICE_BUSY`, `VOICE_UNREACHABLE`, `VOICE_FAILED`.
@@ -601,7 +604,7 @@ A group's chat key is `group:<group_id>`; it is used as `profile_id` on every me
 - Errors: `UNKNOWN_PROFILE`, `UNKNOWN_SERVER`, `UNKNOWN_FLOW`, `INVALID_REQUEST`, `REJECTED` (Hermes' safety check), `MCP_UNAVAILABLE`, `MCP_FAILED`.
 
 ## 27. Calls, polished (spec: `voice.md` §3)
-- `chat.send` with `hands_free` may carry `heard`: what of the agent's last reply was actually played when the user cut in. Ignored outside a call.
+- `chat.send` with `hands_free` may carry `heard`: what of the agent's reply (all its messages of that turn) was actually played when the user cut in; `""`: none of it. Left out when nothing was cut off. Ignored outside a call. The plugin also stops making and sending the voice of replies the user has cut off.
 - `voice.stream`'s last chunk of a part carries `text`, that part's words.
 - `voice.call_model.get` `{}` → `{model, provider}` or `{}` (calls use the main model). `voice.call_model.set` `{model, provider}` → the same (`""` model: back to the main model). Changes only `auxiliary.voice_chat`, backed up first. Errors: `INVALID_REQUEST` (not a model that can answer calls), `UNKNOWN_PROFILE` (a group too: it has no call model), `UNAVAILABLE`.
 
