@@ -160,6 +160,30 @@ async def test_too_many_changes_falls_back_to_recent(gw, store, monkeypatch):
     await ws.close()
 
 
+async def test_phone_behind_a_removal_starts_again_from_recent_messages(gw, store):
+    device_id, tok = store.register_device()
+    msg(store, "assistant", "kept", role="user")
+    copy = msg(store, "assistant", "kept", role="user")
+    msg(store, "assistant", "answer")
+    seen = store.current_rev()
+    assert store.remove_messages([copy, 999]) == 1
+    ws = await hello_rev(gw, store, device_id, tok, since_rev=seen)
+    ack = await recv(ws)
+    assert ack["data"]["replay"] == "recent" and ack["data"]["rev"] > seen
+    assert [m["data"]["text"] for m in await drain(ws)] == ["kept", "answer"]
+    await ws.close()
+
+    ws = await hello_rev(gw, store, device_id, tok, since_rev=ack["data"]["rev"])
+    assert (await recv(ws))["data"]["replay"] == "changes", "only once"
+    await ws.close()
+
+
+def test_removing_nothing_changes_nothing(store):
+    msg(store, "assistant", "one")
+    assert store.remove_messages([999]) == 0
+    assert store.removed_at_rev() == 0 and store.current_rev() == 1
+
+
 async def test_old_app_without_since_rev_keeps_old_replay(gw, store):
     device_id, tok = store.register_device()
     for i in range(3):

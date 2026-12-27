@@ -745,6 +745,25 @@ class Store:
             self._db.commit()
             return cur.rowcount
 
+    def remove_messages(self, seqs: list[int]) -> int:
+        """Removes saved chat messages (ones that shouldn't have been added; back the store up first).
+        Phones that may hold them start again from the recent ones when they next connect. Returns how many."""
+        with self._lock:
+            removed = 0
+            for seq in seqs:
+                removed += self._db.execute(
+                    "DELETE FROM events WHERE instance_id = ? AND seq = ? AND event_type = 'chat.message'",
+                    (self.instance_id, int(seq))).rowcount
+            if removed:
+                self._meta_set("removed_at_rev", str(self._next_rev()))
+            self._db.commit()
+            return removed
+
+    def removed_at_rev(self) -> int:
+        """The change number of the last removal: a phone behind it may still show a removed message."""
+        with self._lock:
+            return int(self._meta_get("removed_at_rev") or 0)
+
     # ---- app settings (docs/voice.md) ------------------------------------------
 
     def get_app_setting(self, profile_id: str, key: str) -> Any:

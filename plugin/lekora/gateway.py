@@ -964,7 +964,8 @@ class Gateway:
             replay = []
             if since_rev > 0:
                 replay = self.store.messages_changed_since(since_rev, MAX_CHANGES_REPLAY + 1)
-            if since_rev > 0 and len(replay) <= MAX_CHANGES_REPLAY:
+            # Behind a removal: only the recent messages make the phone drop what it saved.
+            if since_rev > 0 and since_rev >= self.store.removed_at_rev() and len(replay) <= MAX_CHANGES_REPLAY:
                 ack["replay"] = "changes"
             else:
                 ack["replay"] = "recent"

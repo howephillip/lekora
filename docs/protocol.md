@@ -286,7 +286,7 @@ All additions are optional fields or new types; protocol version stays 1.
   "rev": 380, "replay": "changes", "read": { "default": 148, "bruce": 120 } }
 ```
 - `replay: "changes"`: the `chat.message`s that follow are every message changed after `since_rev`, in `rev` order (new ones and corrections).
-- `replay: "recent"`: the newest 50 messages of each agent follow, in `seq` order. The phone drops its cached saved messages first (its unsent ones stay).
+- `replay: "recent"`: the newest 50 messages of each agent follow, in `seq` order. The phone drops its cached saved messages first (its unsent ones stay). Also sent when saved messages were removed after `since_rev`, so the phone drops them too.
 - `read`: each listed agent's read marker (highest `seq` read).
 
 ### `chat.message` adds `rev` and `client_id`
