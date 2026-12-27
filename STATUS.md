@@ -24,7 +24,8 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 ## Fixed, waiting for you to see it stay fixed: your voice messages came back as text "in another app" (your report, 2026-12-26)
 - **What was wrong:** when a chat gets long, Hermes shortens it and saves your recent messages again. Lekora took those copies for messages typed in another app and added them to the chat.
 - **Now:** Lekora recognises a copy by the message it repeats. Only the plugin changed; it's on your Hermes.
-- **Already in your chats:** the doubles added before the fix are still there (18 in Lauren's chat, 3 in Ted's). Removing them is your call.
+- **Already in your chats:** you asked for the doubles to be removed (2026-12-27). 17 were taken out of Lauren's chat: 13 repeated voice messages and 4 of Hermes' own Board wake-up notes that had shown up the same way. A full copy of the chat store was saved first (`lekora-before-removing-copies-…` in Hermes' `lekora-backups`). Ted's 3 turned out to be the only copy of those messages, so they stayed.
+- **To check on your phone:** open Lekora; the doubles should be gone, with no app update. Scroll up to load older messages again.
 
 ## Built, waiting for your phone check: AIML API as a model provider (your ask, 2026-12-26; spec: `docs/model-picker.md`)
 - **OpenRouter:** it can't take an AIML key, so AIML is added to Hermes directly, by Lekora's own plugin. AIML's own add-on couldn't load their full model list, would need installing once per agent, and ignored your choice of company.
