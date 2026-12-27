@@ -29,6 +29,17 @@ struct VaultDraft: Equatable, CustomStringConvertible, CustomReflectable {
         agents = Set(item.agents)
     }
 
+    /// The entry changed while it was being edited (Hermes found its sign-in page, or another phone): what
+    /// hasn't been typed over follows it.
+    mutating func follow(_ now: VaultItem) {
+        guard let original else { return }
+        let was = VaultDraft(changing: original), next = VaultDraft(changing: now)
+        if website == was.website { website = next.website }
+        if username == was.username { username = next.username }
+        if agents == was.agents { agents = next.agents }
+        self.original = now
+    }
+
     /// The website as it's kept; nil when it isn't one.
     var origin: String? { VaultList.origin(website) }
 
@@ -87,6 +98,8 @@ final class VaultModel: ObservableObject {
     private let cover: VaultCovering
     /// Counts the locks: an answer from before the last one is dropped.
     private var locks = 0
+    /// Counts the readings of the list: only the newest one's answer is used.
+    private var loads = 0
     private var asked = false
     /// Leaving Lekora locked an open Vault: ask again on the way back.
     private var askWhenBack = false
@@ -98,6 +111,10 @@ final class VaultModel: ObservableObject {
         self.authenticator = authenticator ?? VaultAuthentication.standard()
         self.pasteboard = pasteboard ?? VaultPasteboard()
         self.cover = cover ?? VaultWindowCover()
+        // Hermes changed something (`vault.changed`): read it again, if it's open.
+        gateway.$vaultChanges.dropFirst().sink { [weak self] _ in
+            Task { @MainActor [weak self] in await self?.load() }
+        }.store(in: &watching)
         #if canImport(UIKit)
         // UIKit posts these on the main thread, and they're handled before it goes on.
         func on(_ name: Notification.Name, _ work: @escaping @MainActor (VaultModel) -> Void) {
@@ -165,26 +182,37 @@ final class VaultModel: ObservableObject {
     func load() async -> String? {
         guard isUnlocked, gateway.isOnline else { return nil }
         let round = locks
+        loads += 1
+        let mine = loads
         do {
             let got = try await gateway.vaultList()
-            guard round == locks else { return nil }
+            guard round == locks, mine == loads else { return nil }
             items = got.items
             unreadable = got.unreadable
             failure = nil
             revealed = revealed.filter { id, _ in got.items.contains { $0.id == id } }
+            if let original = draft?.original, let now = current(of: original), now != original { draft?.follow(now) }
             return nil
         } catch {
-            guard round == locks else { return nil }
+            guard round == locks, mine == loads else { return nil }
             let words = VaultText.problem(error)
             if items == nil { failure = words }
             return words
         }
     }
 
-    /// The entry as it is now: the same one, else the same website and user name (its copies changed).
+    /// The entry as it is now: the same one; else, for a login with the same user name, one that shares a
+    /// copy, has the same website, or is where Hermes moved it (its handles change then).
     func current(of item: VaultItem) -> VaultItem? {
-        items?.first { $0.id == item.id }
-            ?? (item.isLogin ? items?.first { $0.isLogin && $0.website == item.website && $0.username == item.username } : nil)
+        if let same = items?.first(where: { $0.id == item.id }) { return same }
+        guard item.isLogin else { return nil }
+        let logins = items?.filter { $0.isLogin && $0.username == item.username } ?? []
+        return logins.first { !Set($0.refs).isDisjoint(with: item.refs) }
+            ?? logins.first { $0.website == item.website }
+            ?? logins.first {
+                $0.website == item.check?.website && item.check?.website != nil
+                    || item.website != nil && $0.check?.entered.flatMap(VaultList.origin) == item.website
+            }
     }
 
     // MARK: - A password
@@ -238,6 +266,24 @@ final class VaultModel: ObservableObject {
         saved = Saved(replaced: old?.id, item: item)
         await load()
         return item
+    }
+
+    /// Hermes found the sign-in page on another site, and you chose it. No password is sent: each agent
+    /// keeps its own.
+    func useFoundAddress(of item: VaultItem) async throws {
+        guard let website = item.check?.website.flatMap(VaultList.origin) else { return }
+        try await save(VaultSaveRequest(refs: item.refs, website: website, username: item.username ?? "",
+                                        password: nil, agents: item.agents), replacing: item)
+    }
+
+    /// You chose to keep the website as you entered it.
+    func keepAddress(of item: VaultItem) async throws {
+        guard isUnlocked else { throw Locked() }
+        let round = locks
+        try await gateway.vaultDismissCheck(item.refs)
+        guard round == locks else { return }
+        if let index = items?.firstIndex(where: { $0.id == item.id }) { items?[index].check = nil }
+        await load()
     }
 
     func remove(_ item: VaultItem) async throws {

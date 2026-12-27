@@ -126,6 +126,7 @@ struct VaultView: View {
                         Text(VaultText.wrapping(VaultList.detail(item))).font(LK.Typography.subheadline).foregroundStyle(.secondary)
                             .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                         LKAgentsLine(gateway: gateway, agents: item.agents.map { ($0, true) })
+                        signInPage(item)
                     }
                     .multilineTextAlignment(.leading)
                     .dynamicTypeSize(...DynamicTypeSize.accessibility3)  // an address stays readable
@@ -134,6 +135,30 @@ struct VaultView: View {
                 }
                 .buttonStyle(.lkPressable)
             }
+        }
+    }
+
+    /// Only what's going on or wants you; the rest is on the login's own page.
+    @ViewBuilder
+    private func signInPage(_ item: VaultItem) -> some View {
+        switch VaultList.signInPage(item) {
+        case .checking:
+            HStack(spacing: LK.Spacing.xs) {
+                ProgressView().controlSize(.mini)
+                Text(VaultText.checking)
+            }
+            .font(LK.Typography.caption)
+            .foregroundStyle(.secondary)
+        case .ask:
+            Label {
+                Text(VaultText.askOnRow)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(LK.Palette.warning)
+            }
+            .font(LK.Typography.caption.weight(.semibold))
+            .foregroundStyle(.primary)
+        default:
+            EmptyView()
         }
     }
 

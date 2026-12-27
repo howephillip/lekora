@@ -29,7 +29,7 @@ struct VaultEditorView: View {
             LKPage {
                 if let problem { LKNotice(.warning, problem) }
                 LKRowsCard {
-                    McpField(title: "Website", words: "Where you sign in.", prompt: "example.com",
+                    McpField(title: "Website", words: "A plain address like google.com is enough.", prompt: "example.com",
                              problem: draft.website.count > 3 && draft.origin == nil ? "That isn't a website address yet." : nil,
                              keyboard: .URL, text: binding(\.website))
                     username

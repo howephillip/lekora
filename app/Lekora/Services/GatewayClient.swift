@@ -42,6 +42,8 @@ public final class GatewayClient: ObservableObject {
     @Published public private(set) var statusUpdates: [String: String] = [:]
     /// This Hermes has a vault (`hello.ack`, docs/vault.md): the side menu shows it.
     @Published public private(set) var hasVault = false
+    /// Counts `vault.changed`.
+    @Published private(set) var vaultChanges = 0
     /// Agents whose older messages are being fetched right now.
     @Published public private(set) var loadingOlder: Set<String> = []
     /// True while the chat is on screen with the app in front: new messages count as read.
@@ -995,7 +997,7 @@ public final class GatewayClient: ObservableObject {
     public func isBusy(_ profileId: String) -> Bool {
         agentActivity[profileId] != nil || timeline.entries(for: profileId).contains { entry in
             entry.status == .streaming
-                || (entry.card.map { ($0.kind == .approval || $0.kind == .question) && $0.isOpen(now: Date()) } ?? false)
+                || (entry.card.map { ($0.kind == .approval || $0.kind == .question || $0.kind == .login) && $0.isOpen(now: Date()) } ?? false)
         }
     }
 
@@ -1121,6 +1123,30 @@ public final class GatewayClient: ObservableObject {
     public func answerQuestion(_ card: PromptCard, in profileId: String,
                                answers: [String]? = nil, text: String? = nil) async throws -> String {
         try await respond(profileId: profileId, PromptRespondData(card_id: card.id, answers: answers, text: text))
+    }
+
+    /// Login cards whose login is on its way into the Vault: "Saving…" until the card says how it went.
+    @Published public private(set) var savingLogins: Set<String> = []
+
+    /// Saves what was typed on a login card into the agent's Vault (docs/vault.md). Sent now or not at all:
+    /// it never goes in the outbox, and neither value is kept here.
+    @discardableResult
+    public func saveLogin(_ card: PromptCard, in profileId: String, username: String, password: String) async throws -> String {
+        guard isOnline else {
+            throw HostError(code: "OFFLINE", reason: "Not connected to your Hermes instance. Nothing was sent.")
+        }
+        savingLogins.insert(card.id)
+        do {
+            let ack = try await request(type: "prompt.respond", profileId: profileId,
+                                        data: LoginAnswerData(card_id: card.id, username: username, password: password),
+                                        reply: PromptRespondAckData.self, timeout: 60)
+            timeline.setCardStatus(cardId: ack.card_id, status: ack.status)
+            if ack.status != "pending" { savingLogins.remove(card.id) }  // else its next update says
+            return ack.status
+        } catch {
+            savingLogins.remove(card.id)
+            throw error
+        }
     }
 
     private func respond(profileId: String, _ data: PromptRespondData) async throws -> String {
@@ -1311,6 +1337,11 @@ public final class GatewayClient: ObservableObject {
 
     // MARK: - Vault (docs/vault.md, protocol.md §31)
     // Nothing here is kept: each answer goes to the Vault screen that asked, never to this phone's cache.
+
+    /// Keeps what was entered when Hermes found the sign-in page somewhere else.
+    func vaultDismissCheck(_ refs: [VaultRef]) async throws {
+        _ = try await request(type: "vault.check.dismiss", data: VaultRefsRequest(refs: refs), reply: EmptyData.self, timeout: 30)
+    }
 
     func vaultList() async throws -> VaultListData {
         try await request(type: "vault.list", data: EmptyData(), reply: VaultListData.self, timeout: 30)
@@ -1872,6 +1903,7 @@ public final class GatewayClient: ObservableObject {
     private func resetSessionData() {
         cacheSaveTask?.cancel()
         cacheSaveTask = nil
+        savingLogins = []
         agentActivity = [:]
         // Only here: what was waiting stays on disk, for when this instance is paired again.
         draftSaveTask?.cancel()
@@ -3211,6 +3243,8 @@ public final class GatewayClient: ObservableObject {
             guard let envelope = try? decoder.decode(Envelope<InstanceNameData>.self, from: data) else { return }
             applyInstanceName(envelope.data.instance_name)
             if let name = envelope.data.user_name { userName = name }
+        case "vault.changed":
+            vaultChanges += 1  // the Vault screen reads its list again, if it's open
         case "groups.changed":
             guard let envelope = try? decoder.decode(Envelope<GroupsListData>.self, from: data) else { return }
             applyGroups(envelope.data.groups)

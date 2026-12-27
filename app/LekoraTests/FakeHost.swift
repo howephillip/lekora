@@ -626,6 +626,8 @@ final class FakeHost: @unchecked Sendable {
     var asksBeforeNewChat = false
     /// What the fake Hermes says about an answered card: nil = accept it.
     var respondStatusOverride: String?
+    /// A login card whose save isn't known yet ("pending"), or didn't work ("failed"); nil = "saved".
+    var loginSaveStatus: String?
     /// The ack of a switched model card says Hermes confirmed it (plugins since 2026-12-24).
     var confirmsSwitches = false
     /// The Model button's list (model.picker); nil: Hermes answers with `modelPickerRefusal`.
@@ -658,6 +660,8 @@ final class FakeHost: @unchecked Sendable {
         var website: String? = nil
         var username: String? = nil
         var password = ""
+        /// What looking up its sign-in page found: `status`, `website`, `entered`.
+        var check: [String: String]? = nil
     }
     var vaultSaved: [VaultSaved] = []
     var vaultUnreadable: [String] = []
@@ -681,6 +685,7 @@ final class FakeHost: @unchecked Sendable {
                                         "agents": group.map(\.profile)]
             if let website = group[0].website { entry["website"] = website }
             if let username = group[0].username { entry["username"] = username }
+            if let check = group[0].check { entry["check"] = check }
             return entry
         }
     }
@@ -739,6 +744,10 @@ final class FakeHost: @unchecked Sendable {
             }
             let item = vaultEntries().first { $0["website"] as? String == website && $0["username"] as? String == username }
             send(type: "vault.save.result", id: id, data: ["item": item ?? [:]], on: connection)
+        case "vault.check.dismiss":
+            guard let found = vaultIndices(data) else { return gone() }
+            for index in found { vaultSaved[index].check = nil }
+            send(type: "vault.check.dismiss.result", id: id, data: [:], on: connection)
         case "vault.remove":
             guard let found = vaultIndices(data) else { return gone() }
             for index in found.sorted(by: >) { vaultSaved.remove(at: index) }
@@ -1293,6 +1302,19 @@ final class FakeHost: @unchecked Sendable {
                 return
             }
             var status = cards[seq]?["status"] as? String ?? "pending"
+            if status == "pending", cards[seq]?["kind"] as? String == "login" {
+                if data["choice"] as? String == "not_now" {
+                    status = "not_now"
+                } else if (data["username"] as? String ?? "").trimmingCharacters(in: .whitespaces).isEmpty {
+                    send(error: "INVALID_ANSWER", reason: "Enter a username or email", id: id, on: connection, close: false)
+                    return
+                } else {
+                    status = loginSaveStatus ?? "saved"
+                }
+                if status != "pending" { updateCard(seq: seq, ["status": status]) }
+                send(type: "prompt.respond.ack", id: id, data: ["card_id": cardId, "status": status], on: connection)
+                return
+            }
             if status == "pending", let model = data["model"] as? String {
                 // Model picker: an expensive model needs confirming first.
                 if let warning = cards[seq]?["warn"] as? String, data["confirmed"] as? Bool != true {
@@ -1362,7 +1384,7 @@ final class FakeHost: @unchecked Sendable {
             liveAudioReceived += 1
         case "live.stop":
             send(type: "live.stop.result", id: id, data: ["stopped": true], on: connection)
-        case "vault.list", "vault.reveal", "vault.save", "vault.remove":
+        case "vault.list", "vault.reveal", "vault.save", "vault.remove", "vault.check.dismiss":
             answerVault(message["type"] as? String ?? "", data, id: id, on: connection)
 
         case "mcp.all":

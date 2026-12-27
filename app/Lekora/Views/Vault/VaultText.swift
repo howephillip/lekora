@@ -68,6 +68,30 @@ enum VaultList {
         }
     }
 
+    /// What there is to say about a login's sign-in page.
+    enum SignInPage: Equatable {
+        case checking
+        case found(entered: String?)
+        case confirmed
+        /// It's on another site: yours to decide, since the password is typed there.
+        case ask(String)
+        case notFound
+    }
+
+    static func signInPage(_ item: VaultItem) -> SignInPage? {
+        guard item.isLogin, let check = item.check else { return nil }
+        switch check.status {
+        case "checking": return .checking
+        case "found": return .found(entered: check.entered.flatMap { $0.isEmpty ? nil : address($0) })
+        case "confirmed": return .confirmed
+        case "ask":
+            guard let website = check.website.flatMap(origin), website != item.website else { return nil }
+            return .ask(website)
+        case "not_found": return .notFound
+        default: return nil
+        }
+    }
+
     /// The login already saved for this website and user name.
     static func existing(_ draft: VaultDraft, in items: [VaultItem]) -> VaultItem? {
         guard draft.original == nil, let origin = draft.origin else { return nil }
@@ -79,14 +103,25 @@ enum VaultList {
 enum VaultText {
     static let neverSeen = "Your agents sign in with this, but never see the password."
 
+    static let checking = "Checking sign-in page…"
+    static let askOnRow = "Found a different sign-in address"
+    static let ask = "Hermes found the sign-in page on a different address. If you use it, your password is typed there."
+    static let confirmed = "Sign-in page checked."
+    static let notFound = "Couldn't find the sign-in page; kept what you entered."
+
+    static func found(entered: String?) -> String {
+        entered.map { "Found the sign-in page. You entered \(wrapping($0))." } ?? "Found the sign-in page."
+    }
+
     /// A web address or user name that wraps at its dots and @ at large text, not with a hyphen that isn't in it.
     static func wrapping(_ text: String) -> String {
         text.replacingOccurrences(of: ".", with: "\u{200B}.").replacingOccurrences(of: "@", with: "@\u{200B}")
     }
 
-    /// A password on screen wraps between any two characters: a hyphen added by the screen would read as part of it.
-    static func wrappingPassword(_ password: String) -> String {
-        password.map(String.init).joined(separator: "\u{200B}")
+    /// Wraps between any two characters, all of it shown: for a password, where a hyphen added by the screen would
+    /// read as part of it, and for the website on a login card, where the end is what says whose page it is.
+    static func wrappingAnywhere(_ text: String) -> String {
+        text.map(String.init).joined(separator: "\u{200B}")
     }
 
     static func names(_ names: [String]) -> String {

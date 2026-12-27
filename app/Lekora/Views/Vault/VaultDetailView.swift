@@ -10,10 +10,14 @@ struct VaultDetailView: View {
     @State private var item: VaultItem
     @State private var removing = false
     @State private var working = false
+    @State private var deleting = false
     @State private var fetching = false
     @State private var problem: String?
     @State private var toast: LKToast?
     @State private var copies = 0
+    /// The found address whose buttons take taps: not one that only just appeared under your finger.
+    @State private var armed: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.dismiss) private var dismiss
 
     init(gateway: GatewayClient, model: VaultModel, item: VaultItem, said: @escaping (String) -> Void = { _ in }) {
@@ -64,6 +68,7 @@ struct VaultDetailView: View {
             }
         }
         if let problem { LKNotice(.warning, problem) }
+        signInPage
         if item.isLogin {
             login
         } else {
@@ -82,7 +87,7 @@ struct VaultDetailView: View {
                 .accessibilityElement(children: .combine)
             }
         }
-        LKPillButton(working ? "Removing…" : "Remove", systemImage: "trash", tint: LK.Palette.danger) { removing = true }
+        LKPillButton(deleting ? "Removing…" : "Remove", systemImage: "trash", tint: LK.Palette.danger) { removing = true }
             .disabled(working || !gateway.isOnline)
             .padding(.top, LK.Spacing.md)
             // On the button, so the question opens from it.
@@ -92,6 +97,83 @@ struct VaultDetailView: View {
             } message: {
                 Text(VaultText.removing(item, agents: item.agents.map(gateway.agentName)))
             }
+    }
+
+    @ViewBuilder
+    private var signInPage: some View {
+        switch VaultList.signInPage(item) {
+        case .checking:
+            HStack(spacing: LK.Spacing.sm) {
+                ProgressView().controlSize(.small)
+                Text(VaultText.checking).font(LK.Typography.footnote).foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+        case .found(let entered): LKSectionNote(VaultText.found(entered: entered))
+        case .confirmed: LKSectionNote(VaultText.confirmed)
+        case .notFound: LKSectionNote(VaultText.notFound)
+        case .ask(let found): asking(found)
+        case nil: EmptyView()
+        }
+    }
+
+    /// Two addresses in full and two equal buttons: where the password gets typed is your choice.
+    private func asking(_ found: String) -> some View {
+        VStack(alignment: .leading, spacing: LK.Spacing.md) {
+            Text(VaultText.ask)
+                .font(LK.Typography.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+            address("Found", found)
+            if let website = item.website { address("Yours", website) }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: LK.Spacing.md) { decisions }
+                VStack(alignment: .leading, spacing: LK.Spacing.md) { decisions }
+            }
+            .disabled(working || !gateway.isOnline)
+            .allowsHitTesting(armed == found)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .lkSoftCard(padding: LK.Spacing.lg)
+        .task(id: found) {
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            if !Task.isCancelled { armed = found }
+        }
+    }
+
+    /// Never cut short: the end of an address is what says whose it is.
+    private func address(_ whose: String, _ website: String) -> some View {
+        let shown = VaultList.address(website)
+        return VStack(alignment: .leading, spacing: 2) {
+            Text(whose).font(LK.Typography.caption).foregroundStyle(.secondary)
+            Text(VaultText.wrappingAnywhere(shown))
+                .font(LK.Typography.body.weight(.semibold))
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(whose): \(shown)")
+    }
+
+    @ViewBuilder
+    private var decisions: some View {
+        LKPillButton("Use this address") { decide { try await model.useFoundAddress(of: item) } }
+        LKPillButton("Keep mine") { decide { try await model.keepAddress(of: item) } }
+    }
+
+    private func decide(_ work: @escaping () async throws -> Void) {
+        working = true
+        problem = nil
+        Task {
+            defer { working = false }
+            do {
+                try await work()
+            } catch is VaultModel.Locked {
+            } catch {
+                problem = OneAdd.replyLost(error)
+                    ? "The connection dropped, so Lekora can't tell whether that was done. Go back and pull down to check."
+                    : VaultText.problem(error)
+                await model.load()
+            }
+        }
     }
 
     @ViewBuilder
@@ -124,7 +206,7 @@ struct VaultDetailView: View {
                 Text("Password").font(LK.Typography.caption).foregroundStyle(.secondary)
                 if let secret {
                     // Not selectable: that would copy it without the minute's limit.
-                    Text(VaultText.wrappingPassword(secret.password)).font(LK.Typography.body.monospaced())
+                    Text(VaultText.wrappingAnywhere(secret.password)).font(LK.Typography.body.monospaced())
                         .accessibilityLabel(secret.password)
                         .speechSpellsOutCharacters()
                         .fixedSize(horizontal: false, vertical: true)
@@ -202,9 +284,10 @@ struct VaultDetailView: View {
 
     private func remove() {
         working = true
+        deleting = true
         problem = nil
         Task {
-            defer { working = false }
+            defer { working = false; deleting = false }
             do {
                 try await model.remove(item)
                 said("Removed")

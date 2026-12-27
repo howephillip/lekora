@@ -722,7 +722,12 @@ extension GatewayClient {
                 setRouting: { model, provider, mode, hosts, noTraining, sort in
                     try await self.setRouting(model, provider: provider.sent, mode: mode, hosts: hosts, noTraining: noTraining,
                                               sort: sort, in: profileId)
-                }))
+                }),
+            saveLogin: { username, password in
+                try await self.saveLogin(card, in: profileId, username: username, password: password)
+            },
+            savingLogin: savingLogins.contains(card.id),
+            loginOwner: card.agent.map(agentName))
     }
 }
 

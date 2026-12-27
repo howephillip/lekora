@@ -535,7 +535,7 @@ public struct WalkingSkeletonPingView: View {
                                  taskView: { board, task in
                                      AnyView(TaskDetailView(gateway: gateway, boardSlug: board, taskId: task, board: nil))
                                  })
-            } else if let card = entry.card {
+            } else if let card = entry.card, card.kind.isKnown {
                 LKPromptCard(card, agentName: entry.speaker.map(gateway.agentName) ?? profileName, actions: promptActions(for: card))
             } else if let artifact = entry.artifact {
                 // An artifact made or changed (docs/artifacts.md): a card that opens it.

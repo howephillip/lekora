@@ -12,11 +12,21 @@ public struct LKPromptActions {
     public var pickModel: (_ model: String, _ provider: String, _ confirmed: Bool, _ scope: String?) async throws -> (String, String?)
     /// Prices, hosts and routing for the model picker (nil: just Hermes' list).
     public var models: LKModelSource?
+    /// A login card: saves what was typed and returns the card's status.
+    public var saveLogin: (_ username: String, _ password: String) async throws -> String
+    /// Its login is on its way, and whose Vault it goes into (nil: this agent's).
+    public var savingLogin: Bool
+    public var loginOwner: String?
 
     public init(approve: @escaping (String, String?) async throws -> Void,
                 answer: @escaping ([String]?, String?) async throws -> Void,
                 pickModel: @escaping (String, String, Bool, String?) async throws -> (String, String?) = { _, _, _, _ in ("chosen", nil) },
-                models: LKModelSource? = nil) {
+                models: LKModelSource? = nil,
+                saveLogin: @escaping (String, String) async throws -> String = { _, _ in "saved" },
+                savingLogin: Bool = false, loginOwner: String? = nil) {
+        self.saveLogin = saveLogin
+        self.savingLogin = savingLogin
+        self.loginOwner = loginOwner
         self.approve = approve
         self.answer = answer
         self.pickModel = pickModel
@@ -46,6 +56,8 @@ public struct LKPromptCard: View {
                 case .confirm: LKConfirmCard(card: card, actions: actions)
                 case .model: LKModelCard(card: card, actions: actions, agentName: agentName)
                 case .choice: LKChoiceCard(card: card, actions: actions)
+                case .login: LKLoginCard(card: card, agentName: agentName, actions: actions)
+                case .other: EmptyView()  // a newer kind shows as its summary (the chat does that)
                 }
             }
             .lkSoftCard(padding: LK.Spacing.lg)
@@ -55,7 +67,7 @@ public struct LKPromptCard: View {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     RoundedRectangle(cornerRadius: LK.Radius.card, style: .continuous)
                         .strokeBorder(card.isOpen(now: context.date) && card.needsAttention
-                                      ? (card.kind == .question ? LK.Palette.accent : LK.Palette.warning).opacity(0.6)
+                                      ? (card.kind == .question || card.kind == .login ? LK.Palette.accent : LK.Palette.warning).opacity(0.6)
                                       : .clear, lineWidth: 1.5)
                 }
             }
@@ -587,7 +599,7 @@ struct LKCardProblem: View {
 }
 
 /// The line a card shows once it can't be answered any more.
-private struct LKPromptOutcome: View {
+struct LKPromptOutcome: View {
     let outcome: (text: String, symbol: String, positive: Bool?)
 
     init(_ outcome: (text: String, symbol: String, positive: Bool?)) {
@@ -616,6 +628,7 @@ public enum LKPromptText {
     /// What a finished card says, its symbol, and whether it went ahead (nil = neither).
     public static func outcome(of card: PromptCard, now: Date = Date(),
                                agentName: String = "this agent") -> (text: String, symbol: String, positive: Bool?) {
+        if card.kind == .login { return loginOutcome(of: card, agentName: agentName) }
         switch card.status {
         case "allowed_once": return ("Allowed once", "checkmark.circle.fill", true)
         case "allowed_session": return ("Allowed for this chat", "checkmark.circle.fill", true)
@@ -646,6 +659,18 @@ public enum LKPromptText {
         }
     }
 
+    /// A login card that can't be answered any more ("pending": past its deadline).
+    private static func loginOutcome(of card: PromptCard, agentName: String) -> (text: String, symbol: String, positive: Bool?) {
+        switch card.status {
+        case "saved": return ("Saved to the Vault", "checkmark.circle.fill", true)
+        case "not_now": return ("You chose Not now", "minus.circle", nil)
+        case "timed_out", "pending": return ("Timed out — \(agentName) went on without it", "clock.badge.xmark", nil)
+        case "failed": return ("It couldn't be saved. Check the Vault.", "exclamationmark.triangle.fill", false)
+        case "expired": return ("Expired — Hermes is no longer waiting", "clock.badge.xmark", nil)
+        default: return ("No longer needed", "minus.circle", nil)
+        }
+    }
+
     /// For the agents list: what an open card needs from you.
     public static func attention(for card: PromptCard) -> String {
         switch card.kind {
@@ -653,6 +678,8 @@ public enum LKPromptText {
         case .confirm: return "Needs your confirmation"
         case .question: return "Has a question"
         case .model, .choice: return "Waiting for your choice"
+        case .login: return "Needs a login"
+        case .other: return "Needs you"
         }
     }
 }

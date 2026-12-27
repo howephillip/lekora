@@ -858,9 +858,34 @@ struct VaultItem: Codable, Equatable, Hashable, Identifiable, Sendable {
     var username: String?
     let refs: [VaultRef]
     let agents: [String]
+    /// What Hermes found when it looked up the sign-in page (docs/vault.md).
+    var check: VaultCheck? = nil
 
     var id: String { refs.map { "\($0.profile_id)/\($0.handle)" }.sorted().joined(separator: " ") }
     var isLogin: Bool { kind == "login" }
+}
+
+/// `status`: checking | found | confirmed | ask | not_found; any other shows nothing.
+struct VaultCheck: Codable, Equatable, Hashable, Sendable {
+    let status: String
+    /// With `ask`: the other site it found.
+    var website: String?
+    /// With `found`: what had been typed.
+    var entered: String?
+
+    init(status: String, website: String? = nil, entered: String? = nil) {
+        self.status = status
+        self.website = website
+        self.entered = entered
+    }
+
+    /// Never stops the list loading, whatever a newer plugin sends.
+    init(from decoder: Decoder) throws {
+        let c = try? decoder.container(keyedBy: CodingKeys.self)
+        status = (try? c?.decode(String.self, forKey: .status)) ?? ""
+        website = try? c?.decode(String.self, forKey: .website)
+        entered = try? c?.decode(String.self, forKey: .entered)
+    }
 }
 
 struct VaultListData: Codable, Equatable, Sendable {
@@ -1269,8 +1294,36 @@ struct RoutingRequestData: Codable {
 /// An agent asking for permission to do something risky, or asking you a question.
 public struct PromptCard: Codable, Equatable, Sendable {
     /// `confirm`: a slash command such as /new asking to be confirmed. `model`: Hermes' model
-    /// picker (/model). `choice`: Hermes' choice picker (/reasoning, /fast…).
-    public enum Kind: String, Codable, Sendable { case approval, question, confirm, model, choice }
+    /// picker (/model). `choice`: Hermes' choice picker (/reasoning, /fast…). `login`: the agent is on a
+    /// sign-in page with no saved login (docs/vault.md).
+    public enum Kind: Codable, Equatable, Hashable, Sendable {
+        case approval, question, confirm, model, choice, login
+        /// A kind a newer Lekora added: kept as it came, shown as the message's one-line summary.
+        case other(String)
+
+        private static let known: [String: Kind] = ["approval": .approval, "question": .question, "confirm": .confirm,
+                                                    "model": .model, "choice": .choice, "login": .login]
+
+        public var name: String {
+            if case .other(let name) = self { return name }
+            return Self.known.first { $0.value == self }?.key ?? ""
+        }
+
+        public var isKnown: Bool {
+            if case .other = self { return false }
+            return true
+        }
+
+        public init(from decoder: Decoder) throws {
+            let name = try decoder.singleValueContainer().decode(String.self)
+            self = Self.known[name] ?? .other(name)
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.singleValueContainer()
+            try c.encode(name)
+        }
+    }
 
     /// One provider in the model picker, with the models Hermes can switch to.
     public struct ModelProvider: Codable, Equatable, Hashable, Sendable {
@@ -1352,11 +1405,17 @@ public struct PromptCard: Codable, Equatable, Sendable {
     public var chosen: ChosenModel?
     // Choice picker (title in `title`)
     public let options: [Option]?
+    // Login: the website (an origin), the same without its scheme, and whose Vault gets the login. Never
+    // the user name or the password.
+    public var site: String? = nil
+    public var website: String? = nil
+    public var agent: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case kind, id, status, title, command, description, reason, question, answer, choices
         case smartDenied = "smart_denied", expiresAt = "expires_at", multiSelect = "multi_select"
         case currentModel = "current_model", currentProvider = "current_provider", providers, chosen, options
+        case site, website, agent
     }
 
     public init(kind: Kind, id: String, status: String = "pending", title: String? = nil, command: String? = nil,
@@ -1364,7 +1423,10 @@ public struct PromptCard: Codable, Equatable, Sendable {
                 reason: String? = nil, question: String? = nil, multiSelect: Bool? = nil,
                 answer: String? = nil, choices: [String] = [], currentModel: String? = nil,
                 currentProvider: String? = nil, providers: [ModelProvider]? = nil, chosen: ChosenModel? = nil,
-                options: [Option]? = nil) {
+                options: [Option]? = nil, site: String? = nil, website: String? = nil, agent: String? = nil) {
+        self.site = site
+        self.website = website
+        self.agent = agent
         self.currentModel = currentModel
         self.currentProvider = currentProvider
         self.providers = providers
@@ -1388,8 +1450,21 @@ public struct PromptCard: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         kind = try c.decode(Kind.self, forKey: .kind)
+        // A kind from a newer Lekora may use these names for other things: nothing else of it is read, so it
+        // can't stop a chat loading.
+        guard kind.isKnown else {
+            id = (try? c.decode(String.self, forKey: .id)) ?? ""
+            status = (try? c.decode(String.self, forKey: .status)) ?? "pending"
+            title = nil; command = nil; description = nil; smartDenied = nil; expiresAt = nil; reason = nil
+            question = nil; multiSelect = nil; answer = nil; choices = []
+            currentModel = nil; currentProvider = nil; providers = nil; chosen = nil; options = nil
+            return
+        }
         id = try c.decode(String.self, forKey: .id)
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? "pending"
+        site = try c.decodeIfPresent(String.self, forKey: .site)
+        website = try c.decodeIfPresent(String.self, forKey: .website)
+        agent = try c.decodeIfPresent(String.self, forKey: .agent)
         title = try c.decodeIfPresent(String.self, forKey: .title)
         command = try c.decodeIfPresent(String.self, forKey: .command)
         description = try c.decodeIfPresent(String.self, forKey: .description)
@@ -1407,9 +1482,9 @@ public struct PromptCard: Codable, Equatable, Sendable {
         options = try c.decodeIfPresent([Option].self, forKey: .options)
     }
 
-    /// Something only you can unblock (the agent is waiting): approvals, questions,
-    /// confirmations. Pickers you opened yourself don't count.
-    public var needsAttention: Bool { kind == .approval || kind == .question || kind == .confirm }
+    /// Something only you can unblock (the agent is waiting): approvals, questions, confirmations and
+    /// logins. Pickers you opened yourself don't count.
+    public var needsAttention: Bool { kind == .approval || kind == .question || kind == .confirm || kind == .login }
 
     public var isPending: Bool { status == "pending" }
 
@@ -1452,6 +1527,17 @@ public struct PromptRespondData: Codable, Equatable {
         self.provider = provider
         self.confirmed = confirmed
     }
+}
+
+/// `prompt.respond` for a login card: what was typed, to the host only, and never printed.
+struct LoginAnswerData: Codable, Equatable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    let card_id: String
+    let username: String
+    let password: String
+
+    var description: String { "LoginAnswerData" }
+    var debugDescription: String { description }
+    var customMirror: Mirror { Mirror(self, children: [:]) }
 }
 
 /// `model.picker.result`: the Model button's list, for this phone only (never in the chat).
