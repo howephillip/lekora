@@ -27,10 +27,19 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 - **Already in your chats:** you asked for the doubles to be removed (2026-12-27). 17 were taken out of Lauren's chat: 13 repeated voice messages and 4 of Hermes' own Board wake-up notes that had shown up the same way. A full copy of the chat store was saved first (`lekora-before-removing-copies-…` in Hermes' `lekora-backups`). Ted's 3 turned out to be the only copy of those messages, so they stayed.
 - **You checked (2026-12-27):** the doubles are gone.
 
+## Built, waiting for your phone check: the Vault (your request, 2026-12-27; spec: `docs/vault.md`)
+- **What it is:** a locked screen in the side menu (Face ID or iPhone passcode) to add, show, copy, change and remove the logins your agents sign in with, and choose which agents can use each. It is Hermes' own vault; agents never see the passwords (they do see usernames).
+- **On your Hermes and iPhone** (2026-12-27). Already saved there: 15 logins for Lauren, 1 for Ashlyn.
+- **Checked:** app tests 765 pass, plugin tests 819, the vault against real Hermes on your instance (throwaway home) 10; a review by an agent that didn't write it found no way for a password to leak, and a saving bug that could have kept the old password (fixed).
+- **To check on your phone:** open Vault; Show one password; add a test login, then remove it.
+- **Next, being built:** a card in the chat when an agent needs a login it doesn't have.
+
+## Phone refresh needs you (2026-12-27)
+- Xcode on the Mac reported **no Apple account**, so it can't re-sign Lekora. Today's install used the current signature, which ends **Friday, January 1**. Sign in again in Xcode › Settings › Accounts before then.
+
 ## Asked for, not started (2026-12-27)
 - **Backup models:** see and change each agent's backup list from Lekora. All seven agents already have one in Hermes (DeepSeek V4.1 Flash, then Gemini 3.8 Flash). Needs your OK for Lekora to write that list.
 - **Keys:** Hermes' keys on the phone behind a PIN and Face ID, plus your own.
-- **Vault:** logins your agents can use without seeing them. Hermes already has this (encrypted, per agent, typed only into the matching website); Lekora lacks the secure box to type a new login into, and a screen to manage them.
 - **Projects:** you want its own area, full enough to be useful without being overwhelming, with results you can get by email or export (Notion, Google Sheets). To brainstorm; drawings in `docs/designs/next/` (not committed).
 - **Dropped:** group voice. **GPT-Live is hidden** unless the instance has an OpenAI key (your OK, 2026-12-27).
 
