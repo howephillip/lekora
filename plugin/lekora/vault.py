@@ -358,6 +358,13 @@ class Vault:
                 raise VaultProblem("VAULT_FAILED", f"Couldn't back up {self._name_of(profile_id)}'s vault first, "
                                                    "so nothing was changed.") from None
 
+    def back_up(self, profile_id: str) -> None:
+        """The same copy, before a change Hermes makes itself (the login card). Raises ``VaultProblem`` when the
+        vault can't be read or copied: then there must be no change."""
+        with self._lock:
+            self._must_read(profile_id)
+            self._backup_all([profile_id])
+
     def _remove_one(self, profile_id: str, handle: str) -> Optional[bool]:
         """True: removed. False: it wasn't there. None: the vault couldn't be written."""
         try:

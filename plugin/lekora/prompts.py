@@ -1,4 +1,4 @@
-"""Approval and question cards (spec: docs/prompts.md).
+"""Approval and question cards (spec: docs/prompts.md), and the login card (docs/vault.md).
 
 Hermes pauses an agent to ask for permission (risky commands) or to ask a question
 (the clarify tool). The Hermes adapter hands those requests here; each becomes a card,
@@ -141,7 +141,7 @@ class _Live:
     """A card Hermes is waiting on in this run."""
     seq: Optional[int]
     chat_id: str
-    kind: str                      # "approval" | "question" | "confirm" | "model" | "choice"
+    kind: str                      # "approval" | "question" | "confirm" | "model" | "choice" | "login"
     session_key: str
     card: dict
     # Hermes' own id for it: a question's clarify id, a confirmation's confirm id, an approval's request id
@@ -149,6 +149,7 @@ class _Live:
     clarify_id: Optional[str] = None
     choices: list[str] = field(default_factory=list)  # a question's options, as Hermes has them
     # Pickers (/model, /reasoning, /fast): Hermes' own callback, run with the answer.
+    # A login card: ``callback(card_id, data)`` takes the phone's answer (logins.py).
     callback: Optional[Callable[..., Awaitable[Any]]] = None
     # Opened with the Model button: never saved in the chat (``seq`` is None), only the
     # phone that asked has it (docs/model-picker.md).
@@ -304,6 +305,25 @@ class Prompts:
         self._live[card["id"]] = _Live(seq, chat_id, "confirm", session_key, card, clarify_id=confirm_id)
         return CARD_MESSAGE_PREFIX + card["id"]
 
+    async def ask_login(self, chat_id: str, session_key: str, website: str, agent: str, timeout: float,
+                        respond: Callable[[str, dict], Awaitable[str]]) -> str:
+        """An agent needs a login for ``website`` (logins.py). Returns the card's id. The card names the
+        website and whose vault it goes into; what's typed is never part of it."""
+        site = website.split("://", 1)[-1]
+        card: dict[str, Any] = {
+            "kind": "login", "id": "c_" + uuid.uuid4().hex[:10], "status": "pending",
+            "site": site, "website": website, "agent": agent, "choices": ["not_now"],
+            "expires_at": _iso(self._clock() + timedelta(seconds=int(timeout))),
+        }
+        seq = await self._gw().publish_card(chat_id, "login", "Needs your login for " + _one_line(site), card)
+        self._live[card["id"]] = _Live(seq, chat_id, "login", session_key, card, callback=respond)
+        return card["id"]
+
+    async def close_login(self, card_id: str, status: str) -> None:
+        live = self._live.get(card_id)
+        if live is not None and live.kind == "login":
+            await self._close(live, status)
+
     async def ask_model(self, chat_id: str, session_key: str, providers: list, current_model: str,
                         current_provider: str, on_selected: Callable[..., Awaitable[Any]]) -> str:
         """Hermes' model picker (/model): the providers and models it can switch to."""
@@ -444,6 +464,8 @@ class Prompts:
                 raise PromptError("INVALID_ANSWER", "Only pickers can be cancelled")
             await self._close(live, "closed")
             return card_id, "closed"
+        if live.kind == "login":
+            return card_id, await live.callback(card_id, data)
         if live.kind == "approval":
             return card_id, await self._answer_approval(live, data)
         if live.kind == "confirm":
@@ -712,8 +734,8 @@ class Prompts:
         task.add_done_callback(self._tasks.discard)
 
     def _still_waiting(self, live: _Live) -> bool:
-        if live.kind in ("model", "choice"):
-            return True  # Lekora holds these until answered or replaced, not Hermes
+        if live.kind in ("model", "choice", "login"):
+            return True  # Lekora holds these until answered, replaced or given up, not Hermes
         waiting = self._safe(lambda: self.resolvers.waiting(live.kind, live.session_key, live.clarify_id))
         return bool(waiting)  # unknown counts as not waiting
 

@@ -208,6 +208,7 @@ class LekoraService:
         # Approval and question cards (docs/prompts.md); Hermes' resolvers come from the adapter.
         from .prompts import Prompts
         self.prompts = Prompts(lambda: self.gateway, resolvers)
+        self.logins: Optional[Any] = None  # the login card (logins.py), when this Hermes has a vault
         self._instance_lock: Optional[InstanceLock] = None
         self.tls: Optional[TLSIdentity] = None
         self._bridge = bridge
@@ -384,6 +385,14 @@ class LekoraService:
                 backend=self._hermes_vault, backups=skills_root / "lekora-backups" / "vault",
                 name_of=lambda pid: next((p.get("name") or pid for p in gateway_for_vault._profiles()
                                           if p["profile_id"] == pid), pid))
+            # A card in the chat when an agent needs a login (docs/vault.md).
+            from .logins import Logins
+            self.logins = Logins(
+                self.prompts, self.gateway.vault,
+                profiles=lambda: [p["profile_id"] for p in gateway_for_vault._profiles()],
+                home_of=lambda pid: _profiles.profile_home(pid, skills_root),
+                pause=getattr(self._bridge, "pause_typing_for_chat", None),
+                resume=getattr(self._bridge, "resume_typing_for_chat", None))
         if self._hermes_analytics is not None:
             from .analytics import Analytics
             source = self._hermes_analytics
@@ -608,6 +617,9 @@ class LekoraService:
             watch = getattr(self, name, None)
             if watch is not None:
                 watch.cancel()
+        if self.logins is not None:
+            self.logins.close_all()  # no agent keeps waiting for a card nobody can answer
+            self.logins = None
         if self.gateway is not None:
             if self.gateway.live is not None:
                 await self.gateway.live.stop_all()  # live calls end with Lekora (docs/live-calls.md)

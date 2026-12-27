@@ -842,9 +842,10 @@ class Gateway:
         elif type_ == "delegation.stop":
             await self._delegation_stop(conn, msg_id, env.get("profile_id"), data)
         elif type_ == "prompt.respond":
-            if data.get("model") is not None or data.get("cancel") is True:
-                # Switching a model waits for Hermes (up to half a minute): in the background, so this
-                # phone's messages and approvals keep flowing. Prompts keeps a chat's switches in order.
+            if data.get("model") is not None or data.get("cancel") is True or data.get("password") is not None:
+                # Switching a model waits for Hermes (up to half a minute), and so may saving a login: in the
+                # background, so this phone's messages and approvals keep flowing. Prompts keeps a chat's
+                # switches in order.
                 self._spawn(self._prompt_respond_later(conn, msg_id, env.get("profile_id"), data))
             else:
                 await self._prompt_respond(conn, msg_id, env.get("profile_id"), data)
@@ -1245,8 +1246,11 @@ class Gateway:
                     "error", {"code": r.code, "reason": r.reason, "recoverable": r.recoverable}, msg_id=r.msg_id))
             except ConnectionClosed:
                 raise
-            except Exception:  # in the background nobody else would answer the phone
-                log.exception("Lekora: answering a card failed")
+            except Exception as exc:  # in the background nobody else would answer the phone
+                if data.get("password") is not None:  # no traceback and none of its words: they could quote it
+                    log.error("Lekora: answering a login card failed: %s", _what_failed(exc))
+                else:
+                    log.exception("Lekora: answering a card failed")
                 await self._send(conn, self._envelope(
                     "error", {"code": "UNAVAILABLE", "reason": "Couldn't reach Hermes for this right now",
                               "recoverable": True}, msg_id=msg_id))

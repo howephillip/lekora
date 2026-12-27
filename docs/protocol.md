@@ -653,11 +653,43 @@ cards and addresses are one entry per saved item.
 
 - `vault.list` `{}` → `vault.list.result` `{items: [login], unreadable: [profile_id]}` (agents whose vault couldn't be read).
 - `vault.reveal` `{refs}` → `vault.reveal.result` `{password, differs: bool}` (`differs`: agents hold different passwords;
-  the first ref's is shown). Logins only.
+  the first ref's is shown; an agent holding the login twice counts its newest). Logins only.
 - `vault.save` `{refs?, website, username, password?, label?, agents: [profile_id] (at least one)}` →
   `vault.save.result` `{item: login}`. `refs`: the entry being changed. `password` left out keeps the saved one
-  (needs `refs`). A website without a scheme gets `https://`. Agents not listed lose it.
-- `vault.remove` `{refs}` → `vault.remove.result` `{removed: n}`.
+  (needs `refs`). A website without a scheme gets `https://`. Agents not listed lose it. Changing it to a website and
+  username already saved is refused (`INVALID_REQUEST`).
+- `vault.remove` `{refs}` → `vault.remove.result` `{removed: n}`. A login goes from every agent that has it, also a copy
+  made since the list. A vault that can't be opened doesn't stop the others: `VAULT_FAILED` says it may still be there.
 
 Errors: `VAULT_UNAVAILABLE`, `INVALID_REQUEST` (plain reason), `NOT_FOUND`, `UNKNOWN_PROFILE`, `VAULT_FAILED`. No error
 text ever contains a password.
+
+### The login card: an agent needs a login (spec: `vault.md`)
+A card like those in §6: a `chat.message` with `role` `login` and a `card` object. Status changes resend the same `seq`
+with a new `rev`. In a group chat it has the member as `speaker`.
+```json
+{ "seq": 231, "role": "login", "rev": 451, "at": "2026-12-27T18:00:00Z",
+  "text": "Needs your login for shop.example.com",
+  "card": { "kind": "login", "id": "c_9d04e1", "status": "pending",
+            "site": "shop.example.com", "website": "https://shop.example.com", "agent": "bruce",
+            "choices": ["not_now"], "expires_at": "2026-12-27T18:05:00Z" } }
+```
+- `website`: the origin the login is saved for and filled into. `site`: the same without the scheme (show this; flag
+  `http://`). `agent`: the `profile_id` whose vault gets it (usually the chat's agent).
+- `status`: `pending`, `saved` (it's in the vault), `not_now`, `timed_out` (5 minutes), `closed` (the turn was stopped,
+  or a new message took its place), `failed` (nothing to show for it: check the Vault screen), `expired` (Hermes
+  restarted).
+- The card never carries the username or password, at any status.
+
+Answers are `prompt.respond`, with `profile_id` of the chat:
+```json
+{ "type": "prompt.respond", "profile_id": "bruce",
+  "data": { "card_id": "c_9d04e1", "username": "dana@example.com", "password": "made-up" } }
+{ "type": "prompt.respond", "profile_id": "bruce", "data": { "card_id": "c_9d04e1", "choice": "not_now" } }
+```
+- `username` (trimmed, 1–200 characters) and `password` (as typed, 1–4096) are both required to save.
+- `prompt.respond.ack` `{card_id, status}`. After a login it comes once the save is known (usually within a second, so
+  show "Saving…"): `saved` or `failed`; `pending` if it still isn't known, and the card's next update says.
+- A card no longer pending is not an error: the ack has its current `status`, and what was sent is thrown away.
+- Errors: `INVALID_ANSWER` (`reason`: "Enter a username or email", "Enter a password", "That username is too long",
+  "That password is too long"; the card stays pending), `UNKNOWN_CARD`, `UNAVAILABLE`.

@@ -29,7 +29,7 @@ from gateway.config import HomeChannel, Platform
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 
-from . import hermes_streaming
+from . import hermes_logins, hermes_streaming
 from .agent_bridge import SKILL_CATEGORY, SKILL_NAME, AgentBridge, ensure_skill, install_command
 from .heard import unheard_note
 from .hermes_files import TOOL_NAME, TOOL_SCHEMA, TOOLSET, inbound_media, send_file_async, send_file_tool
@@ -165,6 +165,13 @@ def _helpers_target():
     if not active or active[0]._service is None or active[0]._service.gateway is None:
         return None
     return active[0]._service.gateway.delegations, active[1]
+
+
+def _login_cards():
+    """The running Lekora's login cards, or None (Hermes then behaves as without Lekora)."""
+    active = _ACTIVE
+    service = active[0]._service if active else None
+    return getattr(service, "logins", None)
 
 
 def _send_file_handler(args: dict, **_kwargs) -> str:
@@ -848,6 +855,9 @@ class LekoraAdapter(BasePlatformAdapter):
         _ACTIVE = (self, asyncio.get_running_loop())  # for the lekora_send_file tool
         self._mark_connected()
         logger.info("Lekora: listening on port %s", port)
+        # A card in the chat when an agent needs a website login (docs/vault.md): Hermes' own prompt, in memory.
+        if self._service.logins is not None and not hermes_logins.install(_login_cards):
+            logger.info("Lekora: this Hermes can't ask for a login in the chat")
         self._wire_plugin_handlers(None)
         await self._start_bridge()
         self.sync_chat_origins()  # finished background work can reach every agent (docs/delegation.md)
