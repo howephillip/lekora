@@ -138,6 +138,8 @@ class Guard:
             if not tunnel and url.scheme != "http":
                 raise ValueError("not a proxy request")
             host, port = url.hostname or "", url.port or (443 if tunnel else 80)
+            if not tunnel and any(line.partition(":")[0].strip().lower() == "transfer-encoding" for line in lines[1:]):
+                raise ValueError("not forwarded")  # before connecting: a refused request reaches nothing
             where = self.addresses(host, port)
             if not where:
                 client.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -207,8 +209,6 @@ class Guard:
         for line in headers:
             name, _, value = line.partition(":")
             name = name.strip().lower()
-            if name == "transfer-encoding":
-                raise ValueError("not forwarded")
             if name == "content-length":
                 length = int(value.strip())
             if name != "connection" and not name.startswith("proxy-"):
