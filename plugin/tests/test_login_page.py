@@ -489,9 +489,20 @@ def test_the_browser_gets_no_keys_and_no_way_round_the_proxy(tmp_path, monkeypat
     args = chrome.arguments(tmp_path / "profile", 5555)
     for flag in ("--proxy-server=http://127.0.0.1:5555", "--proxy-bypass-list=<-loopback>", "--headless=new",
                  "--enable-automation", "--use-mock-keychain", f"--user-data-dir={tmp_path / 'profile'}",
-                 "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--disable-quic"):
+                 "--webrtc-ip-handling-policy=disable_non_proxied_udp", "--disable-quic", "--remote-debugging-pipe"):
         assert flag in args
-    assert not [a for a in args if a.startswith(("--user-agent", "--disable-web-security"))]
+    assert not [a for a in args
+                if a.startswith(("--user-agent", "--disable-web-security", "--remote-debugging-port"))]
+
+
+def test_where_there_is_no_private_pipe_there_is_no_browser(monkeypatch, tmp_path):
+    """Never a port instead: anyone on the computer could drive it."""
+    started = []
+    monkeypatch.setattr(chrome, "os", type("Windows", (), {"name": "nt"}))
+    monkeypatch.setattr(chrome.subprocess, "Popen", lambda *a, **k: started.append(a))
+    with pytest.raises(NoBrowser):
+        chrome.Chrome("chrome.exe", tmp_path, {}, 5555)
+    assert not started
 
 
 def test_no_chromium_means_no_browser_and_nothing_left(monkeypatch, tmp_path):

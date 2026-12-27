@@ -2,13 +2,14 @@
 model). Skipped without Hermes or its browser."""
 
 import os
+import socket
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
 pytest.importorskip("tools.browser_tool_install")
-pytest.importorskip("websockets")
 psutil = pytest.importorskip("psutil")
 os.environ["HERMES_DISABLE_LAZY_INSTALLS"] = "1"
 
@@ -113,6 +114,53 @@ def test_the_browser_goes_if_hermes_does(serve):
         browser.process.stdin.close()
         _, alive = psutil.wait_procs(processes, timeout=5)
         assert len(processes) > 1 and not [p for p in alive if p.status() != psutil.STATUS_ZOMBIE]
+
+
+def test_there_is_no_port_to_drive_the_browser_by(serve):
+    with hlp.open_browser("127.0.0.1") as browser:
+        shell = psutil.Process(browser.process.pid)
+        processes = [shell, *shell.children(recursive=True)]
+        listening = [c for p in processes for c in p.net_connections(kind="inet") if c.status == psutil.CONN_LISTEN]
+        assert len(processes) > 1 and not listening
+        assert not list(browser_folder(processes).rglob("DevToolsActivePort"))
+
+
+def browser_folder(processes):
+    from pathlib import Path
+    args = next(a for p in processes for a in p.cmdline() if a.startswith("--user-data-dir="))
+    return Path(args.split("=", 1)[1])
+
+
+# Calls between browsers, which by themselves send UDP straight past any proxy.
+CALLING = """<title>Calling</title><script>(async () => {{
+  const at = '{host}:{port}';
+  const a = new RTCPeerConnection({{iceServers: [{{urls: 'stun:' + at}},
+    {{urls: 'turn:' + at + '?transport=udp', username: 'a', credential: 'b'}}]}});
+  const b = new RTCPeerConnection();
+  a.createDataChannel('x');
+  await a.setLocalDescription(await a.createOffer()); await b.setRemoteDescription(a.localDescription);
+  await b.setLocalDescription(await b.createAnswer()); await a.setRemoteDescription(b.localDescription);
+  await a.addIceCandidate({{candidate: 'candidate:1 1 udp 2122260223 {host} {port} typ host', sdpMid: '0'}});
+  document.title = 'Called';
+}})();</script>"""
+
+
+def test_no_udp_leaves_the_browser(serve):
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))  # sends nothing
+            here = probe.getsockname()[0]  # WebRTC doesn't send to 127.0.0.1
+    except OSError:
+        pytest.skip("no network address here")
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener:
+        listener.bind((here, 0))
+        listener.settimeout(4)
+        site = serve({"/": CALLING.format(host=here, port=listener.getsockname()[1])})
+        with hlp.open_browser("127.0.0.1") as browser:
+            browser.open(site.url + "/", 20)
+            with pytest.raises(TimeoutError):
+                listener.recvfrom(4096)
+            assert browser.evaluate("document.title", 5) == "Called"  # it did try
 
 
 def test_a_page_cannot_forge_what_is_read(serve):

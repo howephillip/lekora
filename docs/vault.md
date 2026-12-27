@@ -46,8 +46,11 @@ accounts.google.com. Every `vault.save` looks up the website where the password 
 
 - **Looking** (`login_page.py`, `chrome.py`, `hermes_login_page.py`): a new headless browser each time (Hermes' own
   Chromium) with a throwaway profile: no cookies or saved logins, never an agent's browser or the user's Chrome, closed
-  and deleted afterwards (also if Hermes is killed). It gets the website only, never a username or password, and types
-  nothing. It follows "Sign in" links and buttons that stay on the website, then tries `/login` and `/signin`, then
+  and deleted afterwards. If Hermes is killed in the middle of a check, the browser still ends but its throwaway folder
+  (`lk-find-…` in the temporary folder) stays. It is driven through a private pipe, not a port that other users of the
+  computer could connect to; that needs Mac or Linux, and on Windows no check is made. It gets the website only, never
+  a username or password, and types nothing. It follows "Sign in" links and buttons that stay on the website, then
+  tries `/login` and `/signin`, then
   links to subdomains and other sites. Only if that finds nothing is the model (the default agent's) asked to pick one
   of the links on the page; it can't supply an address. A page counts only if it has a password field, or asks for the
   username first on a page that says it is for signing in.
@@ -55,12 +58,14 @@ accounts.google.com. Every `vault.save` looks up the website where the password 
   another (a Cyrillic letter, `faß.de` and `fass.de`) stays different and visibly so. A punycode name that isn't what
   was typed is never moved to, only suggested.
 - **Safety:** everything on a page is untrusted. It is read from a separate script world the page can't tamper with,
-  and the address comes from the browser, not the page. All the browser's traffic goes through a small filter on the
-  same computer (`egress.py`): it lets through public addresses and the one host you typed, so a redirect or a script
-  can't reach that computer or its network; cloud "metadata" addresses and sites blocked in Hermes' settings are never
-  opened. A subdomain of a shared host (github.io, s3.amazonaws.com, atlassian.net and the like) is not the same
-  owner; that list is kept by hand, so it can't be complete.
-- **Moving** changes only the address: each agent keeps its own password and verification-code key. The vault is backed
+  and the address comes from the browser, not the page. All the browser's web traffic goes through a small filter on the
+  same computer (`egress.py`), and WebRTC (browser calls), which would go round it, is held to it too. The filter lets
+  through public addresses and the one host you typed, so a redirect or a script can't reach that computer (its own
+  public addresses included) or its network (for IPv6, the rest of its /64); cloud "metadata" addresses and sites
+  blocked in Hermes' settings are never opened. A subdomain of a shared host (github.io, s3.amazonaws.com,
+  atlassian.net and the like) is not the same owner; that list is kept by hand, so it can't be complete.
+- **Moving** changes only the address: each agent keeps its own password and verification-code key (also when you take
+  a suggestion: a key is only passed on to an agent that didn't have the login). The vault is backed
   up first. It isn't done if a login is already saved there (it's suggested instead) or if this one changed or was
   removed meanwhile.
 - **Correcting a move:** change the website back (or to anything else) and it stays; the other address is only

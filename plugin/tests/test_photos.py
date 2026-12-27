@@ -3,6 +3,7 @@
 import builtins
 import io
 import os
+import random
 
 import pytest
 
@@ -12,10 +13,11 @@ from lekora.photos import PIXELS, SHORT_SIDE, SMALL_ENOUGH, agent_copy, scale_fo
 Image = pytest.importorskip("PIL.Image")
 
 
-def picture(size, mode="RGB"):
-    """Soft noise over a gradient: a busy photo (at full size, megabytes)."""
-    small = (size[0] // 12, size[1] // 12)
-    noise = Image.frombytes("L", small, os.urandom(small[0] * small[1]))
+def picture(size, mode="RGB", seed=1):
+    """Soft noise over a gradient: a busy photo (at full size, megabytes). The same every run: how small a
+    random one can be made varies, now and then to just over the limit."""
+    small = (size[0] // 14, size[1] // 14)
+    noise = Image.frombytes("L", small, random.Random(seed).randbytes(small[0] * small[1]))
     base = Image.merge("RGB", [noise.resize(size), Image.linear_gradient("L").resize(size), noise.resize(size)])
     return base.convert(mode)
 
@@ -69,7 +71,7 @@ def test_a_long_screenshot_stays_readable():
 def test_small_moving_and_other_files_are_left_alone():
     little = saved(picture((400, 300)))
     assert agent_copy(little, "a.jpg", "image/jpeg") == (little, "a.jpg", "image/jpeg")
-    frames = [picture((900, 700)) for _ in range(3)]
+    frames = [picture((900, 700), seed=n) for n in range(3)]
     moving = saved(frames[0], "WEBP", save_all=True, append_images=frames[1:], quality=95)
     assert len(moving) > SMALL_ENOUGH
     assert agent_copy(moving, "a.webp", "image/webp")[0] is moving

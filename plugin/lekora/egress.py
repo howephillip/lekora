@@ -1,8 +1,8 @@
 """The only way out for the browser that looks for sign-in pages: a small proxy on this computer (docs/vault.md).
 
 A page can send a browser anywhere: a redirect, a script, a picture. All of it comes here first, and only public
-addresses are let through, so a web page can't reach this computer or the network it is on. The one exception is
-the host the user typed, which may be at home. The name is looked up here and that very address is connected to,
+addresses are let through, and never one of this computer's own, so a web page can't reach this computer or the
+network it is on. The one exception is the host the user typed, which may be at home. The name is looked up here and that very address is connected to,
 so it can't change in between. Standard library only.
 """
 
@@ -26,6 +26,32 @@ IDLE_LIMIT = 30.0
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
 
+def _own_ipv6(ip: Any) -> list[str]:
+    """This computer's IPv6 addresses (psutil comes with Hermes), and the one it would reach ``ip`` from."""
+    found = []
+    with contextlib.suppress(ImportError, OSError):
+        import psutil
+        found = [a.address for addresses in psutil.net_if_addrs().values() for a in addresses
+                 if a.family == socket.AF_INET6]
+    with contextlib.suppress(OSError), socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as sock:
+        sock.connect((str(ip), 80))  # picks a route and an address; sends nothing
+        found.append(sock.getsockname()[0])
+    return found
+
+
+def ours(ip: Any, own_ipv6: Callable[[Any], list] = _own_ipv6) -> bool:
+    """This computer's own address, though it may look like anyone's: a public one of its own, or (IPv6) a
+    neighbour in the same /64, which is its own network."""
+    family = socket.AF_INET6 if ip.version == 6 else socket.AF_INET
+    with contextlib.suppress(OSError), socket.socket(family, socket.SOCK_DGRAM) as sock:
+        sock.bind((str(ip), 0))  # only this computer's own addresses can be bound
+        return True
+    if ip.version != 6:
+        return False
+    network = ipaddress.ip_network((int(ip) >> 64 << 64, 64))
+    return any(_address(text) in network for text in own_ipv6(ip))
+
+
 def _address(text: str) -> Any:
     """The address really reached: an IPv6 one can carry an IPv4 one inside it."""
     ip = ipaddress.ip_address(text.split("%")[0])
@@ -39,8 +65,9 @@ def _address(text: str) -> Any:
 
 class Guard:
     def __init__(self, typed_host: str, blocked: Callable[[str], bool] = lambda url: False,
-                 resolve: Callable[..., list] = socket.getaddrinfo, upstream: Optional[dict] = None) -> None:
-        self.typed, self.blocked, self.resolve = ascii_host(typed_host), blocked, resolve
+                 resolve: Callable[..., list] = socket.getaddrinfo, upstream: Optional[dict] = None,
+                 own: Callable[[Any], bool] = ours) -> None:
+        self.typed, self.blocked, self.resolve, self.own = ascii_host(typed_host), blocked, resolve, own
         self.upstream = urllib.request.getproxies() if upstream is None else upstream  # the computer's own proxy
         self._typed_is_public = False
         self._open: set = set()
@@ -58,7 +85,7 @@ class Guard:
             # Link-local is where cloud machines keep their secrets: never, whoever asked.
             if any(ip.is_link_local or ip.is_multicast or ip.is_unspecified for ip in ips):
                 return []
-            public = bool(ips) and all(ip.is_global for ip in ips)
+            public = bool(ips) and all(ip.is_global and not self.own(ip) for ip in ips)
             if host != self.typed:
                 return found if public else []
             # A typed name that was public and now points here has been switched under us ("DNS rebinding").

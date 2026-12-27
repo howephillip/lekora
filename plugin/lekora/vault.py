@@ -460,7 +460,9 @@ class Vault:
                 new_password = password or current.get("password") or first_secret.get("password")
                 if not new_password:
                     raise VaultProblem("INVALID_REQUEST", "Enter a password")
-                otp = code_key(mine) or shared_otp  # also from an older copy: the newest may have none
+                # An agent that had the login keeps its own key, or none (an older copy of its own counts: the newest
+                # may have none). Only an agent new to the login is given one with it.
+                otp = code_key(mine) if mine else shared_otp
                 name = label or self._label(mine[0] if mine else first, website)
                 same = next((s for s in mine if (s.stored, s.username, s.label) == (website, username, name)
                              and secrets[(profile_id, s.handle)].get("password") == new_password

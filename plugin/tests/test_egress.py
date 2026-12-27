@@ -2,12 +2,13 @@
 sockets on this computer; no internet."""
 
 import contextlib
+import ipaddress
 import socket
 import threading
 
 import pytest
 
-from lekora.egress import Guard
+from lekora.egress import Guard, ours
 
 
 def resolver(table):
@@ -39,6 +40,32 @@ def test_public_addresses_and_the_typed_host_are_let_through():
     assert guard(table).addresses("TYPED.example", 443) == ["192.168.1.1"]
     assert guard(table, typed="faß.de").addresses("xn--fa-hia.de", 80) == ["10.0.0.1"]
     assert guard(table, typed="faß.de").addresses("fass.de", 80) == []
+
+
+def test_this_computers_own_public_address_is_refused_unless_typed():
+    table = {"evil.example": ["93.184.216.34"], "typed.example": ["93.184.216.34"],
+             "six.example": ["2600:1f00:1::99"]}
+    mine = lambda ip: str(ip) in ("93.184.216.34", "2600:1f00:1::99")
+    g = guard(table, own=mine)
+    assert g.addresses("evil.example", 80) == [] and g.addresses("six.example", 80) == []
+    assert g.addresses("typed.example", 80) == ["93.184.216.34"]
+
+
+def test_what_counts_as_this_computers_own():
+    address = ipaddress.ip_address
+    assert ours(address("127.0.0.1")) and not ours(address("93.184.216.34"))
+    own = lambda ip: ["2600:1f00:1:2::1", "fe80::1%en0", "::1"]
+    assert ours(address("2600:1f00:1:2:aaaa:bbbb:cccc:dddd"), own)  # a neighbour in its /64
+    assert not ours(address("2600:1f00:1:3::1"), own)
+
+
+def test_this_computers_real_addresses_are_refused():
+    """Whatever they are here: found the way another program would find them."""
+    psutil = pytest.importorskip("psutil")
+    own = [a.address.split("%")[0] for found in psutil.net_if_addrs().values() for a in found
+           if a.family in (socket.AF_INET, socket.AF_INET6)]
+    assert own and all(ours(ipaddress.ip_address(a)) for a in own)
+    assert all(Guard("typed.example", upstream={}).addresses(a, 80) == [] for a in own)
 
 
 def test_a_public_name_that_turns_private_is_refused():

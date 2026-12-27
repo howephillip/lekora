@@ -353,6 +353,19 @@ async def test_a_move_never_gives_one_agent_anothers_password_or_code_key(vault,
     assert got["juniper"][0]["otp_secret"].startswith("KRSXG5CT")
 
 
+async def test_using_a_suggested_address_never_copies_one_agents_code_key_to_another(vault, backend, home):
+    put(backend, home, "default", website=GOOGLE, otp_secret="JBSWY3DPEHPK3PXP")
+    put(backend, home, "scout", website=GOOGLE, password=PW2)
+    rig = Rig(vault)
+    item = rig.list()[0]
+    # "Use this address": an ordinary save with only the website changed, here also given to a third agent.
+    await rig.save(refs=item["refs"], website=ACCOUNTS, agents=("default", "scout", "juniper"))
+    got = {pid: secrets_of(backend, home, pid) for pid in AGENTS}
+    assert got["scout"] == [{"password": PW2}]
+    assert got["default"][0]["otp_secret"].startswith("JBSWY3DP")
+    assert got["juniper"][0]["otp_secret"].startswith("JBSWY3DP")  # new to the login: given it whole
+
+
 # ---- lookalikes, and what is remembered ----------------------------------------------------
 
 async def test_websites_are_saved_and_shown_in_punycode(vault, backend, home):

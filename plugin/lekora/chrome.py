@@ -1,8 +1,10 @@
 """One throwaway headless Chromium, driven over its DevTools connection (docs/vault.md).
 
 Why not a script in the page: a page can replace anything its own scripts use. What is read here runs in a world
-of its own, which the page can't touch, and the address comes from the browser, not from the page. Needs
-``websockets``, which Hermes ships; without it there is no browser.
+of its own, which the page can't touch, and the address comes from the browser, not from the page.
+
+The connection is a pipe only Lekora holds, never a port: whoever can drive a browser can have it read the
+user's files. That needs Mac or Linux; elsewhere there is no browser. Standard library only.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ import contextlib
 import itertools
 import json
 import os
+import selectors
 import signal
 import subprocess
 import time
@@ -21,17 +24,19 @@ from .login_page import BrowserProblem, NoBrowser
 
 START_LIMIT = 15.0
 MESSAGE_LIMIT = 32 * 1024 * 1024  # more than any page's links come to
-# The shell ends the browser, and itself, when its input closes: on ``close``, or if Hermes is killed.
-_WATCH = '"$0" "$@" >/dev/null 2>&1 & read -r _; kill -9 0'
+# The shell hands Chromium its two pipes (given to the shell as 2 and 1, to Chromium as 3 and 4), then ends it,
+# and itself, when its input closes: on ``close``, or if Hermes is killed.
+_WATCH = 'exec 3<&2 4>&1 >/dev/null 2>&1; "$0" "$@" </dev/null & exec 3<&- 4>&-; read -r _; kill -9 0'
 
 
 def arguments(profile: Path, proxy_port: int, extra: tuple = ()) -> list[str]:
     return [
         "--headless=new", "--enable-automation",  # it says what it is
-        "--remote-debugging-port=0", f"--user-data-dir={profile}",
+        "--remote-debugging-pipe", f"--user-data-dir={profile}",
         # Everything, this computer's own addresses too, goes through the filtering proxy; nothing goes round it.
         f"--proxy-server=http://127.0.0.1:{proxy_port}", "--proxy-bypass-list=<-loopback>",
-        "--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+        # The ways that don't use a proxy: calls between browsers (WebRTC), QUIC and WebTransport.
+        "--webrtc-ip-handling-policy=disable_non_proxied_udp", "--disable-quic",
         "--disable-blink-features=WebTransport",
         "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
         "--disable-component-update", "--disable-default-apps", "--disable-sync", "--mute-audio",
@@ -42,33 +47,29 @@ def arguments(profile: Path, proxy_port: int, extra: tuple = ()) -> list[str]:
 
 class Chrome:
     def __init__(self, program: str, folder: Path, env: dict[str, str], proxy_port: int, extra: tuple = ()) -> None:
-        try:
-            from websockets.sync.client import connect
-        except ImportError:
-            raise NoBrowser("no websockets") from None
+        if os.name != "posix":
+            raise NoBrowser("no private connection here")
         if not os.path.isfile(program) or not os.access(program, os.X_OK):
             raise NoBrowser("not a program")
-        profile = folder / "profile"
-        command = [program, *arguments(profile, proxy_port, extra)]
-        if os.name == "posix":
-            command = ["/bin/sh", "-c", _WATCH, *command]
+        command = ["/bin/sh", "-c", _WATCH, program, *arguments(folder / "profile", proxy_port, extra)]
+        reads, writes = os.pipe()  # what we tell the browser
         try:
             self.process = subprocess.Popen(command, env=env, cwd=folder, stdin=subprocess.PIPE,
-                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                            start_new_session=os.name == "posix")
+                                            stdout=subprocess.PIPE, stderr=reads, bufsize=0, start_new_session=True)
         except OSError as exc:
+            os.close(writes)
             raise NoBrowser(type(exc).__name__) from None
-        self._ws: Any = None
+        finally:
+            os.close(reads)
+        self._writes: Optional[int] = writes
+        self._heard = bytearray()
+        self._waiting = selectors.DefaultSelector()
+        self._waiting.register(self.process.stdout, selectors.EVENT_READ)
         self._ids = itertools.count(1)
         self._loaded = False
         try:
-            port, path = self._endpoint(profile / "DevToolsActivePort")
-            url = f"ws://127.0.0.1:{port}{path}"
-            try:
-                self._ws = connect(url, max_size=MESSAGE_LIMIT, open_timeout=START_LIMIT, proxy=None)
-            except TypeError:  # an older websockets, which has no proxies to turn off
-                self._ws = connect(url, max_size=MESSAGE_LIMIT, open_timeout=START_LIMIT)
-            pages = [t for t in self._call("Target.getTargets")["targetInfos"] if t["type"] == "page"]
+            targets = self._call("Target.getTargets", timeout=START_LIMIT)["targetInfos"]
+            pages = [t for t in targets if t["type"] == "page"]
             self._target = pages[0]["targetId"] if pages else self._call(
                 "Target.createTarget", {"url": "about:blank"})["targetId"]
             self._session = self._call("Target.attachToTarget",
@@ -80,27 +81,32 @@ class Chrome:
             self.close()
             raise NoBrowser(type(exc).__name__) from None
 
-    def _endpoint(self, written: Path) -> tuple[int, str]:
-        """Where the browser says it is listening."""
-        until = time.monotonic() + START_LIMIT
-        while time.monotonic() < until and self.process.poll() is None:
-            with contextlib.suppress(OSError, ValueError):
-                port, path = written.read_text(encoding="utf-8").split()
-                return int(port), path
-            time.sleep(0.05)
-        raise BrowserProblem("didn't start")
-
-    # ---- the connection ---------------------------------------------------------------
+    # ---- the connection: JSON messages, each ended by a zero byte -------------------------
 
     def _send(self, method: str, params: Optional[dict], session: bool) -> int:
         message: dict[str, Any] = {"id": next(self._ids), "method": method, "params": params or {}}
         if session:
             message["sessionId"] = self._session
-        self._ws.send(json.dumps(message))
+        data = memoryview(json.dumps(message).encode("utf-8") + b"\0")
+        if self._writes is None:
+            raise OSError("closed")
+        while data:
+            data = data[os.write(self._writes, data):]
         return message["id"]
 
     def _receive(self, until: float) -> dict:
-        message = json.loads(self._ws.recv(timeout=max(0.05, until - time.monotonic())))
+        looked = 0
+        while (end := self._heard.find(b"\0", looked)) < 0:
+            looked = len(self._heard)
+            left = until - time.monotonic()
+            if looked > MESSAGE_LIMIT or not self._waiting.select(max(0.05, left)) or left < -1:
+                raise TimeoutError
+            more = os.read(self.process.stdout.fileno(), 65536)
+            if not more:
+                raise EOFError
+            self._heard += more
+        message = json.loads(bytes(self._heard[:end]))
+        del self._heard[:end + 1]
         method = message.get("method")
         if method == "Page.loadEventFired":
             self._loaded = True
@@ -134,6 +140,8 @@ class Chrome:
         try:
             while not self._loaded and time.monotonic() < until:
                 self._receive(until)
+        except TimeoutError:
+            pass  # still loading: what is there is looked at
         except Exception as exc:
             raise BrowserProblem(type(exc).__name__) from None
 
@@ -155,29 +163,19 @@ class Chrome:
         return answer["result"].get("value")
 
     def close(self) -> None:
-        if self._ws is not None:
+        if self._writes is not None:
             with contextlib.suppress(BrowserProblem):
                 self._call("Browser.close", timeout=3)
-            with contextlib.suppress(Exception):
-                self._ws.close()
-            self._ws = None
-        children = []
-        if os.name != "posix":
-            with contextlib.suppress(Exception):
-                import psutil
-                children = psutil.Process(self.process.pid).children(recursive=True)
+            os.close(self._writes)
+            self._writes = None
         with contextlib.suppress(OSError):
             self.process.stdin.close()  # the shell ends whatever is left
         try:
             self.process.wait(timeout=3)
         except subprocess.TimeoutExpired:
             with contextlib.suppress(OSError):
-                if os.name == "posix":
-                    os.killpg(self.process.pid, signal.SIGKILL)
-                else:
-                    self.process.kill()
+                os.killpg(self.process.pid, signal.SIGKILL)
             with contextlib.suppress(subprocess.TimeoutExpired):
                 self.process.wait(timeout=3)
-        for child in children:
-            with contextlib.suppress(Exception):
-                child.kill()
+        self._waiting.close()
+        self.process.stdout.close()
