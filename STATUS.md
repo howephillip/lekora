@@ -29,10 +29,11 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 
 ## Built, waiting for your phone check: the Vault (your request, 2026-12-27; spec: `docs/vault.md`)
 - **What it is:** a locked screen in the side menu (Face ID or iPhone passcode) to add, show, copy, change and remove the logins your agents sign in with, and choose which agents can use each. It is Hermes' own vault; agents never see the passwords (they do see usernames).
-- **On your Hermes and iPhone** (2026-12-27). Already saved there: 15 logins for Lauren, 1 for Ashlyn.
-- **Checked:** app tests 765 pass, plugin tests 819, the vault against real Hermes on your instance (throwaway home) 10; a review by an agent that didn't write it found no way for a password to leak, and a saving bug that could have kept the old password (fixed).
-- **To check on your phone:** open Vault; Show one password; add a test login, then remove it.
-- **Next, being built:** a card in the chat when an agent needs a login it doesn't have.
+- **Sign-in page check** (your request): type a plain address like google.com and Hermes finds where you actually sign in, in the background, every time you save. It changes the address only within the same site; anywhere else it asks you. Some sites block it (Reddit, X, PayPal, Apple tried) and keep what you typed.
+- **Password card in chat:** when an agent needs a login it doesn't have, a secure card asks for it and saves it to the vault. You have 5 minutes. In a hands-free call, a full spoken sentence closes the card.
+- **Where it is:** the Vault screen is on your Hermes and iPhone; already saved there, 15 logins for Lauren, 1 for Ashlyn. The check and the card are published and install as soon as your iPhone is reachable from the Mac (phone first, then Hermes).
+- **Checked:** plugin tests 994 pass; app tests 783, each passing on a rerun when the Mac was busy; on your Hermes machine (throwaway home) 140, plus google.com, github.com, microsoft.com, amazon.com and linkedin.com found. Agents that didn't write it reviewed it and the problems they found are fixed. Not tried: a real agent signing in with the card, or any of this on your phone.
+- **To check on your phone:** open Vault; show one password; add a login as just google.com and watch the address; ask an agent to sign in somewhere it has no login for.
 
 ## Asked for, not started (2026-12-27)
 - **Backup models:** see and change each agent's backup list from Lekora. All seven agents already have one in Hermes (DeepSeek V4.1 Flash, then Gemini 3.8 Flash). Needs your OK for Lekora to write that list.
