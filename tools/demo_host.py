@@ -550,6 +550,37 @@ def demo_chats():
     return r
 
 
+# Made-up logins for the Vault screen (docs/vault.md): (website, username, label, {agent: password}).
+DEMO_LOGINS = [
+    ("https://accounts.example.com", "dana@example.com", "accounts.example.com",
+     {"default": "demo-only-orchid-41", "scout": "demo-only-orchid-41", "juniper": "demo-only-orchid-41",
+      "atlas": "demo-only-orchid-41"}),
+    ("https://fernwood.example", "dana@example.com", "fernwood.example", {"scout": "demo-only-maple-07"}),
+    ("https://mail.example.org", "dana.notes", "mail.example.org",
+     {"default": "demo-only-harbour-22", "juniper": "demo-only-harbour-99"}),  # the two differ
+    ("https://shop.example.net", "+15550100", "shop.example.net", {"atlas": "demo-only-lantern-63"}),
+    ("https://harbourbeans.example", "orders@example.com", "Harbour Beans orders",
+     {"scout": "demo-only-pier-18", "default": "demo-only-pier-18"}),
+]
+
+
+def demo_vault(root):
+    """Hermes' credential vault, pretend, with the logins above and one card (only its name is shown)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugin"))
+    from tests.test_vault import FakeVault, identifier_type
+    vault = FakeVault()
+
+    def of(pid):
+        return vault.open((root if pid == "default" else root / "profiles" / pid) / "vault")
+    if not any(of(p["profile_id"]).path.exists() for p in PROFILES):
+        for website, username, label, holders in DEMO_LOGINS:
+            for pid, password in holders.items():
+                of(pid).add_item("login", label, {"identifier_type": identifier_type(username),
+                                                  "identifier": username, "password": password}, origin=website)
+        of("default").add_item("payment", "Everyday card", {"card_number": "not-a-card"})
+    return vault
+
+
 def demo_mcp():
     """MCP servers (docs/mcp.md) for made-up agents, in memory; the public registry search is real."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugin"))
@@ -678,7 +709,7 @@ async def main():
                         commands_provider=lambda pid: COMMANDS, kanban_boards=demo_board(),
                         settings_reader=lambda pid: demo.settings_for(pid), model_info=_model_info,
                         resolvers=demo.resolvers(), tools_reader=tools_read, tools_writer=tools_write,
-                        hermes_analytics=DemoAnalytics(), hermes_schedules=DemoCron(tmp / "cron"), draft_llm=demo_draft, run_cli=demo_cli, hermes_mcp=demo_mcp(),
+                        hermes_analytics=DemoAnalytics(), hermes_schedules=DemoCron(tmp / "cron"), draft_llm=demo_draft, run_cli=demo_cli, hermes_mcp=demo_mcp(), hermes_vault=demo_vault(tmp / "hermes"),
                         skills_scan=demo_scan, skill_llm=demo_skill_llm,
                         chat_sessions_reader=chats.lekora_sessions, current_session_reader=chats.current,
                         chat_records=chats,

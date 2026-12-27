@@ -308,6 +308,15 @@ class LekoraAdapter(BasePlatformAdapter):
             logger.info("Lekora: this Hermes can't manage MCP servers from Lekora")
             return None
 
+    def _hermes_vault(self):
+        """Hermes' credential vault (docs/vault.md); None on a Hermes without it."""
+        try:
+            from .hermes_vault import HermesVault
+            return HermesVault()
+        except Exception:
+            logger.info("Lekora: this Hermes has no credential vault; the Vault screen is unavailable")
+            return None
+
     def group_chats_changed(self) -> None:
         """Groups changed: their members' chats get (or lose) their in-memory routes."""
         self.offered_profiles()
@@ -815,6 +824,7 @@ class LekoraAdapter(BasePlatformAdapter):
             kanban_boards=_hermes_boards(), hermes_schedules=_hermes_schedules(), draft_llm=_draft_llm,
             hermes_helpers=_hermes_helpers(), hermes_analytics=self._hermes_analytics(),
             hermes_mcp=self._hermes_mcp(),
+            hermes_vault=self._hermes_vault(),
             hermes_live=self._hermes_live(),
             skills_scan=_skills_scan, skill_llm=_draft_skill_llm)
         self.offered_profiles()  # startup self-check: logs if only the default agent can be offered

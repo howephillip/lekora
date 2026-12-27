@@ -182,6 +182,7 @@ class _Conn:
 
 MCP_REQUESTS = ("mcp.all", "mcp.catalog", "mcp.registry.search", "mcp.add", "mcp.copy", "mcp.enable", "mcp.remove",
                 "mcp.test", "mcp.signin.start", "mcp.signin.finish", "mcp.signin.cancel")
+VAULT_REQUESTS = ("vault.list", "vault.reveal", "vault.save", "vault.remove")
 
 
 class _Reject(Exception):
@@ -221,6 +222,7 @@ class Gateway:
         self.analytics: Optional[Any] = None    # Analytics: usage and spend (docs/analytics.md)
         self.skills: Optional[Any] = None       # Skills: each agent's Hermes skills (docs/skills.md)
         self.mcp: Optional[Any] = None          # MCP servers for every agent (docs/mcp.md)
+        self.vault: Optional[Any] = None        # each agent's saved logins (docs/vault.md)
         self.call_model: Optional[Any] = None   # an agent's call model (docs/voice.md §3)
         self.live: Optional[Any] = None         # live voice engines for calls (docs/live-calls.md)
         # Who follows an agent's reply as it's written (live calls): profile -> [(text so far, final)].
@@ -833,6 +835,8 @@ class Gateway:
             await self._skills_request(conn, msg_id, type_, env.get("profile_id"), data)
         elif type_ in MCP_REQUESTS:
             await self._mcp_request(conn, msg_id, type_, env.get("profile_id"), data)
+        elif type_ in VAULT_REQUESTS:
+            await self._vault_request(conn, msg_id, type_, data)
         elif type_ == "analytics.get":
             await self._analytics_request(conn, msg_id, data)
         elif type_ == "delegation.stop":
@@ -954,6 +958,8 @@ class Gateway:
             # Lekora may continue chats from other apps (docs/continuity.md): the owner allowed it.
             "continuity_allowed": self.continuity_allowed(),
         }
+        if self.vault is not None:
+            ack["vault"] = True  # this Hermes has a credential vault (docs/vault.md)
         # No await between reading the store and choosing what to send, so nothing saved
         # meanwhile can slip between the replay and the live messages.
         rev_now = self.store.current_rev()
@@ -1644,6 +1650,31 @@ class Gateway:
             raise _Reject("MCP_FAILED", f"Hermes couldn't do that: {exc}", True, False, msg_id)
         reply_profile = profile_id if isinstance(profile_id, str) else None
         await self._send(conn, self._envelope(type_ + ".result", result, msg_id=msg_id, profile_id=reply_profile))
+
+    # ---- the vault (docs/vault.md) ---------------------------------------------
+
+    async def _vault_request(self, conn: _Conn, msg_id: Optional[str], type_: str, data: dict) -> None:
+        """``data`` and the results carry passwords: nothing of them is logged, stored or put in an error."""
+        from .vault import VaultProblem
+        vault = self.vault
+        if vault is None:
+            raise _Reject("VAULT_UNAVAILABLE", "This Hermes instance has no password vault", True, False, msg_id)
+        try:
+            if type_ == "vault.list":
+                result: dict[str, Any] = await asyncio.to_thread(vault.list)
+            elif type_ == "vault.reveal":
+                result = await asyncio.to_thread(vault.reveal, data.get("refs"))
+            elif type_ == "vault.save":
+                result = await asyncio.to_thread(vault.save, data.get("refs"), data.get("website"), data.get("username"),
+                                                 data.get("password"), data.get("label"), data.get("agents"))
+            else:
+                result = await asyncio.to_thread(vault.remove, data.get("refs"))
+        except VaultProblem as exc:
+            raise _Reject(exc.code, exc.reason, True, False, msg_id)
+        except Exception as exc:  # no traceback and none of its words: they could quote a password
+            log.error("Lekora: %s failed: %s", type_, _what_failed(exc))
+            raise _Reject("VAULT_FAILED", "Hermes couldn't do that with the vault", True, False, msg_id) from None
+        await self._send(conn, self._envelope(type_ + ".result", result, msg_id=msg_id))
 
     async def _analytics_request(self, conn: _Conn, msg_id: Optional[str], data: dict) -> None:
         from .analytics import AnalyticsError

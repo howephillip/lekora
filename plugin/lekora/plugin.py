@@ -160,6 +160,7 @@ class LekoraService:
         hermes_helpers: Optional[Any] = None,
         hermes_analytics: Optional[Any] = None,
         hermes_mcp: Optional[Any] = None,
+        hermes_vault: Optional[Any] = None,
         hermes_live: Optional[Any] = None,
         skills_scan: Optional[Callable[[str], Optional[dict]]] = None,
         skill_llm: Optional[Callable[[str, str], Any]] = None,
@@ -174,6 +175,7 @@ class LekoraService:
         self._hermes_analytics = hermes_analytics
         self._hermes_mcp = hermes_mcp  # MCP servers through Hermes' own helpers (docs/mcp.md)
         self._hermes_live = hermes_live  # live voice engines for calls (docs/live-calls.md)
+        self._hermes_vault = hermes_vault  # Hermes' credential vault, per agent (docs/vault.md)
         # Helpers (docs/delegation.md): Hermes' running-helper list and its Stop, from the adapter.
         self._hermes_helpers = hermes_helpers
         # Drafting a schedule from a description (docs/scheduler.md): Hermes' model for plugins.
@@ -373,6 +375,15 @@ class LekoraService:
                 backend=self._hermes_mcp,
                 backup=lambda pid: mcp_backup.backup(pid, _profiles.profile_home(pid, skills_root) / "config.yaml"),
                 origins=_McpOrigins(store_for_mcp), fetch_json=fetch_json)
+        if self._hermes_vault is not None:
+            from .vault import Vault
+            gateway_for_vault = self.gateway
+            self.gateway.vault = Vault(
+                profiles=lambda: [p["profile_id"] for p in gateway_for_vault._profiles()],
+                home_of=lambda pid: _profiles.profile_home(pid, skills_root),
+                backend=self._hermes_vault, backups=skills_root / "lekora-backups" / "vault",
+                name_of=lambda pid: next((p.get("name") or pid for p in gateway_for_vault._profiles()
+                                          if p["profile_id"] == pid), pid))
         if self._hermes_analytics is not None:
             from .analytics import Analytics
             source = self._hermes_analytics
