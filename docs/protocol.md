@@ -642,3 +642,22 @@ A chat summary: `{instance_id, profile_id, session_id, title?, preview? (last us
 - `chat.delete` `{session_id}` (with `profile_id`; owner, 2026-12-23) → `chat.delete.result` `{session_id}`: deletes one of this agent's conversations, from any app, with Hermes' own delete (its dashboard's: `SessionDB.delete_session(id, exclude_active_write_guards=True, include_compression_chain=True)`, so the whole compression chain and the conversation's transcript files go too). First a copy of it (Hermes' user and agent messages, and Lekora's own saved messages of it) is written to `<Hermes>/lekora-backups/chats/<profile_id>/<session_id>-<UTC time>.json`; then Lekora's own saved messages of it (`session` = it) are removed. The conversation this agent's Lekora chat is on gets a fresh one first (Hermes' own `/new`). Every other phone gets `chat.deleted` `{session_id}` (same `profile_id`) and drops it from its lists and chat. Errors: `UNKNOWN_CHAT` (not this agent's, or gone), `CHAT_ACTIVE` ("<Agent> is still replying in this chat. Try again when it's done.": a turn holds it, Hermes refused; nothing deleted), `NEW_CHAT_PENDING` (Hermes didn't start the fresh conversation yet, e.g. it asks to confirm /new; nothing deleted), `UNAVAILABLE`.
 - `chat.rename` `{session_id, title}` (with `profile_id`; owner, 2026-12-24) → `chat.rename.result` `{session_id, title}` (the name as Hermes stored it): renames one of this agent's conversations, from any app, with Hermes' own title setter (its `/title` command's and its API server's: `SessionDB.sanitize_title`, then `SessionDB.set_session_title`, a `user` title Hermes' automatic titles never overwrite), so the desktop app and every other app show the new name. Hermes' rules hold: invisible and control characters dropped, spaces collapsed, at most 100 characters, unique within the agent. No copy is kept; the old title goes to the plugin's log. Then every phone (the asking one too) gets `chat.renamed` `{session_id, title}` (same `profile_id`, and `instance_id` as every message) and shows the new name in every list and the chat. Errors: `INVALID_TITLE` with a plain reason ("Give the chat a name.", "That name is too long (N characters). Keep it to 100 characters or fewer.", "Another chat is already called “…”. Pick a different name.", or Hermes' own words), `UNKNOWN_CHAT` (not this agent's, or gone), `CHAT_BUSY` (another write changed it at the same moment; try again), `UNAVAILABLE`.
 - `active` (plugin, 2026-12-23): Hermes labels a conversation's activity while a turn runs and clears the label when it ends; a conversation is active while it has a label stamped under three minutes ago. Hermes doesn't record whether a conversation is merely open in another app, so that isn't reported.
+
+## 31. Vault (spec: `vault.md`)
+Requests carry no `profile_id`; each login names its agents. Replies reuse the request's `id`. `hello.ack` adds `vault: true`
+when this Hermes has a vault.
+
+A **login** (no secrets): `{kind: "login"|"payment"|"address", label, website? (origin, "https://host[:port]"), username?,
+refs: [{profile_id, handle}], agents: [profile_id]}`. Logins with the same website and username are one entry across agents;
+cards and addresses are one entry per saved item.
+
+- `vault.list` `{}` → `vault.list.result` `{items: [login], unreadable: [profile_id]}` (agents whose vault couldn't be read).
+- `vault.reveal` `{refs}` → `vault.reveal.result` `{password, differs: bool}` (`differs`: agents hold different passwords;
+  the first ref's is shown). Logins only.
+- `vault.save` `{refs?, website, username, password?, label?, agents: [profile_id] (at least one)}` →
+  `vault.save.result` `{item: login}`. `refs`: the entry being changed. `password` left out keeps the saved one
+  (needs `refs`). A website without a scheme gets `https://`. Agents not listed lose it.
+- `vault.remove` `{refs}` → `vault.remove.result` `{removed: n}`.
+
+Errors: `VAULT_UNAVAILABLE`, `INVALID_REQUEST` (plain reason), `NOT_FOUND`, `UNKNOWN_PROFILE`, `VAULT_FAILED`. No error
+text ever contains a password.
