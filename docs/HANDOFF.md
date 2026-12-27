@@ -15,8 +15,6 @@ GPT-Live needs an OpenAI key, and the owner said they won't use it: don't ask fo
 1. Whatever the owner reports from the phone checks above.
 2. **Parked; don't start unless the owner asks:**
    - Projects (Hermes has its own `projects.db`, worth using later).
-   - Group voice.
-   - GPT-Live.
    - Push notifications and Watch (out of scope, AGENTS.md rule 10).
 
 ### Unfinished or uncommitted

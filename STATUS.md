@@ -1,6 +1,6 @@
 # STATUS
 
-_Last updated: 2026-12-26_
+_Last updated: 2026-12-27_
 
 README rewritten around real situations (2026-12-11): eight scenarios (morning brief and cron jobs, safe automation, planning with groups and artifacts, delegation and the Board, voice, cost and OpenRouter, skills and MCP, offline/Tailscale) with 59 screenshots from `tools/demo_host.py` (a fake Hermes with made-up agents; it now also fakes cron jobs, helpers, groups, skills, MCP and analytics).
 
@@ -21,27 +21,34 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 
 **Weekly phone refresh (2026-12-25):** Lekora stops opening on your phone 7 days after it was signed. It's now signed again and installed by itself every Monday and Thursday at 8 PM (Claude's Scheduled list, "Refresh Lekora on my iPhone"; it runs `tools/refresh_phone.sh`, which builds what's on `main`). The Mac has to be awake with the Claude app open, and the iPhone near it. Twice a week, so one missed run doesn't lock you out.
 
-## Fixed, waiting for you to see it stay fixed: your voice messages came back as text "in another app" (your report, 2026-12-26)
+## Done, confirmed on your phone 2026-12-27: your voice messages came back as text "in another app" (your report, 2026-12-26)
 - **What was wrong:** when a chat gets long, Hermes shortens it and saves your recent messages again. Lekora took those copies for messages typed in another app and added them to the chat.
 - **Now:** Lekora recognises a copy by the message it repeats. Only the plugin changed; it's on your Hermes.
 - **Already in your chats:** you asked for the doubles to be removed (2026-12-27). 17 were taken out of Lauren's chat: 13 repeated voice messages and 4 of Hermes' own Board wake-up notes that had shown up the same way. A full copy of the chat store was saved first (`lekora-before-removing-copies-…` in Hermes' `lekora-backups`). Ted's 3 turned out to be the only copy of those messages, so they stayed.
-- **To check on your phone:** open Lekora; the doubles should be gone, with no app update. Scroll up to load older messages again.
+- **You checked (2026-12-27):** the doubles are gone.
 
-## Built, waiting for your phone check: AIML API as a model provider (your ask, 2026-12-26; spec: `docs/model-picker.md`)
+## Asked for, not started (2026-12-27)
+- **Backup models:** see and change each agent's backup list from Lekora. All seven agents already have one in Hermes (DeepSeek V4.1 Flash, then Gemini 3.8 Flash). Needs your OK for Lekora to write that list.
+- **Keys:** Hermes' keys on the phone behind a PIN and Face ID, plus your own. A password vault is an open question (who may read it).
+- **Projects:** drawings in `docs/designs/next/` (not committed), for your thoughts.
+- **Dropped:** group voice. GPT-Live (you have no OpenAI account).
+
+## Built, partly checked on your phone: AIML API as a model provider (your ask, 2026-12-26; spec: `docs/model-picker.md`)
 - **OpenRouter:** it can't take an AIML key, so AIML is added to Hermes directly, by Lekora's own plugin. AIML's own add-on couldn't load their full model list, would need installing once per agent, and ignored your choice of company.
 - **Models:** only ones that can use tools and that an agent can run (298 when built). The same screens as OpenRouter: browse, search and filter, prices, a model's page, Who Runs It (Automatic or one company; OpenTree adds Cheapest, Fastest and No Training on My Data), and calls.
 - **Your key:** saved for all seven agents (2026-12-26) with `hermes lekora aimlapi-key`; Hermes was restarted and the new app is on your phone. A new agent added later needs that command again. It also put a small AIML file, marked as Lekora's, into each agent's Hermes folder, which `hermes chat` and Board tasks need.
 - **Saved choices** go in each agent's settings under Lekora's own section (`lekora.aimlapi_routing`), backed up first.
 - **Checked with your key in AIML's free test mode:** every company choice for a model that has several (a made-up one is refused), OpenTree's Cheapest with No Training, the reasoning level, and tool calls; and every agent sees the 298 models. Test mode calls no real model, so a real reply and real tool use are still your check.
-- **To check on your phone:** Model button › AIML API › All Models; open one; Use This Model; ask the agent to do something that needs a tool.
+- **You tried it (2026-12-27):** a real AIML model worked, but it often fell back to the agent's backup models; why isn't known yet (nothing found in Hermes' logs).
+- **Still to check:** Model button › AIML API › All Models; open one; Use This Model; ask the agent to do something that needs a tool.
 - **Not offered by AIML:** "prefer these" or "only these" lists of companies.
 
-## Built, waiting for your phone check: files open in Lekora, 3D models included (your report, 2026-12-25; spec: `docs/file-viewer.md`)
+## Done, confirmed on your phone 2026-12-27: files open in Lekora, 3D models included (your report, 2026-12-25; spec: `docs/file-viewer.md`)
 - **What was wrong:** the Board handed every file to the iPhone's own preview, and that can't show STL files. The 3D page you once saw in a chat was a web page your agent had written itself.
 - **Now:** one viewer everywhere (Board, chats, past chats). Photos, PDFs, Office files, video and audio still open in the iPhone's preview, which does those well. 3D models (STL, 3MF, OBJ, PLY, GLB), code, notes, web pages, drawings (SVG) and CSV tables open in Lekora. A file nobody can show says what it is and what to ask your agent for. Never a blank screen.
 - **3D models:** turn, zoom, move; see it from any side; See Inside cuts it open; Measure between two points; its real size, details, color, and See It in Your Room (AR).
 - **Also:** the rows show a small picture of the model and what the file is, and ‹ 1 of 2 › goes to the task's other files.
-- **To check on your phone:** open the water bottle on its Board task; turn and pinch it; See Inside; Measure; See It in Your Room (that one can't be tried without a phone).
+- **You checked (2026-12-27):** the water bottle opens and looks fine. Not mentioned: AR. To try any time: open the water bottle on its Board task; turn and pinch it; See Inside; Measure; See It in Your Room (that one can't be tried without a phone).
 - **Known limits:** STEP and other CAD files can't be shown (ask for an STL or 3MF copy). Colors picked only inside Bambu Studio or OrcaSlicer show as gray.
 - **On Hermes, with the next plugin update (not urgent):** very long file names in a chat keep their ending, so they open. The Board already did.
 - **Checked:** by three reviewers and a tester who didn't write it (a small file that could use up the phone's memory was the worst find; fixed), and in the simulator with 17 kinds of files.
@@ -53,7 +60,8 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 - **Cutting in:** it stops there, and nothing more of that reply is made or sent. The agent is told exactly what you heard, and that you don't know the rest. That stays with the conversation, so it still holds many turns later. Before, it was told for one turn only.
 - **Also:** after hanging up in the middle of a reply, the chat no longer starts reading that reply out from the beginning. After an incoming phone call or a change of headphones, the call hears you again by itself.
 - **Checked:** all app and plugin tests, the real-Hermes tests, and two reviews by agents that hadn't written it (what they found is fixed). Your first call with it (2026-12-25, 8:37 PM): four replies, 58 seconds of talking, not one break and no silence in between; 3.4 to 5.2 seconds from your last word to the first sound (most of it the agent thinking). Not checked yet: cutting in on a real call.
-- **To check on your phone:** cut in early on a longer answer and ask about something it hadn't said yet. And when it's handy: whether the call still hears you after connecting Bluetooth headphones.
+- **You tried cutting in (2026-12-27):** Hermes' records show the agent was told, all three times, where you stopped hearing it. It talks on for about two words first, by design. Still open: Bluetooth headphones.
+- **How it was to be checked:** cut in early on a longer answer and ask about something it hadn't said yet. And when it's handy: whether the call still hears you after connecting Bluetooth headphones.
 - **Known limits:** if you send a picture in the same turn, or once Hermes shortens a long chat, the agent can lose the note about what you didn't hear.
 
 ## Built, waiting for your phone check: fast calls again after sending a photo (your report, 2026-12-25; specs: `docs/files.md`, `docs/voice.md`)
@@ -109,7 +117,7 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 - **App only:** no Hermes update needed.
 - **Next:** the same look on the remaining screens: `docs/look-rollout.md`.
 
-## Built, waiting for your phone check: the Board, rebuilt (your request, 2026-12-24; spec: `docs/kanban.md`)
+## Done, confirmed on your phone 2026-12-27: the Board, rebuilt (your request, 2026-12-24; spec: `docs/kanban.md`)
 - **At a glance:** four numbers at the top (Needs You, Working, Up Next, Done Today), your agents' faces with how much each has, then cards in Home's look. A blocked card says what the agent needs, with an **Answer** button right on it; answering lets the task go on.
 - **Search** finds any task, finished ones too, by title, description, result or comment.
 - **Everything Hermes' board does:** due dates, importance, files, steps, a model and thinking level per task, skills, time limits, "keep going until it's done", worker log, history, several boards (make, edit, archive), archived tasks, many tasks at once, columns with drag and drop, Undo. Writing up, splitting and sizing a task use a little AI and run only when tapped.
