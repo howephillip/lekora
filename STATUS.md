@@ -34,9 +34,6 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 - **To check on your phone:** open Vault; Show one password; add a test login, then remove it.
 - **Next, being built:** a card in the chat when an agent needs a login it doesn't have.
 
-## Phone refresh needs you (2026-12-27)
-- Xcode on the Mac reported **no Apple account**, so it can't re-sign Lekora. Today's install used the current signature, which ends **Friday, January 1**. Sign in again in Xcode › Settings › Accounts before then.
-
 ## Asked for, not started (2026-12-27)
 - **Backup models:** see and change each agent's backup list from Lekora. All seven agents already have one in Hermes (DeepSeek V4.1 Flash, then Gemini 3.8 Flash). Needs your OK for Lekora to write that list.
 - **Keys:** Hermes' keys on the phone behind a PIN and Face ID, plus your own.
