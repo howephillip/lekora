@@ -182,7 +182,7 @@ class _Conn:
 
 MCP_REQUESTS = ("mcp.all", "mcp.catalog", "mcp.registry.search", "mcp.add", "mcp.copy", "mcp.enable", "mcp.remove",
                 "mcp.test", "mcp.signin.start", "mcp.signin.finish", "mcp.signin.cancel")
-VAULT_REQUESTS = ("vault.list", "vault.reveal", "vault.save", "vault.remove")
+VAULT_REQUESTS = ("vault.list", "vault.reveal", "vault.save", "vault.remove", "vault.check.dismiss")
 
 
 class _Reject(Exception):
@@ -223,6 +223,7 @@ class Gateway:
         self.skills: Optional[Any] = None       # Skills: each agent's Hermes skills (docs/skills.md)
         self.mcp: Optional[Any] = None          # MCP servers for every agent (docs/mcp.md)
         self.vault: Optional[Any] = None        # each agent's saved logins (docs/vault.md)
+        self.vault_checks: Optional[Any] = None  # looks up each saved login's sign-in page (vault_checks.py)
         self.call_model: Optional[Any] = None   # an agent's call model (docs/voice.md §3)
         self.live: Optional[Any] = None         # live voice engines for calls (docs/live-calls.md)
         # Who follows an agent's reply as it's written (live calls): profile -> [(text so far, final)].
@@ -1664,13 +1665,25 @@ class Gateway:
         if vault is None:
             raise _Reject("VAULT_UNAVAILABLE", "This Hermes instance has no password vault", True, False, msg_id)
         try:
+            checks = self.vault_checks
             if type_ == "vault.list":
                 result: dict[str, Any] = await asyncio.to_thread(vault.list)
+                if checks is not None:
+                    checks.annotate(result["items"])
+            elif type_ == "vault.check.dismiss":
+                if checks is not None:
+                    checks.dismiss(data.get("refs"))
+                result = {}
             elif type_ == "vault.reveal":
                 result = await asyncio.to_thread(vault.reveal, data.get("refs"))
             elif type_ == "vault.save":
-                result = await asyncio.to_thread(vault.save, data.get("refs"), data.get("website"), data.get("username"),
-                                                 data.get("password"), data.get("label"), data.get("agents"))
+                change = [data.get(k) for k in ("refs", "website", "username", "password", "label", "agents")]
+                if checks is not None:
+                    result = await checks.save(*change)
+                else:
+                    result = await asyncio.to_thread(vault.save, *change)
+            elif checks is not None:
+                result = await checks.remove(data.get("refs"))
             else:
                 result = await asyncio.to_thread(vault.remove, data.get("refs"))
         except VaultProblem as exc:
@@ -1679,6 +1692,12 @@ class Gateway:
             log.error("Lekora: %s failed: %s", type_, _what_failed(exc))
             raise _Reject("VAULT_FAILED", "Hermes couldn't do that with the vault", True, False, msg_id) from None
         await self._send(conn, self._envelope(type_ + ".result", result, msg_id=msg_id))
+        if type_ == "vault.check.dismiss":
+            await self.publish_vault_changed()
+
+    async def publish_vault_changed(self) -> None:
+        """A login's check moved on (docs/vault.md): phones read the Vault again. Carries nothing."""
+        await self._broadcast_ephemeral(self._envelope("vault.changed", {}))
 
     async def _analytics_request(self, conn: _Conn, msg_id: Optional[str], data: dict) -> None:
         from .analytics import AnalyticsError

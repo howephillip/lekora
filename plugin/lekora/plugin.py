@@ -161,6 +161,7 @@ class LekoraService:
         hermes_analytics: Optional[Any] = None,
         hermes_mcp: Optional[Any] = None,
         hermes_vault: Optional[Any] = None,
+        sign_in_pages: Optional[Any] = None,
         hermes_live: Optional[Any] = None,
         skills_scan: Optional[Callable[[str], Optional[dict]]] = None,
         skill_llm: Optional[Callable[[str, str], Any]] = None,
@@ -176,6 +177,7 @@ class LekoraService:
         self._hermes_mcp = hermes_mcp  # MCP servers through Hermes' own helpers (docs/mcp.md)
         self._hermes_live = hermes_live  # live voice engines for calls (docs/live-calls.md)
         self._hermes_vault = hermes_vault  # Hermes' credential vault, per agent (docs/vault.md)
+        self._sign_in_pages = sign_in_pages  # looks for a website's sign-in page (login_page.Checker)
         # Helpers (docs/delegation.md): Hermes' running-helper list and its Stop, from the adapter.
         self._hermes_helpers = hermes_helpers
         # Drafting a schedule from a description (docs/scheduler.md): Hermes' model for plugins.
@@ -385,6 +387,11 @@ class LekoraService:
                 backend=self._hermes_vault, backups=skills_root / "lekora-backups" / "vault",
                 name_of=lambda pid: next((p.get("name") or pid for p in gateway_for_vault._profiles()
                                           if p["profile_id"] == pid), pid))
+            if self._sign_in_pages is not None:
+                from .vault_checks import VaultChecks
+                self.gateway.vault_checks = VaultChecks(
+                    self.gateway.vault, self._sign_in_pages, gateway_for_vault.publish_vault_changed,
+                    memory=_VaultMarks(self._store))
             # A card in the chat when an agent needs a login (docs/vault.md).
             from .logins import Logins
             self.logins = Logins(
@@ -621,6 +628,8 @@ class LekoraService:
             self.logins.close_all()  # no agent keeps waiting for a card nobody can answer
             self.logins = None
         if self.gateway is not None:
+            if self.gateway.vault_checks is not None:
+                self.gateway.vault_checks.close()  # any browser it has open is closed
             if self.gateway.live is not None:
                 await self.gateway.live.stop_all()  # live calls end with Lekora (docs/live-calls.md)
             await self.gateway.stop()
@@ -649,6 +658,19 @@ def register(ctx) -> None:
     """Hermes plugin entry point. Imported lazily so this module works without Hermes."""
     from .hermes_adapter import register as _register
     _register(ctx)
+
+
+class _VaultMarks:
+    """Which logins the sign-in check moved, and which were put back (vault_checks.py): hashes, in Lekora's store."""
+
+    def __init__(self, store: Any) -> None:
+        self._store = store
+
+    def load(self) -> Optional[dict]:
+        return self._store.get_app_setting("_vault", "sign_in_pages")
+
+    def save(self, marks: dict) -> None:
+        self._store.set_app_setting("_vault", "sign_in_pages", marks)
 
 
 class _McpOrigins:

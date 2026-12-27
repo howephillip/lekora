@@ -1,6 +1,7 @@
 """The Vault against Hermes' real VaultStore (docs/vault.md), in a throwaway Hermes home. Every login
 here is made up."""
 
+import asyncio
 import logging
 import os
 import stat
@@ -151,3 +152,30 @@ def test_an_unreadable_vault_doesnt_stop_removing_from_the_others(vault, home, r
     with pytest.raises(VaultProblem) as err:
         vault.remove(entry["refs"])
     assert "may still be there" in err.value.reason and VaultStore(base_dir=root / "vault").list_items() == []
+
+
+async def test_a_login_moves_to_its_sign_in_page_in_hermes_own_vault(vault, root):
+    from lekora.login_page import Found
+    from lekora.vault_checks import VaultChecks
+
+    class Finder:
+        async def check(self, website):
+            return Found("subdomain", website, "https://accounts.example.com")
+
+        def close(self):
+            pass
+
+    async def changed():
+        pass
+    checks = VaultChecks(vault, Finder(), changed)
+    item = vault.save(None, "example.com", "dana@example.com", PW, None, ["default", "scout"])["item"]
+    checks.saved(item)
+    await asyncio.wait(list(checks._tasks))
+    [moved] = vault.list()["items"]
+    checks.annotate([moved])
+    assert moved["website"] == "https://accounts.example.com" and moved["agents"] == ["default", "scout"]
+    assert moved["check"] == {"status": "found", "entered": "https://example.com"}
+    theirs = get_vault_store()
+    [meta] = theirs.list_items()
+    assert meta.origin == "https://accounts.example.com" and theirs.resolve_secret(meta.id) == {"password": PW}
+    assert (root / "lekora-backups" / "vault" / "default" / "vault.json.enc.original").is_file()

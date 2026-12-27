@@ -127,6 +127,16 @@ async def answer(ws, store, card_id, profile="coder", msg_id="r1", **data):
 
 # ---- the card and the answer ------------------------------------------------------
 
+async def test_a_lookalike_website_shows_as_punycode(rig, store):
+    a = await phone(rig.gw, store, "a")
+    waiting = asyncio.get_running_loop().run_in_executor(None, lambda: rig.logins.ask(
+        "https://\u0430pple.com", chat_id="coder", session_key="s", home=rig.home("coder"),
+        interrupted=rig.interrupted.is_set, told=rig.told.append))
+    card = (await recv(a))["data"]["card"]
+    assert card["website"] == "https://xn--pple-43d.com" and "xn--pple-43d.com" in card["site"]
+    rig.interrupted.set()
+    assert await waiting is None
+
 async def test_a_typed_login_goes_to_the_vault_and_nowhere_else(rig, store, caplog):
     caplog.set_level(logging.DEBUG)
     a, b = await phone(rig.gw, store, "a"), await phone(rig.gw, store, "b")

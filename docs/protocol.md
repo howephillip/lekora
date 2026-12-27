@@ -648,8 +648,19 @@ Requests carry no `profile_id`; each login names its agents. Replies reuse the r
 when this Hermes has a vault.
 
 A **login** (no secrets): `{kind: "login"|"payment"|"address", label, website? (origin, "https://host[:port]"), username?,
-refs: [{profile_id, handle}], agents: [profile_id]}`. Logins with the same website and username are one entry across agents;
-cards and addresses are one entry per saved item.
+refs: [{profile_id, handle}], agents: [profile_id], check?}`. Logins with the same website and username are one entry across
+agents; cards and addresses are one entry per saved item. Every website the plugin sends (here, `check`, the login card)
+has its host in ASCII (punycode); what a phone sends may be Unicode and is converted.
+
+`check: {status, website?, entered?}` (logins only; on `vault.list` items and the `vault.save.result` item) says where the
+sign-in page is (spec: `vault.md`, "Finding the sign-in page"):
+- `checking`: being looked at.
+- `found`: the saved website was already moved to the sign-in page; `entered` is what it was before (an origin).
+- `confirmed`: the saved website is right.
+- `ask`: `website` is a suggested different site; nothing was changed.
+- `not_found`: kept as typed.
+
+No `check`: not looked at (or forgotten on a Hermes restart). Held in memory only.
 
 - `vault.list` `{}` → `vault.list.result` `{items: [login], unreadable: [profile_id]}` (agents whose vault couldn't be read).
 - `vault.reveal` `{refs}` → `vault.reveal.result` `{password, differs: bool}` (`differs`: agents hold different passwords;
@@ -657,7 +668,13 @@ cards and addresses are one entry per saved item.
 - `vault.save` `{refs?, website, username, password?, label?, agents: [profile_id] (at least one)}` →
   `vault.save.result` `{item: login}`. `refs`: the entry being changed. `password` left out keeps the saved one
   (needs `refs`). A website without a scheme gets `https://`. Agents not listed lose it. Changing it to a website and
-  username already saved is refused (`INVALID_REQUEST`).
+  username already saved is refused (`INVALID_REQUEST`). Send `website` as typed: its origin is what's saved, and a
+  path in it is the exact page to look at. Every login saved is checked (the result says `checking`). Adding (no `refs`)
+  a username under a website its login was moved from saves it where the login is now (`item.website` says where).
+- `vault.check.dismiss` `{refs}` → `vault.check.dismiss.result` `{}`: keep the website as it is; its `check` goes.
+  Taking a suggestion is an ordinary `vault.save` `{refs, website: check.website, username, agents}` with no password.
+- Event `vault.changed` `{}`: a check finished or was dismissed (the saved website, and its refs, may have changed).
+  Connected phones read `vault.list` again.
 - `vault.remove` `{refs}` → `vault.remove.result` `{removed: n}`. A login goes from every agent that has it, also a copy
   made since the list. A vault that can't be opened doesn't stop the others: `VAULT_FAILED` says it may still be there.
 

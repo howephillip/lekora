@@ -23,6 +23,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Protocol
 from urllib.parse import urlsplit
 
+from .websites import ascii_origin, ascii_url
+
 log = logging.getLogger(__name__)
 
 VAULT_FILE = "vault.json.enc"
@@ -113,6 +115,7 @@ class _Saved:
     website: Optional[str]
     username: Optional[str]
     order: tuple = field(default=("", 0), compare=False)  # when it was saved, then its place in the vault
+    stored: Optional[str] = field(default=None, compare=False)  # the website as Hermes has it
 
     @property
     def ref(self) -> dict:
@@ -138,7 +141,8 @@ class Vault:
         self._backups = Path(backups)        # <Hermes>/lekora-backups/vault
         self._clock = clock
         self._name_of = name_of
-        self._lock = threading.RLock()       # one request at a time: a change is several steps
+        self.lock = self._lock = threading.RLock()  # one request at a time: a change is several steps
+        self._moved: dict[tuple[str, str], str] = {}  # (agent, handle before a move) -> its handle after
 
     # ---- reading ------------------------------------------------------------
 
@@ -157,9 +161,11 @@ class Vault:
             if m.kind not in KINDS or not m.id:
                 continue
             login = m.kind == "login"
-            out.append(_Saved(profile_id, str(m.id), m.kind, str(m.label or ""), str(m.origin) if m.origin else None,
+            origin = str(m.origin) if m.origin else None
+            out.append(_Saved(profile_id, str(m.id), m.kind, str(m.label or ""),
+                              ascii_origin(origin) if origin else None,  # one form to compare and show (websites.py)
                               str(m.identifier) if login and m.identifier else None,
-                              (str(getattr(m, "created_at", "") or ""), place)))
+                              (str(getattr(m, "created_at", "") or ""), place), origin))
         return out
 
     def _read(self, profile_id: str) -> Optional[list[_Saved]]:
@@ -261,7 +267,7 @@ class Vault:
             parts = urlsplit(url)
             if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
                 raise bad
-            return self._backend.normalize_origin(url)
+            return self._backend.normalize_origin(ascii_url(url))  # punycode, whatever the phone sent
         except Exception:  # its words quote the address, which may carry a password
             raise bad from None
 
@@ -294,9 +300,27 @@ class Vault:
             log.warning("Lekora: couldn't open a login in %s's vault: %s", saved.profile_id, _what(exc))
             raise self._closed([saved.profile_id]) from None
 
+    def _current(self, named: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        """A copy that a move replaced is still the one the phone meant."""
+        out = []
+        for profile_id, handle in named:
+            while (profile_id, handle) in self._moved:
+                handle = self._moved[(profile_id, handle)]
+            out.append((profile_id, handle))
+        return list(dict.fromkeys(out))
+
+    def logins_for(self, refs: Any) -> list[tuple[str, str]]:
+        """(website, username) of each login ``refs`` name."""
+        with self._lock:
+            named = self._current(self._refs(refs))
+            found = {pid: self._read(pid) or [] for pid in dict.fromkeys(p for p, _ in named)}
+            return list(dict.fromkeys((s.website, s.username) for pid, handle in named for s in found[pid]
+                                      if s.handle == handle and s.kind == "login"))
+
     def reveal(self, refs: Any) -> dict:
         named = self._refs(refs)
         with self._lock:
+            named = self._current(named)
             held = {pid: self._must_read(pid) for pid in dict.fromkeys(p for p, _ in named)}
             saved = self._referred(named, held)
             if any(s.kind != "login" for s in saved):
@@ -438,7 +462,7 @@ class Vault:
                     raise VaultProblem("INVALID_REQUEST", "Enter a password")
                 otp = code_key(mine) or shared_otp  # also from an older copy: the newest may have none
                 name = label or self._label(mine[0] if mine else first, website)
-                same = next((s for s in mine if (s.website, s.username, s.label) == (website, username, name)
+                same = next((s for s in mine if (s.stored, s.username, s.label) == (website, username, name)
                              and secrets[(profile_id, s.handle)].get("password") == new_password
                              and secrets[(profile_id, s.handle)].get("otp_secret") == otp), None)
                 if same is None:
@@ -469,6 +493,47 @@ class Vault:
             raise VaultProblem("VAULT_FAILED", "Hermes didn't keep that login")
         return {"item": self._entry(saved)}
 
+    def move(self, website: str, username: str, refs: list, new_website: str) -> Optional[dict]:
+        """The same login at ``new_website``, where its sign-in page turned out to be (vault_checks.py). Only the
+        website changes: each agent keeps its own password and verification-code key. None if it isn't as ``refs``
+        left it (changed or removed meanwhile). Refused if one is already saved there."""
+        new_website = self._website(new_website)
+        with self._lock:
+            found, _ = self._everyone()
+            everything = [s for items in found.values() for s in items]
+            now = [s for s in everything if _is_login_for(s, {(website, username)})]
+            if {(s.profile_id, s.handle) for s in now} != {(r["profile_id"], r["handle"]) for r in refs}:
+                return None
+            if any(_is_login_for(s, {(new_website, username)}) for s in everything):
+                raise VaultProblem("INVALID_REQUEST", "That login is already saved. Change or remove that one instead.")
+            adds = []
+            for profile_id in dict.fromkeys(s.profile_id for s in now):
+                mine = _newest_first(s for s in now if s.profile_id == profile_id)
+                secrets = [self._secret(s) for s in mine]  # this agent's own, and no other's
+                if not secrets[0].get("password"):
+                    raise VaultProblem("VAULT_FAILED", "That login has no password saved")
+                secret = {"identifier_type": identifier_type(username), "identifier": username,
+                          "password": secrets[0]["password"]}
+                otp = next((x["otp_secret"] for x in secrets if "otp_secret" in x), None)
+                if otp:
+                    secret["otp_secret"] = _otp_to_save(otp)
+                adds.append((profile_id, self._label(mine[0], new_website), secret))
+            agents = [profile_id for profile_id, _, _ in adds]
+            self._backup_all(agents)
+            added = dict(self._add_all(adds, new_website, had=set(agents)))
+            left = []
+            for s in now:
+                if self._remove_one(s.profile_id, s.handle) is None:
+                    left.append(s.profile_id)
+                else:
+                    self._moved[(s.profile_id, s.handle)] = added[s.profile_id]
+            log.info("Lekora: a login moved to its sign-in page (vaults changed: %s; backed up first)", ", ".join(agents))
+            if left:
+                raise VaultProblem("VAULT_FAILED", f"The old copy couldn't be removed for {self._names(left)}.")
+            found, _ = self._everyone()
+            return self._entry([s for items in found.values() for s in items
+                                if _is_login_for(s, {(new_website, username)})])
+
     @staticmethod
     def _label(before: Optional[_Saved], website: str) -> str:
         """The name a login keeps: its own, unless that was only its old website."""
@@ -477,7 +542,7 @@ class Vault:
             return _host(website)
         return before.label
 
-    def _add_all(self, adds: list[tuple[str, str, dict]], website: str, had: set) -> None:
+    def _add_all(self, adds: list[tuple[str, str, dict]], website: str, had: set) -> list[tuple[str, str]]:
         """Every new copy, or none: a failure takes back the ones already added, and the old ones stay."""
         added: list[tuple[str, str]] = []
         for profile_id, label, secret in adds:
@@ -496,11 +561,13 @@ class Vault:
                 if new:
                     said += f" {self._names(new)} may now have the new login."
                 raise VaultProblem("VAULT_FAILED", f"{said} Refresh to see what's there.") from None
+        return added
 
     def remove(self, refs: Any) -> dict:
         """What ``refs`` name. A login goes wherever it's saved, also a copy the phone didn't know about yet."""
         named = self._refs(refs)
         with self._lock:
+            named = self._current(named)
             found = {pid: self._read(pid) for pid in self._profiles()}  # None: couldn't be opened
             unseen = [pid for pid in dict.fromkeys(p for p, _ in named) if found.get(pid) is None]
             going = [s for pid, handle in named for s in found.get(pid) or [] if s.handle == handle]

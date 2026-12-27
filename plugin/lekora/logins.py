@@ -20,6 +20,7 @@ from typing import Any, Callable, Iterable, Optional
 
 from .prompts import PromptError, Prompts
 from .vault import PASSWORD_LIMIT, TEXT_LIMIT, Vault
+from .websites import ascii_origin
 
 log = logging.getLogger(__name__)
 
@@ -110,6 +111,7 @@ class Logins:
             log.warning("Lekora: a login was wanted for an agent that isn't offered here; not asked")
             told("unavailable")
             return None
+        website = ascii_origin(website)  # as a browser has it, so a lookalike name shows as one
         try:
             card_id, waiter = self._on_loop(self._open(chat_id, session_key, website, agent))
         except Exception as exc:
