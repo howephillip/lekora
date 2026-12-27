@@ -218,7 +218,10 @@ class LiveCalls:
         engine = self._store.get_app_setting(profile_id, "call_engine") or "agent"
         listed = [{"id": "agent", "name": ENGINE_NAMES["agent"], "available": True}]
         gpt = self._gpt_status(profile_id)
-        listed.append({"id": "gpt-live", "name": ENGINE_NAMES["gpt-live"], **gpt})
+        if gpt["available"]:  # only with an OpenAI key: without one it isn't offered (owner, 2026-12-27)
+            listed.append({"id": "gpt-live", "name": ENGINE_NAMES["gpt-live"], **gpt})
+        elif engine == "gpt-live":
+            engine = "agent"
         fish = bool(self._fish_key and self._fish_key(profile_id))
         listed.append({"id": "fish-live", "name": ENGINE_NAMES["fish-live"], "available": fish,
                        **({} if fish else {"reason": "Needs a Fish Audio API key on the Hermes instance (FISH_AUDIO)"})})

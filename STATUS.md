@@ -29,9 +29,10 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 
 ## Asked for, not started (2026-12-27)
 - **Backup models:** see and change each agent's backup list from Lekora. All seven agents already have one in Hermes (DeepSeek V4.1 Flash, then Gemini 3.8 Flash). Needs your OK for Lekora to write that list.
-- **Keys:** Hermes' keys on the phone behind a PIN and Face ID, plus your own. A password vault is an open question (who may read it).
-- **Projects:** drawings in `docs/designs/next/` (not committed), for your thoughts.
-- **Dropped:** group voice. GPT-Live (you have no OpenAI account).
+- **Keys:** Hermes' keys on the phone behind a PIN and Face ID, plus your own.
+- **Vault:** logins your agents can use without seeing them. Hermes already has this (encrypted, per agent, typed only into the matching website); Lekora lacks the secure box to type a new login into, and a screen to manage them.
+- **Projects:** you want its own area, full enough to be useful without being overwhelming, with results you can get by email or export (Notion, Google Sheets). To brainstorm; drawings in `docs/designs/next/` (not committed).
+- **Dropped:** group voice. **GPT-Live is hidden** unless the instance has an OpenAI key (your OK, 2026-12-27).
 
 ## Built, partly checked on your phone: AIML API as a model provider (your ask, 2026-12-26; spec: `docs/model-picker.md`)
 - **OpenRouter:** it can't take an AIML key, so AIML is added to Hermes directly, by Lekora's own plugin. AIML's own add-on couldn't load their full model list, would need installing once per agent, and ignored your choice of company.

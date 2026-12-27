@@ -113,7 +113,7 @@ async def test_the_engine_is_kept_per_agent_and_says_what_it_needs():
     got = live.engines("coder")
     assert got["engine"] == "agent"
     engines = {e["id"]: e for e in got["engines"]}
-    assert engines["gpt-live"]["available"] is False and "OpenAI" in engines["gpt-live"]["reason"]
+    assert "gpt-live" not in engines, "no OpenAI key: not offered"
     assert engines["fish-live"]["available"] is True
     assert live.set_engine("coder", "fish-live")["engine"] == "fish-live"
     assert live.engines("coder")["engine"] == "fish-live", "kept until changed"

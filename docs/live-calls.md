@@ -38,7 +38,7 @@ For every call, with your own agent (docs/voice.md §3) or a live engine. Readab
   or **Fish Live 3**.
   - The choice is kept per agent until changed. Switching during a call ends the current engine and starts the
     chosen one at once.
-  - Engines that can't run say why (e.g. "needs an OpenAI API key").
+  - GPT-Live is listed only when it can run (an OpenAI key on the instance). Fish Live 3 says why when it can't.
 - With a live engine, a real-time voice talks with you and answers instantly. For anything real (questions,
   plans, actions) it asks your agent, whose turn appears in the chat as usual: your words, then its reply.
   Live calls don't make voice notes.
