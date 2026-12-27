@@ -316,7 +316,7 @@ final class VaultTests: XCTestCase {
         let data = try XCTUnwrap(sent("vault.save").first)
         XCTAssertNil(data["refs"])
         XCTAssertNil(data["label"])
-        XCTAssertEqual(data["website"] as? String, "https://example.com", "only the site is kept")
+        XCTAssertEqual(data["website"] as? String, "Example.com/login?next=1", "as typed, so that page is checked")
         XCTAssertEqual(data["username"] as? String, "me@example.com")
         XCTAssertEqual(data["password"] as? String, " pass with spaces ", "a password is sent as typed")
         XCTAssertEqual(data["agents"] as? [String], ["default", "coder"])
@@ -423,6 +423,41 @@ final class VaultTests: XCTestCase {
         XCTAssertEqual(VaultList.logins(items, query: "atlas", agentName: name).map(VaultList.title), ["github.com"])
         XCTAssertEqual(VaultList.others(items, query: "card", agentName: name).count, 1)
         XCTAssertTrue(VaultList.logins(items, query: "golf", agentName: name).isEmpty)
+    }
+
+    /// "аpple.com" with a Cyrillic а: it must never read as apple.com, wherever it's shown or sent.
+    func testALookalikeStaysInItsPlainForm() throws {
+        let lookalike = "https://\u{0430}pple.com", plain = "https://xn--pple-43d.com"
+        for typed in [lookalike, "\u{0430}pple.com", "xn--pple-43d.com", "XN--PPLE-43D.com", plain + "/sign-in"] {
+            XCTAssertEqual(VaultList.origin(typed), plain, typed)
+        }
+        XCTAssertEqual(VaultList.origin("apple.com"), "https://apple.com")
+        XCTAssertNil(VaultList.origin("%D0%B0pple.com"), "the same letter, written as %-codes")
+        for website in [lookalike, plain, "https://%D0%B0pple.com", "\u{0430}pple"] {
+            XCTAssertTrue(VaultList.address(website).allSatisfy(\.isASCII), website)
+            XCTAssertTrue(VaultList.ascii(website).allSatisfy(\.isASCII), website)
+        }
+
+        for website in [lookalike, plain] {
+            let saved = item(website: website, username: "me")
+            XCTAssertEqual(VaultList.title(saved), "xn--pple-43d.com")
+            XCTAssertEqual(VaultDraft(changing: saved).website, "xn--pple-43d.com")
+            XCTAssertTrue(VaultList.logins([saved], query: "apple").isEmpty)
+            XCTAssertEqual(VaultList.logins([saved], query: "\u{0430}pple.com").count, 1)
+        }
+
+        XCTAssertEqual(VaultList.sent(" \u{0430}pple.com/sign-in?next=1 "), "xn--pple-43d.com/sign-in?next=1")
+        XCTAssertEqual(VaultList.sent(lookalike + ":8443"), plain + ":8443")
+        XCTAssertEqual(VaultList.sent("Example.com/login?next=1"), "Example.com/login?next=1", "as typed")
+        XCTAssertEqual(VaultList.otherAlphabet("\u{0430}pple.com"), "xn--pple-43d.com")
+        XCTAssertNil(VaultList.otherAlphabet("apple.com"))
+
+        var draft = VaultDraft(agents: ["default"])
+        (draft.website, draft.username, draft.password) = ("\u{0430}pple.com", "me", "pw")
+        XCTAssertEqual(draft.request(instanceAgents: ["default"])?.website, "xn--pple-43d.com")
+
+        let card = PromptCard(kind: .login, id: "c_1", status: "pending", site: "\u{0430}pple.com", website: lookalike)
+        XCTAssertEqual(VaultList.cardSite(card), "xn--pple-43d.com")
     }
 
     func testWebsitesAsTheyreKept() {
@@ -613,6 +648,16 @@ final class VaultCheckTests: XCTestCase {
         XCTAssertEqual((request["refs"] as? [[String: String]])?.first?["handle"], "h1")
         XCTAssertEqual(model.items?.map(\.website), ["https://signin.example.net"])
         XCTAssertEqual(model.current(of: item)?.website, "https://signin.example.net")
+    }
+
+    func testASuggestedLookalikeIsShownAndSentInItsPlainForm() async throws {
+        host.vaultSaved = [saved("h1", "https://apple.com",
+                                 check: ["status": "ask", "website": "https://\u{0430}pple.com"])]
+        let model = try await opened()
+        let item = try XCTUnwrap(model.items?.first)
+        XCTAssertEqual(VaultList.signInPage(item), .ask("https://xn--pple-43d.com"))
+        try await model.useFoundAddress(of: item)
+        XCTAssertEqual(sent("vault.save").first?["website"] as? String, "https://xn--pple-43d.com")
     }
 
     func testKeepingMineDismissesTheQuestion() async throws {

@@ -720,8 +720,8 @@ final class FakeHost: @unchecked Sendable {
                 guard let found = vaultIndices(data) else { return gone() }
                 old = found
             }
-            var website = data["website"] as? String ?? ""
-            if !website.contains("://") { website = "https://" + website }
+            let typedSite = data["website"] as? String ?? ""
+            let website = VaultList.origin(typedSite) ?? typedSite  // as Hermes: only the site is kept
             let username = data["username"] as? String ?? ""
             let agents = data["agents"] as? [String] ?? []
             guard !agents.isEmpty, let password = data["password"] as? String ?? old.first.map({ vaultSaved[$0].password }) else {

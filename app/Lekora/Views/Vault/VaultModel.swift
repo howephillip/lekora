@@ -57,9 +57,10 @@ struct VaultDraft: Equatable, CustomStringConvertible, CustomReflectable {
 
     /// `instanceAgents`: the order to send the chosen ones in. No label: Hermes keeps the one it has.
     func request(instanceAgents: [String]) -> VaultSaveRequest? {
-        guard ready, let origin else { return nil }
+        guard ready else { return nil }
         let chosen = instanceAgents.filter(agents.contains) + agents.subtracting(instanceAgents).sorted()
-        return VaultSaveRequest(refs: original?.refs, website: origin,
+        // As typed: an exact sign-in page is where Hermes looks first. It keeps only the site.
+        return VaultSaveRequest(refs: original?.refs, website: VaultList.sent(website),
                                 username: username.trimmingCharacters(in: .whitespacesAndNewlines),
                                 password: password.isEmpty ? nil : password, agents: chosen)
     }
@@ -207,11 +208,12 @@ final class VaultModel: ObservableObject {
         if let same = items?.first(where: { $0.id == item.id }) { return same }
         guard item.isLogin else { return nil }
         let logins = items?.filter { $0.isLogin && $0.username == item.username } ?? []
+        let suggested = item.check?.website.flatMap(VaultList.origin), mine = item.website.flatMap(VaultList.origin)
         return logins.first { !Set($0.refs).isDisjoint(with: item.refs) }
             ?? logins.first { $0.website == item.website }
             ?? logins.first {
-                $0.website == item.check?.website && item.check?.website != nil
-                    || item.website != nil && $0.check?.entered.flatMap(VaultList.origin) == item.website
+                suggested != nil && $0.website.flatMap(VaultList.origin) == suggested
+                    || mine != nil && $0.check?.entered.flatMap(VaultList.origin) == mine
             }
     }
 

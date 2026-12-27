@@ -3,6 +3,7 @@ import Foundation
 /// What the Vault shows and in which order, and its words: pure, so it can be tested.
 enum VaultList {
     /// The website as it's kept: "https://host[:port]", from whatever was typed or pasted. nil: not one.
+    /// The host is always plain ASCII ("xn--…" for another alphabet), so a lookalike can't pass for the real one.
     static func origin(_ typed: String) -> String? {
         var text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !text.contains(where: \.isWhitespace) else { return nil }
@@ -10,7 +11,8 @@ enum VaultList {
         if !hasScheme { text = "https://" + text }
         guard let parts = URLComponents(string: text), let scheme = parts.scheme?.lowercased(),
               scheme == "https" || scheme == "http", parts.user == nil, parts.password == nil,
-              let host = parts.host?.lowercased(), !host.isEmpty,
+              // Not `host`: it turns "xn--pple-43d.com" back into something that reads as apple.com.
+              let host = parts.encodedHost?.lowercased(), isPlain(host),
               hasScheme || parts.port != nil || host.contains(".") || host == "localhost"
         else { return nil }
         // The usual port goes unsaid, as Hermes keeps it.
@@ -18,9 +20,47 @@ enum VaultList {
         return scheme + "://" + host + (port.map { ":\($0)" } ?? "")
     }
 
+    /// Letters, digits, "-", "." and "_", or a bracketed IPv6 address. Anything else (such as "%D0%B0", which
+    /// stands for a letter of another alphabet) isn't a website.
+    private static func isPlain(_ host: String) -> Bool {
+        if host.hasPrefix("["), host.hasSuffix("]") {
+            return host.dropFirst().dropLast().allSatisfy { $0.isASCII && ($0.isHexDigit || $0 == ":" || $0 == ".") }
+        }
+        return !host.isEmpty && host.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "-._".contains($0)) }
+    }
+
+    /// A website as it may be shown or copied: never a letter of another alphabet in it.
+    static func ascii(_ website: String) -> String {
+        origin(website) ?? website.addingPercentEncoding(withAllowedCharacters: printableASCII) ?? ""
+    }
+
+    private static let printableASCII = CharacterSet(charactersIn: Unicode.Scalar(UInt8(0x21))...Unicode.Scalar(UInt8(0x7E)))
+
     /// The website without "https://" ("http://" stays, to be seen).
     static func address(_ website: String) -> String {
-        website.hasPrefix("https://") ? String(website.dropFirst(8)) : website
+        let shown = ascii(website)
+        return shown.hasPrefix("https://") ? String(shown.dropFirst(8)) : shown
+    }
+
+    /// What was typed, as it's sent: untouched, so that exact page is looked at, except that letters of another
+    /// alphabet go in their ASCII form.
+    static func sent(_ typed: String) -> String {
+        let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.allSatisfy(\.isASCII) else { return text }
+        let hasScheme = text.contains("://")
+        guard let rebuilt = URLComponents(string: hasScheme ? text : "https://" + text)?.string else { return "" }
+        return hasScheme ? rebuilt : String(rebuilt.dropFirst(8))
+    }
+
+    /// The ASCII form of a typed address whose site has letters of another alphabet, to be said before saving.
+    static func otherAlphabet(_ typed: String) -> String? {
+        guard !typed.allSatisfy(\.isASCII), let website = origin(typed), website.contains("xn--") else { return nil }
+        return address(website)
+    }
+
+    /// The website on a login card: where the password would be typed.
+    static func cardSite(_ card: PromptCard) -> String {
+        address(card.website ?? card.site ?? "")
     }
 
     static func title(_ item: VaultItem) -> String {
@@ -56,8 +96,12 @@ enum VaultList {
     }
 
     private static func matches(_ item: VaultItem, _ query: String, _ agentName: (String) -> String) -> Bool {
-        LKModelText.matches(query, in: [title(item), item.website, item.username, item.label, kind(item.kind)]
-                            + item.agents.map(agentName))
+        let fields = [title(item), item.website.map(ascii), item.username, item.label, kind(item.kind)]
+            + item.agents.map(agentName)
+        if LKModelText.matches(query, in: fields) { return true }
+        // An address typed in its own alphabet finds its ASCII form.
+        guard !query.allSatisfy(\.isASCII), let website = origin(query) else { return false }
+        return LKModelText.matches(address(website), in: fields)
     }
 
     private static func sorted(_ items: [VaultItem]) -> [VaultItem] {
@@ -85,7 +129,7 @@ enum VaultList {
         case "found": return .found(entered: check.entered.flatMap { $0.isEmpty ? nil : address($0) })
         case "confirmed": return .confirmed
         case "ask":
-            guard let website = check.website.flatMap(origin), website != item.website else { return nil }
+            guard let website = check.website.flatMap(origin), website != item.website.flatMap(origin) else { return nil }
             return .ask(website)
         case "not_found": return .notFound
         default: return nil

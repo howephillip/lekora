@@ -884,6 +884,8 @@ enum HomeFeed {
         guard let last = client.timeline.entries(for: group.key).last(where: { $0.role != .system }) else { return nil }
         var preview = LKChatText.preview(last.text)
         if preview.isEmpty, let files = last.files { preview = LKFileText.preview(files) }
+        // A login card's words name its website: said here in the same plain form as on the card.
+        if let card = last.card, card.kind == .login { preview = "Needs your login for " + VaultList.cardSite(card) }
         if last.role == .user {
             preview = "You: " + preview
         } else if let speaker = last.speaker {

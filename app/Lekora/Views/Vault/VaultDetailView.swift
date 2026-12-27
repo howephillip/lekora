@@ -182,7 +182,7 @@ struct VaultDetailView: View {
         LKRowsCard {
             if let website = item.website, !website.isEmpty {
                 row("Website", VaultList.address(website)) {
-                    LKPillButton("Copy", systemImage: "doc.on.doc") { copy(website, "Website") }
+                    LKPillButton("Copy", systemImage: "doc.on.doc") { copy(VaultList.ascii(website), "Website") }
                         .accessibilityLabel("Copy website")
                 }
             }

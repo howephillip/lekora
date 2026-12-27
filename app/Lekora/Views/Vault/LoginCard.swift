@@ -115,7 +115,7 @@ struct LKLoginCard: View {
     /// The website the password would go into, and a warning when the connection to it isn't private.
     /// Never cut short: its end is the only way to tell the real page from a lookalike.
     private var website: some View {
-        let site = card.site ?? card.website ?? ""
+        let site = VaultList.cardSite(card)
         return VStack(alignment: .leading, spacing: LK.Spacing.xxs) {
             Text(VaultText.wrappingAnywhere(site))
                 .font(LK.Typography.body.weight(.semibold))

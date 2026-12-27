@@ -35,6 +35,10 @@ struct VaultEditorView: View {
                     username
                     password
                 }
+                if let plain = VaultList.otherAlphabet(draft.website) {
+                    LKNotice(.warning, "This address uses letters from another alphabet. It's saved as "
+                             + VaultText.wrappingAnywhere(plain) + ".")
+                }
                 if existing != nil {
                     LKNotice(.info, "You already have this login. Saving changes its password for the agents you choose. Others keep theirs.")
                 }
@@ -152,7 +156,10 @@ struct VaultEditorView: View {
                 // Its copies changed meanwhile (or it was saved after all): the next Save is for what's there now.
                 if let original,
                    let now = model.current(of: original)
-                    ?? model.items?.first(where: { $0.isLogin && $0.website == request.website && $0.username == request.username }) {
+                    ?? model.items?.first(where: {
+                        $0.isLogin && $0.website.flatMap(VaultList.origin) == VaultList.origin(request.website)
+                            && $0.username == request.username
+                    }) {
                     model.draft?.original = now
                 }
             }
