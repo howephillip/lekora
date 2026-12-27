@@ -647,6 +647,107 @@ final class FakeHost: @unchecked Sendable {
                                         "url": "https://mcp.deepwiki.com/mcp", "auth": "none",
                                         "agents": [["profile_id": "default", "enabled": true, "tools": "all"]]]]
 
+    /// The Vault (docs/vault.md). `hasVault`: `hello.ack` says `vault: true` (false acts like an older plugin).
+    var hasVault = false
+    /// One saved item in one agent's vault, as the plugin keeps it apart.
+    struct VaultSaved {
+        var profile: String
+        var handle: String
+        var kind = "login"
+        var label = ""
+        var website: String? = nil
+        var username: String? = nil
+        var password = ""
+    }
+    var vaultSaved: [VaultSaved] = []
+    var vaultUnreadable: [String] = []
+    /// Refuses the next vault request with this (code, reason).
+    var vaultRefusal: (code: String, reason: String)?
+    private var vaultHandles = 0
+
+    /// Logins with the same website and user name are one entry across agents; cards and addresses one each.
+    private func vaultEntries() -> [[String: Any]] {
+        var order: [String] = []
+        var groups: [String: [VaultSaved]] = [:]
+        for saved in vaultSaved where !vaultUnreadable.contains(saved.profile) {
+            let key = saved.kind == "login" ? "\(saved.website ?? "") \(saved.username ?? "")" : saved.profile + "/" + saved.handle
+            if groups[key] == nil { order.append(key) }
+            groups[key, default: []].append(saved)
+        }
+        return order.map { key in
+            let group = groups[key]!
+            var entry: [String: Any] = ["kind": group[0].kind, "label": group[0].label,
+                                        "refs": group.map { ["profile_id": $0.profile, "handle": $0.handle] },
+                                        "agents": group.map(\.profile)]
+            if let website = group[0].website { entry["website"] = website }
+            if let username = group[0].username { entry["username"] = username }
+            return entry
+        }
+    }
+
+    private func vaultIndices(_ data: [String: Any]) -> [Int]? {
+        let refs = data["refs"] as? [[String: Any]] ?? []
+        let found = refs.compactMap { ref in
+            vaultSaved.firstIndex { $0.profile == ref["profile_id"] as? String && $0.handle == ref["handle"] as? String }
+        }
+        return found.count == refs.count && !refs.isEmpty ? found : nil
+    }
+
+    private func answerVault(_ type: String, _ data: [String: Any], id: String?, on connection: NWConnection) {
+        if let refusal = vaultRefusal {
+            vaultRefusal = nil
+            send(error: refusal.code, reason: refusal.reason, id: id, on: connection, close: false)
+            return
+        }
+        func gone() { send(error: "NOT_FOUND", reason: "That has changed or been removed. Refresh and try again.",
+                           id: id, on: connection, close: false) }
+        switch type {
+        case "vault.list":
+            send(type: "vault.list.result", id: id, data: ["items": vaultEntries(), "unreadable": vaultUnreadable], on: connection)
+        case "vault.reveal":
+            guard let found = vaultIndices(data) else { return gone() }
+            let passwords = found.map { vaultSaved[$0].password }
+            send(type: "vault.reveal.result", id: id,
+                 data: ["password": passwords[0], "differs": passwords.contains { $0 != passwords[0] }], on: connection)
+        case "vault.save":
+            var old: [Int] = []
+            if data["refs"] != nil {
+                guard let found = vaultIndices(data) else { return gone() }
+                old = found
+            }
+            var website = data["website"] as? String ?? ""
+            if !website.contains("://") { website = "https://" + website }
+            let username = data["username"] as? String ?? ""
+            let agents = data["agents"] as? [String] ?? []
+            guard !agents.isEmpty, let password = data["password"] as? String ?? old.first.map({ vaultSaved[$0].password }) else {
+                return send(error: "INVALID_REQUEST", reason: "Choose at least one agent", id: id, on: connection, close: false)
+            }
+            // With no password on a change, each agent keeps its own.
+            let typed = data["password"] as? String
+            let before = old.map { vaultSaved[$0] }
+            let label = before.first?.label ?? website
+            let going = Set(before.map { $0.profile + "/" + $0.handle })
+            vaultSaved.removeAll {
+                going.contains($0.profile + "/" + $0.handle)
+                    || agents.contains($0.profile) && $0.website == website && $0.username == username
+            }
+            for agent in agents {
+                vaultHandles += 1
+                vaultSaved.append(VaultSaved(profile: agent, handle: "new\(vaultHandles)", label: label, website: website,
+                                             username: username,
+                                             password: typed ?? before.first { $0.profile == agent }?.password ?? password))
+            }
+            let item = vaultEntries().first { $0["website"] as? String == website && $0["username"] as? String == username }
+            send(type: "vault.save.result", id: id, data: ["item": item ?? [:]], on: connection)
+        case "vault.remove":
+            guard let found = vaultIndices(data) else { return gone() }
+            for index in found.sorted(by: >) { vaultSaved.remove(at: index) }
+            send(type: "vault.remove.result", id: id, data: ["removed": found.count], on: connection)
+        default:
+            break
+        }
+    }
+
     /// An older plugin: a sign-in it has finished is forgotten, so handing it over again is refused.
     var forgetsSignIns = false
 
@@ -1055,6 +1156,7 @@ final class FakeHost: @unchecked Sendable {
             if let statusUpdates { ack["status_updates"] = statusUpdates }
             if let continuityAllowed { ack["continuity_allowed"] = continuityAllowed }
             if let agentsChanging { ack["profile_op_running"] = agentsChanging }
+            if hasVault { ack["vault"] = true }
             send(type: "hello.ack", id: id, data: ack, on: connection)
             for (sent, event) in replay.enumerated() {
                 if let cutsReplayAfter, sent == cutsReplayAfter {
@@ -1260,6 +1362,9 @@ final class FakeHost: @unchecked Sendable {
             liveAudioReceived += 1
         case "live.stop":
             send(type: "live.stop.result", id: id, data: ["stopped": true], on: connection)
+        case "vault.list", "vault.reveal", "vault.save", "vault.remove":
+            answerVault(message["type"] as? String ?? "", data, id: id, on: connection)
+
         case "mcp.all":
             send(type: "mcp.all.result", id: id, data: ["servers": mcpServers], on: connection)
         case "mcp.registry.search":

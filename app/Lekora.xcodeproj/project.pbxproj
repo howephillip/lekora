@@ -69,6 +69,7 @@
 		B0A2D91ECE5100000000002A /* LKAgentPieces.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A2D91ECE5100000000002B /* LKAgentPieces.swift */; };
 		B0A2D91ECE5100000000003A /* SchedulePieces.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A2D91ECE5100000000003B /* SchedulePieces.swift */; };
 		B0A2D91ECE5100000000004A /* McpTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A2D91ECE5100000000004B /* McpTests.swift */; };
+		LKVAULT00000000000000003 /* VaultTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKVAULT00000000000000002 /* VaultTests.swift */; };
 		B0ACE9A7BEB7822C61C1035E /* PastChatsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59A6CFAA585C8D76A5F8E36A /* PastChatsTests.swift */; };
 		B29C03F457A769802A61497D /* ChatSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B4C842A13935CD6B9F443EA /* ChatSettingsView.swift */; };
 		D71E6C3A8DC1FE064AA187CD /* VoiceOptionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A373C17B76C99D348CEAF7F8 /* VoiceOptionsView.swift */; };
@@ -191,6 +192,7 @@
 		B0A2D91ECE5100000000002B /* LKAgentPieces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LKAgentPieces.swift; sourceTree = "<group>"; };
 		B0A2D91ECE5100000000003B /* SchedulePieces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SchedulePieces.swift; sourceTree = "<group>"; };
 		B0A2D91ECE5100000000004B /* McpTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = McpTests.swift; sourceTree = "<group>"; };
+		LKVAULT00000000000000002 /* VaultTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultTests.swift; sourceTree = "<group>"; };
 		B8596CF7B9B0B12CD2C7E000 /* PinnedTLS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PinnedTLS.swift; sourceTree = "<group>"; };
 		C292BB4A537414C1AF0F3FE9 /* HandsFreeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandsFreeTests.swift; sourceTree = "<group>"; };
 		C4557323F3DDFDA017577B12 /* SchedulesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SchedulesView.swift; sourceTree = "<group>"; };
@@ -221,6 +223,11 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
+		LKVAULT00000000000000001 /* Vault */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Vault;
+			sourceTree = "<group>";
+		};
 		CD269D6B30B1BAD50012AFBC /* Analytics */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = Analytics;
@@ -403,6 +410,7 @@
 				CD269D6E30B1BB090012AFBC /* AnalyticsTests.swift */,
 				CD269D7330B378210012AFBC /* SkillsTests.swift */,
 				B0A2D91ECE5100000000004B /* McpTests.swift */,
+				LKVAULT00000000000000002 /* VaultTests.swift */,
 				LKFILES00000000000000002 /* Files */,
 			);
 			path = LekoraTests;
@@ -467,6 +475,7 @@
 				CD269D7530B3A4120012AFBC /* MCP */,
 				CD269D7E30B40D590012AFBC /* Calls */,
 				LKFILES00000000000000001 /* Files */,
+				LKVAULT00000000000000001 /* Vault */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -514,6 +523,7 @@
 				CD269D7E30B40D590012AFBC /* Calls */,
 				LKFILES00000000000000001 /* Files */,
 				LKRES0000000000000000001 /* Resources */,
+				LKVAULT00000000000000001 /* Vault */,
 			);
 			name = Lekora;
 			packageProductDependencies = (
@@ -658,6 +668,7 @@
 				D9BE1AE3B4D610F942E48436 /* ChatSettingsTests.swift in Sources */,
 				CD269D7430B378210012AFBC /* SkillsTests.swift in Sources */,
 				B0A2D91ECE5100000000004A /* McpTests.swift in Sources */,
+				LKVAULT00000000000000003 /* VaultTests.swift in Sources */,
 				C40CC13DF8F92D779F8E1154 /* ChatTimelineTests.swift in Sources */,
 				1363F40BBFF1057B9703C171 /* CodeHighlighterTests.swift in Sources */,
 				674B661760762BB5D7C652D8 /* CopyPasteTests.swift in Sources */,

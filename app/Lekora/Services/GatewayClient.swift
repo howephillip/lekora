@@ -40,6 +40,8 @@ public final class GatewayClient: ObservableObject {
     /// Each chat's Status Updates setting, "minimal" (the default) or "all" (docs/status-updates.md).
     /// Kept on the instance; the phone hides notices by it.
     @Published public private(set) var statusUpdates: [String: String] = [:]
+    /// This Hermes has a vault (`hello.ack`, docs/vault.md): the side menu shows it.
+    @Published public private(set) var hasVault = false
     /// Agents whose older messages are being fetched right now.
     @Published public private(set) var loadingOlder: Set<String> = []
     /// True while the chat is on screen with the app in front: new messages count as read.
@@ -1307,6 +1309,27 @@ public final class GatewayClient: ObservableObject {
                           data: CallModelData(model: model, provider: provider), reply: CallModelData.self, timeout: 30)
     }
 
+    // MARK: - Vault (docs/vault.md, protocol.md §31)
+    // Nothing here is kept: each answer goes to the Vault screen that asked, never to this phone's cache.
+
+    func vaultList() async throws -> VaultListData {
+        try await request(type: "vault.list", data: EmptyData(), reply: VaultListData.self, timeout: 30)
+    }
+
+    /// The password itself: only when you tap Show or Copy.
+    func vaultReveal(_ refs: [VaultRef]) async throws -> VaultSecret {
+        try await request(type: "vault.reveal", data: VaultRefsRequest(refs: refs), reply: VaultSecret.self, timeout: 30)
+    }
+
+    func vaultSave(_ save: VaultSaveRequest) async throws -> VaultItem {
+        try await request(type: "vault.save", data: save, reply: VaultSaveResult.self, timeout: 60).item
+    }
+
+    @discardableResult
+    func vaultRemove(_ refs: [VaultRef]) async throws -> Int {
+        try await request(type: "vault.remove", data: VaultRefsRequest(refs: refs), reply: VaultRemoveResult.self, timeout: 60).removed
+    }
+
     // MARK: - MCP servers (docs/mcp.md)
 
     public func mcpServers() async throws -> [McpServer] {
@@ -1697,6 +1720,7 @@ public final class GatewayClient: ObservableObject {
             }
             if let allowed = ack.continuity_allowed { continuityAllowed = allowed }
             fillsInTimes = ack.message_times == true
+            hasVault = ack.vault == true
             agentActivity = [:]
             let activeName = activeProfile?.name ?? ack.profiles.first?.name ?? "Hermes Agent"
             state = .connected(instanceName: ack.instance_name, profileName: activeName)
@@ -1868,6 +1892,7 @@ public final class GatewayClient: ObservableObject {
         readMarkers = [:]
         hostTracksRead = false
         statusUpdates = [:]
+        hasVault = false
         activeProfileId = "default"
         setupDraft = nil
         lateAgents = []

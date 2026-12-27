@@ -14,9 +14,10 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import tempfile
 import threading
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Protocol
@@ -111,10 +112,20 @@ class _Saved:
     label: str
     website: Optional[str]
     username: Optional[str]
+    order: tuple = field(default=("", 0), compare=False)  # when it was saved, then its place in the vault
 
     @property
     def ref(self) -> dict:
         return {"profile_id": self.profile_id, "handle": self.handle}
+
+
+def _newest_first(items: Iterable[_Saved]) -> list[_Saved]:
+    """An agent can have the same login twice (Hermes appends): the newest is the one that counts."""
+    return sorted(items, key=lambda s: s.order, reverse=True)
+
+
+def _is_login_for(item: _Saved, keys: set) -> bool:
+    return item.kind == "login" and bool(item.website and item.username) and (item.website, item.username) in keys
 
 
 class Vault:
@@ -142,12 +153,13 @@ class Vault:
         if not (self._folder(profile_id) / VAULT_FILE).exists():
             return []
         out = []
-        for m in self._store(profile_id).list_items():
+        for place, m in enumerate(self._store(profile_id).list_items()):
             if m.kind not in KINDS or not m.id:
                 continue
             login = m.kind == "login"
             out.append(_Saved(profile_id, str(m.id), m.kind, str(m.label or ""), str(m.origin) if m.origin else None,
-                              str(m.identifier) if login and m.identifier else None))
+                              str(m.identifier) if login and m.identifier else None,
+                              (str(getattr(m, "created_at", "") or ""), place)))
         return out
 
     def _read(self, profile_id: str) -> Optional[list[_Saved]]:
@@ -167,14 +179,22 @@ class Vault:
                 found[profile_id] = items
         return found, unreadable
 
+    def _names(self, profile_ids: Iterable[str]) -> str:
+        return ", ".join(self._name_of(p) for p in dict.fromkeys(profile_ids))
+
+    def _closed(self, profile_ids: Iterable[str]) -> VaultProblem:
+        return VaultProblem("VAULT_FAILED", f"Couldn't open {self._names(profile_ids)}'s vault. Nothing was changed.")
+
     def _must_read(self, profile_id: str) -> list[_Saved]:
         items = self._read(profile_id)
         if items is None:
-            raise VaultProblem("VAULT_FAILED", f"Couldn't open {self._name_of(profile_id)}'s vault. Nothing was changed.")
+            raise self._closed([profile_id])
         return items
 
     @staticmethod
     def _entry(saved: list[_Saved]) -> dict:
+        saved = [s for pid in dict.fromkeys(x.profile_id for x in saved)
+                 for s in _newest_first(x for x in saved if x.profile_id == pid)]
         first = saved[0]
         entry: dict[str, Any] = {"kind": first.kind, "label": first.label}
         if first.website:
@@ -217,12 +237,12 @@ class Vault:
             out.append((self._agent(ref.get("profile_id"), known), ref["handle"]))
         return list(dict.fromkeys(out))
 
-    def _referred(self, refs: list[tuple[str, str]]) -> list[_Saved]:
+    @staticmethod
+    def _referred(refs: list[tuple[str, str]], held: dict) -> list[_Saved]:
         """The saved items the phone named, in its order; all of them or NOT_FOUND."""
-        read = {pid: {s.handle: s for s in self._must_read(pid)} for pid in dict.fromkeys(p for p, _ in refs)}
         out = []
         for profile_id, handle in refs:
-            saved = read[profile_id].get(handle)
+            saved = next((s for s in held[profile_id] if s.handle == handle), None)
             if saved is None:
                 raise VaultProblem("NOT_FOUND", "That has changed or been removed. Refresh and try again.")
             out.append(saved)
@@ -272,15 +292,21 @@ class Vault:
             return {k: str(secret[k]) for k in ("password", "otp_secret") if secret.get(k)}
         except Exception as exc:
             log.warning("Lekora: couldn't open a login in %s's vault: %s", saved.profile_id, _what(exc))
-            raise VaultProblem("VAULT_FAILED",
-                               f"Couldn't open {self._name_of(saved.profile_id)}'s vault. Nothing was changed.") from None
+            raise self._closed([saved.profile_id]) from None
 
     def reveal(self, refs: Any) -> dict:
+        named = self._refs(refs)
         with self._lock:
-            saved = self._referred(self._refs(refs))
+            held = {pid: self._must_read(pid) for pid in dict.fromkeys(p for p, _ in named)}
+            saved = self._referred(named, held)
             if any(s.kind != "login" for s in saved):
                 raise VaultProblem("INVALID_REQUEST", "Only a login's password can be shown")
-            passwords = [self._secret(s).get("password", "") for s in saved]
+            shown = []  # each agent's newest copy, in the order the phone named the agents
+            for profile_id, items in held.items():
+                keys = {(s.website, s.username) for s in saved if s.profile_id == profile_id}
+                copies = [s for s in items if _is_login_for(s, keys)] or [s for s in saved if s.profile_id == profile_id]
+                shown.append(_newest_first(copies)[0])
+            passwords = [self._secret(s).get("password", "") for s in shown]
         if not passwords[0]:
             raise VaultProblem("VAULT_FAILED", "That login has no password saved")
         return {"password": passwords[0], "differs": any(p != passwords[0] for p in passwords)}
@@ -299,10 +325,17 @@ class Vault:
             os.chmod(folder, 0o700)
 
         def write(target: Path) -> None:
-            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "wb") as out:
-                out.write(data)
-            os.chmod(target, 0o600)
+            # Whole or not at all: a crash mustn't leave half a copy (the original is never written again).
+            fd, part = tempfile.mkstemp(prefix=".part-", dir=folder)  # made 0600
+            try:
+                with os.fdopen(fd, "wb") as out:
+                    out.write(data)
+                    out.flush()
+                    os.fsync(out.fileno())
+                os.chmod(part, 0o600)
+                os.replace(part, target)
+            finally:
+                Path(part).unlink(missing_ok=True)
 
         original = folder / (VAULT_FILE + ".original")
         if not original.exists():
@@ -350,38 +383,53 @@ class Vault:
         label = label.strip() if label else ""
 
         with self._lock:
-            entry = self._referred(named) if named else []
+            found = {pid: self._read(pid) for pid in self._profiles()}  # None: couldn't be opened
+            closed = [pid for pid in targets if found.get(pid) is None]
+            if closed:
+                raise self._closed(closed)
+            # An agent that's losing it and can't be opened now doesn't hold up the others; it's said below.
+            unseen = [pid for pid in dict.fromkeys(p for p, _ in named) if found.get(pid) is None]
+            visible = [ref for ref in named if ref[0] not in unseen]
+            if named and not visible:
+                raise self._closed(unseen)
+            entry = self._referred(visible, found)
             if any(s.kind != "login" for s in entry):
                 raise VaultProblem("INVALID_REQUEST", "Only logins can be changed")
-            held = {pid: self._must_read(pid) for pid in dict.fromkeys(targets + [s.profile_id for s in entry])}
-            if entry:  # every copy of the entry being changed, also one the phone didn't know about yet
+            everything = [s for items in found.values() if items for s in items]
+            if entry:
                 was = {(s.website, s.username) for s in entry}
-                for profile_id in self._profiles():
-                    for s in held.get(profile_id) or self._read(profile_id) or []:
-                        if s.kind == "login" and (s.website, s.username) in was and s not in entry:
-                            entry.append(s)
+                if len(was) > 1:
+                    raise VaultProblem("INVALID_REQUEST", "Change one login at a time")
+                if (website, username) not in was and any(_is_login_for(s, {(website, username)}) for s in everything):
+                    raise VaultProblem("INVALID_REQUEST",
+                                       "That login is already saved. Change or remove that one instead.")
+                # Every copy of the entry being changed, also one the phone didn't know about yet.
+                entry += [s for s in everything if _is_login_for(s, was) and s not in entry]
 
-            # What each agent has of it now: the entry, then any login already saved for the new address.
+            # What each agent has of it now; when adding, a login already saved for that address is replaced.
             old: dict[str, list[_Saved]] = {}
-            for s in entry + [s for pid in targets for s in held[pid]
-                              if s.kind == "login" and (s.website, s.username) == (website, username)]:
-                if s not in old.setdefault(s.profile_id, []):
-                    old[s.profile_id].append(s)
+            for s in entry or [s for pid in targets for s in found[pid] if _is_login_for(s, {(website, username)})]:
+                old.setdefault(s.profile_id, []).append(s)
+            old = {pid: _newest_first(items) for pid, items in old.items()}
             secrets = {(s.profile_id, s.handle): self._secret(s) for items in old.values() for s in items}
-            first = entry[0] if entry else None
+
+            def code_key(items: Iterable[_Saved]) -> Optional[str]:
+                return next((secrets[(s.profile_id, s.handle)]["otp_secret"] for s in items
+                             if "otp_secret" in secrets[(s.profile_id, s.handle)]), None)
+
+            first = old[entry[0].profile_id][0] if entry else None  # the one the app shows
             first_secret = secrets[(first.profile_id, first.handle)] if first else {}
-            shared_otp = next((secrets[(s.profile_id, s.handle)]["otp_secret"] for s in entry
-                               if "otp_secret" in secrets[(s.profile_id, s.handle)]), None)
+            shared_otp = code_key(s for items in old.values() for s in items)
 
             adds: list[tuple[str, str, dict]] = []      # (agent, label, secret)
             removes: list[tuple[str, str]] = []
             for profile_id in targets:
-                mine = old.get(profile_id, [])
+                mine = old.get(profile_id, [])  # newest first
                 current = secrets[(mine[0].profile_id, mine[0].handle)] if mine else {}
                 new_password = password or current.get("password") or first_secret.get("password")
                 if not new_password:
                     raise VaultProblem("INVALID_REQUEST", "Enter a password")
-                otp = current.get("otp_secret") or shared_otp
+                otp = code_key(mine) or shared_otp  # also from an older copy: the newest may have none
                 name = label or self._label(mine[0] if mine else first, website)
                 same = next((s for s in mine if (s.website, s.username, s.label) == (website, username, name)
                              and secrets[(profile_id, s.handle)].get("password") == new_password
@@ -397,14 +445,16 @@ class Vault:
 
             changed = list(dict.fromkeys([a[0] for a in adds] + [r[0] for r in removes]))
             self._backup_all(changed)
-            self._add_all(adds, website)
+            self._add_all(adds, website, had=set(old))
             left = [pid for pid, handle in removes if self._remove_one(pid, handle) is None]
             if changed:
                 log.info("Lekora: a login was saved (vaults changed: %s; backed up first)", ", ".join(changed))
             if left:
-                names = ", ".join(self._name_of(p) for p in dict.fromkeys(left))
-                raise VaultProblem("VAULT_FAILED", f"Saved, but the old copy couldn't be removed for {names}. "
+                raise VaultProblem("VAULT_FAILED", f"Saved, but the old copy couldn't be removed for {self._names(left)}. "
                                                    "Refresh to see what's there.")
+            if unseen:
+                raise VaultProblem("VAULT_FAILED", f"Saved, but {self._names(unseen)}'s vault couldn't be opened, so it "
+                                                   "may still have the old login.")
             found, _ = self._everyone()
         saved = [s for items in found.values() for s in items
                  if s.kind == "login" and (s.website, s.username) == (website, username)]
@@ -420,7 +470,7 @@ class Vault:
             return _host(website)
         return before.label
 
-    def _add_all(self, adds: list[tuple[str, str, dict]], website: str) -> None:
+    def _add_all(self, adds: list[tuple[str, str, dict]], website: str, had: set) -> None:
         """Every new copy, or none: a failure takes back the ones already added, and the old ones stay."""
         added: list[tuple[str, str]] = []
         for profile_id, label, secret in adds:
@@ -428,25 +478,41 @@ class Vault:
                 added.append((profile_id, self._store(profile_id).add_item("login", label, secret, origin=website).id))
             except Exception as exc:
                 log.error("Lekora: couldn't save a login to %s's vault: %s", profile_id, _what(exc))
-                for done in added:
-                    self._remove_one(*done)
-                raise VaultProblem("VAULT_FAILED", f"Couldn't save to {self._name_of(profile_id)}'s vault. "
-                                                   "Nothing was changed.") from None
+                stuck = [pid for pid, handle in added if self._remove_one(pid, handle) is None]
+                said = f"Couldn't save to {self._name_of(profile_id)}'s vault."
+                if not stuck:
+                    raise VaultProblem("VAULT_FAILED", f"{said} Nothing was changed.") from None
+                both = [pid for pid in stuck if pid in had]
+                new = [pid for pid in stuck if pid not in had]
+                if both:
+                    said += f" {self._names(both)} may now have both the old login and the new one."
+                if new:
+                    said += f" {self._names(new)} may now have the new login."
+                raise VaultProblem("VAULT_FAILED", f"{said} Refresh to see what's there.") from None
 
     def remove(self, refs: Any) -> dict:
+        """What ``refs`` name. A login goes wherever it's saved, also a copy the phone didn't know about yet."""
         named = self._refs(refs)
         with self._lock:
-            there = {pid: {s.handle for s in self._must_read(pid)} for pid in dict.fromkeys(p for p, _ in named)}
-            going = [(pid, handle) for pid, handle in named if handle in there[pid]]
+            found = {pid: self._read(pid) for pid in self._profiles()}  # None: couldn't be opened
+            unseen = [pid for pid in dict.fromkeys(p for p, _ in named) if found.get(pid) is None]
+            going = [s for pid, handle in named for s in found.get(pid) or [] if s.handle == handle]
             if not going:
+                if unseen:
+                    raise self._closed(unseen)
                 raise VaultProblem("NOT_FOUND", "That has already been removed")
-            changed = list(dict.fromkeys(pid for pid, _ in going))
+            keys = {(s.website, s.username) for s in going if s.kind == "login"}
+            going += [s for items in found.values() if items for s in items
+                      if _is_login_for(s, keys) and s not in going]
+            changed = list(dict.fromkeys(s.profile_id for s in going))
             self._backup_all(changed)
-            results = [(pid, self._remove_one(pid, handle)) for pid, handle in going]
+            results = [(s.profile_id, self._remove_one(s.profile_id, s.handle)) for s in going]
         removed = sum(1 for _, done in results if done)
         log.info("Lekora: %d vault item(s) removed (vaults changed: %s; backed up first)", removed, ", ".join(changed))
         failed = [pid for pid, done in results if done is None]
         if failed:
-            names = ", ".join(self._name_of(p) for p in dict.fromkeys(failed))
-            raise VaultProblem("VAULT_FAILED", f"Couldn't remove it for {names}. Refresh to see what's there.")
+            raise VaultProblem("VAULT_FAILED", f"Couldn't remove it for {self._names(failed)}. Refresh to see what's there.")
+        if unseen:
+            raise VaultProblem("VAULT_FAILED", f"Removed for the others, but {self._names(unseen)}'s vault couldn't be "
+                                               "opened, so it may still be there.")
         return {"removed": removed}

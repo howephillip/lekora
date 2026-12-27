@@ -143,7 +143,7 @@ public struct AgentsHomeView: View {
         }
         // A fresh title bar for each page: Home's tall one stayed, unseen, over the next page's top and took its taps.
         .id(currentPage.id)
-        // On a top-level page (Home, Board, Cron Jobs, Analytics, Skills, MCP), a swipe in from the
+        // On a top-level page (Home, Board, Cron Jobs, Analytics, Skills, MCP, Vault), a swipe in from the
         // left edge opens the menu (owner, 2026-12-23). Inside a chat the same swipe stays Back.
         .overlay(alignment: .leading) {
             if path.isEmpty && !menuOpen && shownPage != nil {
@@ -172,6 +172,7 @@ public struct AgentsHomeView: View {
                          openHome: { show(.home) },
                          openSkills: { show(.skills($0.savedHost?.instanceId)) },
                          openMcp: { show(.mcp($0.savedHost?.instanceId)) },
+                         openVault: { show(.vault($0.savedHost?.instanceId)) },
                          current: currentPage,
                          openYourName: { editingName = true },
                          openInstances: { showingComputers = true },
@@ -197,6 +198,7 @@ public struct AgentsHomeView: View {
                 case .analytics: AnalyticsView(gateway: client)
                 case .skills: SkillsView(gateway: client)
                 case .mcp: McpView(gateway: client)
+                case .vault: VaultView(gateway: client)
                 case .home: EmptyView()  // (no instance)
                 }
             }

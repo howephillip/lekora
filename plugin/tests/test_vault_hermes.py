@@ -101,3 +101,53 @@ def test_a_damaged_vault_is_named_and_left_alone(vault, root, caplog):
     assert err.value.code == "VAULT_FAILED" and broken.read_bytes() == b"not a vault"
     assert vault.reveal(got["items"][0]["refs"]) == {"password": PW, "differs": False}
     assert PW not in caplog.text and PW2 not in caplog.text
+
+
+def add(folder, username="dana", password=PW, **secret):
+    VaultStore(base_dir=folder).add_item("login", "example.com", {"identifier_type": "username", "identifier": username,
+                                                                  "password": password, **secret},
+                                         origin="https://example.com")
+
+
+def held(folder):
+    store = VaultStore(base_dir=folder)
+    return {m.identifier: store.resolve_secret(m.id) for m in store.list_items()}
+
+
+def test_the_newest_of_two_copies_counts_and_keeps_the_code_key(vault, root):
+    add(root / "vault", otp_secret=SEED)
+    add(root / "vault", password=PW2)
+    entry = vault.list()["items"][0]
+    assert vault.reveal(entry["refs"]) == {"password": PW2, "differs": False}
+    vault.save(entry["refs"], "example.com", "dana", None, None, ["default"])
+    assert len(VaultStore(base_dir=root / "vault").list_items()) == 1
+    assert held(root / "vault") == {"dana": {"password": PW2, "otp_secret": SEED}}
+
+
+def test_another_logins_address_is_refused_and_adding_again_keeps_its_key(vault, root):
+    add(root / "vault", username="a")
+    add(root / "vault", username="b", otp_secret=SEED)
+    a = vault.list()["items"][0]
+    with pytest.raises(VaultProblem) as err:
+        vault.save(a["refs"], "example.com", "b", None, None, ["default"])
+    assert err.value.code == "INVALID_REQUEST"
+    vault.save(None, "example.com", "b", PW2, None, ["default"])
+    assert held(root / "vault") == {"a": {"password": PW}, "b": {"password": PW2, "otp_secret": SEED}}
+
+
+def test_removing_sweeps_copies_saved_since(vault, home, root):
+    add(root / "vault")
+    entry = vault.list()["items"][0]
+    add(home("scout") / "vault")
+    assert vault.remove(entry["refs"]) == {"removed": 2} and vault.list()["items"] == []
+    assert not list((root / "lekora-backups" / "vault").rglob(".part-*"))
+
+
+def test_an_unreadable_vault_doesnt_stop_removing_from_the_others(vault, home, root):
+    add(root / "vault")
+    add(home("scout") / "vault")
+    entry = vault.list()["items"][0]
+    (home("scout") / "vault" / "vault.json.enc").write_bytes(b"not a vault")
+    with pytest.raises(VaultProblem) as err:
+        vault.remove(entry["refs"])
+    assert "may still be there" in err.value.reason and VaultStore(base_dir=root / "vault").list_items() == []

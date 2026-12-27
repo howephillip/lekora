@@ -6,6 +6,7 @@ import json
 import logging
 import stat
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -45,7 +46,7 @@ class FakeStore:
             raise RuntimeError(f"disk full while writing {secret}")  # words that quote the secret
         secret = dict(secret)
         record = {"id": "vault_" + uuid.uuid4().hex[:12], "kind": kind, "label": label.strip(), "origin": origin,
-                  "identifier": None, "identifier_type": None}
+                  "identifier": None, "identifier_type": None, "created_at": datetime.now(timezone.utc).isoformat()}
         assert record["label"], "label is required"
         if kind == "login":
             assert origin and secret["password"] and secret["identifier"]
@@ -322,15 +323,6 @@ def test_changing_takes_every_copy_even_one_the_phone_missed(vault, backend, hom
     assert saved(backend, home, "scout") == {}
 
 
-def test_changing_into_another_login_leaves_one(vault, backend, home):
-    put(backend, home, "default", username="a@example.com")
-    put(backend, home, "default", username="b@example.com", password=PW2)
-    a = vault.list()["items"][0]
-    save(vault, refs=a["refs"], username="b@example.com")
-    assert saved(backend, home, "default") == {("https://example.com", "b@example.com"): PW}
-    assert len(secrets_of(backend, home, "default")) == 1
-
-
 def test_a_stale_or_odd_entry_changes_nothing(vault, backend, home):
     item = save(vault, password=PW)
     card = backend.open(home("default") / "vault").add_item("payment", "Card", {"card_number": "0000"}).id
@@ -370,6 +362,85 @@ def test_an_unreadable_vault_stops_a_change(vault, backend, home):
     save(vault, refs=item["refs"], password=PW2)  # one that doesn't involve that agent still works
 
 
+# ---- two copies, another login's address, an unreadable vault ------------------------------
+
+def test_an_agents_newest_copy_is_the_one_that_counts(vault, backend, home):
+    put(backend, home, "default")
+    put(backend, home, "default", password=PW2)  # saved again by the agent: Hermes appends
+    entry = vault.list()["items"][0]
+    assert vault.reveal(entry["refs"]) == {"password": PW2, "differs": False}
+    assert vault.reveal(entry["refs"][::-1]) == {"password": PW2, "differs": False}
+    changed = save(vault, refs=entry["refs"], agents=["default", "scout"])
+    key = ("https://example.com", "dana@example.com")
+    assert saved(backend, home, "default") == {key: PW2} and saved(backend, home, "scout") == {key: PW2}
+    assert len(secrets_of(backend, home, "default")) == 1 and len(changed["refs"]) == 2
+
+
+def test_a_code_key_only_an_older_copy_has_is_kept(vault, backend, home):
+    put(backend, home, "default", otp_secret="JBSWY3DPEHPK3PXP")
+    put(backend, home, "default", password=PW2)
+    save(vault, refs=vault.list()["items"][0]["refs"])
+    assert secrets_of(backend, home, "default") == [{"password": PW2, "otp_secret": "JBSWY3DPEHPK3PXP"}]
+
+
+@pytest.mark.parametrize("holder", ["default", "juniper"])
+def test_a_login_cant_be_changed_into_one_already_saved(vault, backend, home, holder):
+    put(backend, home, "default", username="a@example.com")
+    put(backend, home, holder, username="b@example.com", password=PW2, otp_secret="JBSWY3DPEHPK3PXP")
+    a = vault.list()["items"][0]
+    backend.log.clear()
+    err = refused(lambda: save(vault, refs=a["refs"], username="b@example.com"), "INVALID_REQUEST")
+    assert err.reason == "That login is already saved. Change or remove that one instead."
+    assert backend.log == [] and len(vault.list()["items"]) == 2
+
+
+def test_adding_one_again_keeps_its_code_key(vault, backend, home):
+    put(backend, home, "default", otp_secret="JBSWY3DPEHPK3PXP")
+    save(vault, password=PW2, agents=["default", "scout"])
+    for pid in ("default", "scout"):
+        assert secrets_of(backend, home, pid) == [{"password": PW2, "otp_secret": "JBSWY3DPEHPK3PXP"}]
+
+
+def test_removing_takes_every_copy_even_one_the_phone_missed(vault, backend, home):
+    put(backend, home, "default")
+    entry = vault.list()["items"][0]
+    put(backend, home, "default", password=PW2)
+    put(backend, home, "scout")
+    put(backend, home, "scout", username="other")
+    assert vault.remove(entry["refs"]) == {"removed": 3}
+    assert [(e["username"], e["agents"]) for e in vault.list()["items"]] == [("other", ["scout"])]
+
+
+def test_an_unreadable_vault_doesnt_stop_the_others_and_nothing_false_is_said(vault, backend, home):
+    item = save(vault, password=PW, agents=["default", "scout"])
+    backend.unreadable.add(home("scout") / "vault")
+    err = refused(lambda: save(vault, refs=item["refs"], password=PW2), "VAULT_FAILED")
+    assert err.reason.startswith("Saved, but Scout's vault") and "Nothing was changed" not in err.reason
+    assert saved(backend, home, "default") == {("https://example.com", "dana@example.com"): PW2}
+    entry = vault.list()["items"][0]
+    refs = entry["refs"] + [item["refs"][1]]
+    err = refused(lambda: vault.remove(refs), "VAULT_FAILED")
+    assert "Scout" in err.reason and "may still be there" in err.reason
+    assert saved(backend, home, "default") == {}
+    err = refused(lambda: vault.remove([item["refs"][1]]), "VAULT_FAILED")
+    assert err.reason.endswith("Nothing was changed.")
+    backend.unreadable.clear()
+    assert saved(backend, home, "scout") == {("https://example.com", "dana@example.com"): PW}
+    assert vault.list()["items"][0]["agents"] == ["scout"]
+
+
+def test_an_add_that_cant_be_taken_back_is_said(vault, backend, home):
+    item = save(vault, password=PW)
+    backend.refuses_adds.add(home("juniper") / "vault")
+    backend.refuses_removes.update({home("default") / "vault", home("scout") / "vault"})
+    err = refused(lambda: save(vault, refs=item["refs"], password=PW2, agents=["default", "scout", "juniper"]),
+                  "VAULT_FAILED")
+    assert "Nothing was changed" not in err.reason and "Couldn't save to Juniper's vault." in err.reason
+    assert "Default may now have both the old login and the new one." in err.reason
+    assert "Scout may now have the new login." in err.reason
+    assert sorted(x["password"] for x in secrets_of(backend, home, "default")) == [PW, PW2]
+
+
 # ---- removing and backups -------------------------------------------------------------------
 
 def test_removing(vault, backend, home):
@@ -395,6 +466,23 @@ def test_the_vault_file_is_copied_before_a_change_and_only_so_many_kept(vault, b
     copies = sorted(folder.glob("vault.json.enc.2*"))
     assert len(copies) == 10
     assert {stat.S_IMODE(p.stat().st_mode) for p in folder.iterdir()} == {0o600}
+
+
+def test_a_backup_is_whole_or_not_there(vault, backend, home, root, monkeypatch):
+    item = save(vault, password=PW)
+    before = (home("default") / "vault" / "vault.json.enc").read_bytes()
+    backend.log.clear()
+
+    def stopped(fd):
+        raise OSError("stopped part way")
+    monkeypatch.setattr("lekora.vault.os.fsync", stopped)
+    refused(lambda: save(vault, refs=item["refs"], password=PW2), "VAULT_FAILED")
+    folder = root / "lekora-backups" / "vault" / "default"
+    assert list(folder.iterdir()) == [] and backend.log == []
+    monkeypatch.undo()
+    save(vault, refs=item["refs"], password=PW2)
+    assert (folder / "vault.json.enc.original").read_bytes() == before
+    assert not list(folder.glob(".part-*"))
 
 
 def test_no_backup_no_change(vault, backend, home, root):

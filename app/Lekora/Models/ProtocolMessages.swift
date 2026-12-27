@@ -155,6 +155,8 @@ public struct HelloAckData: Codable, Equatable {
     /// The plugin remembers every message id for good, so sending one again is harmless, and says
     /// `replay.done` after the missed messages (docs/message-delivery.md; absent from older plugins).
     public var resend_safe: Bool? = nil
+    /// This Hermes has a credential vault (docs/vault.md); absent from older plugins.
+    public var vault: Bool? = nil
 
     public init(
         status: String = "ok",
@@ -839,6 +841,64 @@ public struct CallModelData: Codable, Equatable, Sendable {
         self.aimlapi = aimlapi
     }
 }
+
+// MARK: - Vault (docs/vault.md, protocol.md §31)
+
+/// Where one agent keeps one saved item. Not secret: the password isn't in it.
+struct VaultRef: Codable, Equatable, Hashable, Sendable {
+    let profile_id: String
+    let handle: String
+}
+
+/// A saved login, card or address, without anything secret.
+struct VaultItem: Codable, Equatable, Hashable, Identifiable, Sendable {
+    let kind: String  // "login" | "payment" | "address"
+    let label: String
+    var website: String?  // origin, "https://host[:port]"
+    var username: String?
+    let refs: [VaultRef]
+    let agents: [String]
+
+    var id: String { refs.map { "\($0.profile_id)/\($0.handle)" }.sorted().joined(separator: " ") }
+    var isLogin: Bool { kind == "login" }
+}
+
+struct VaultListData: Codable, Equatable, Sendable {
+    let items: [VaultItem]
+    /// Agents whose vault couldn't be read.
+    let unreadable: [String]
+}
+
+/// `vault.reveal` and `vault.remove`.
+struct VaultRefsRequest: Codable, Sendable { let refs: [VaultRef] }
+struct VaultRemoveResult: Codable, Sendable { let removed: Int }
+
+/// A password on its way to the screen or the pasteboard. Printing one never shows it.
+struct VaultSecret: Codable, Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    let password: String
+    /// The agents hold different passwords; this is the first ref's.
+    let differs: Bool
+
+    var description: String { "VaultSecret(hidden)" }
+    var debugDescription: String { description }
+    var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+/// `vault.save`. `refs`: the entry being changed. No `password`: the saved one is kept.
+struct VaultSaveRequest: Codable, Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    var refs: [VaultRef]?
+    var website: String
+    var username: String
+    var password: String?
+    var label: String?
+    var agents: [String]
+
+    var description: String { "VaultSaveRequest(hidden)" }
+    var debugDescription: String { description }
+    var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+struct VaultSaveResult: Codable, Sendable { let item: VaultItem }
 
 // MARK: - MCP servers (docs/mcp.md)
 /// A server across every agent that has it.

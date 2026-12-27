@@ -36,6 +36,8 @@
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>Lekora uses the camera to scan the pairing QR code on your Hermes computer, and to take photos you send to your agents.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Lekora uses Face ID to open the Vault, where the logins your agents use are kept.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Lekora uses the microphone to record voice notes and for hands-free conversations with your agents.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

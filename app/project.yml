@@ -26,6 +26,7 @@ targets:
         UIBackgroundModes: [audio]
         NSSpeechRecognitionUsageDescription: In hands-free conversations, Lekora turns what you say into text on this iPhone, so your agent can answer sooner.
         NSMicrophoneUsageDescription: Lekora uses the microphone to record voice notes and for hands-free conversations with your agents.
+        NSFaceIDUsageDescription: Lekora uses Face ID to open the Vault, where the logins your agents use are kept.
         NSCameraUsageDescription: Lekora uses the camera to scan the pairing QR code on your Hermes computer, and to take photos you send to your agents.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
