@@ -488,7 +488,7 @@ class ChatSessions:
         for m in self.records.transcript(profile_id, session_id):
             if m.get("gateway") or (first is not None and (_ts(m.get("at")) or 0) >= first):
                 break
-            if int(m["id"]) not in known:
+            if int(m["id"]) not in known and m.get("first") not in known:
                 out.append(m)
         return out
 
@@ -655,7 +655,9 @@ class ChatSessions:
         the platform message id of every message that came in through a messaging platform (Lekora's own
         message id, for Lekora), and the agent's words after such a message are the reply Lekora already
         showed. A message typed in the desktop or terminal app has none, so it and the agent's reply to it
-        are added. Where the chat stood is saved in Lekora's store, so nothing is added twice."""
+        are added. Where the chat stood is saved in Lekora's store, so nothing is added twice. When Hermes
+        shortens a long chat it saves recent messages again without that id; those copies are known by the
+        message they repeat, and left out."""
         if self.records is None:
             return []
         session = self.current(profile_id)
@@ -667,8 +669,10 @@ class ChatSessions:
         self._polled[profile_id] = started
         out: list[tuple[dict, Optional[str]]] = []
         switched = bool(state.get("session")) and state["session"] != session
+        seen = 0  # the newest message already looked at, in the conversation before this one
         if switched:
             out += self._take(profile_id, state)  # the conversation it was on until now: its last new turns
+            seen = int(state.get("after") or 0)
             state = {}
         elif state and state.get("v") != SYNC_VERSION:
             state = {}  # looked at with the old rule: look again from the beginning, once
@@ -683,7 +687,7 @@ class ChatSessions:
                          if polled is None or (_ts(r.get("at")) or 0) <= polled]
                 after = max(older, default=0)
             state = {"session": session, "after": after, "owner": "lekora", "v": SYNC_VERSION}
-            out += self._take(profile_id, state)
+            out += self._take(profile_id, state, seen)
             self.store.set_app_setting(profile_id, SYNC_KEY, state)
             return out
         if int(self.records.tail(profile_id, session) or 0) > int(state.get("after") or 0):
@@ -691,8 +695,9 @@ class ChatSessions:
             self.store.set_app_setting(profile_id, SYNC_KEY, state)
         return out
 
-    def _take(self, profile_id: str, state: dict) -> list[tuple[dict, Optional[str]]]:
+    def _take(self, profile_id: str, state: dict, seen: int = 0) -> list[tuple[dict, Optional[str]]]:
         session, after = state["session"], int(state.get("after") or 0)
+        seen = max(seen, after)
         owner = state.get("owner") or "lekora"
         out = []
         rows = self.records.after(profile_id, session, after)
@@ -712,6 +717,8 @@ class ChatSessions:
                 continue  # Hermes' own notes (finished helpers, queued prompts): not a turn
             if row["role"] == "user":
                 owner = "lekora" if row.get("gateway") else "app"
+            if row.get("first") is not None and int(row["first"]) <= seen:
+                continue  # Hermes saved it again while shortening the chat: looked at the first time
             text = str(row.get("text") or "").strip()
             if owner != "app" or not text or row["role"] not in ("user", "assistant"):
                 continue

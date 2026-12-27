@@ -260,6 +260,30 @@ def test_a_continued_chat_keeps_its_history_over_hermes_records(tmp_path, monkey
     store.close()
 
 
+def test_messages_saved_again_by_hermes_own_shortening_stay_lekoras(tmp_path, monkeypatch):
+    """Owner, 2026-12-26: Hermes' own in-place compaction saves the recent messages again, without the
+    platform's message id. They're still Lekora's, and known by the message they repeat."""
+    from hermes_state import SessionDB
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    seed(tmp_path)
+    db = SessionDB(db_path=tmp_path / "state.db")
+    before = db.get_messages("s_lk")
+    tail = max(m["id"] for m in before)
+    # What the compressor hands back: the same messages, with their time and identity, no platform id.
+    carried = [{k: m[k] for k in ("role", "content", "timestamp", "message_uid") if m.get(k) is not None}
+               for m in before]
+    db.archive_and_compact("s_lk", [{"role": "user", "content": "[summary of earlier turns]",
+                                     "_compressed_summary": True}, *carried], tail_count=len(carried))
+    db.close()
+    rows = records(tmp_path).after("default", "s_lk", tail)
+    copies = [r for r in rows if not r["internal"]]
+    assert [r["text"] for r in copies] == ["hello from the phone", "Hi there."]
+    assert [r["first"] for r in copies] == [m["id"] for m in before]
+    assert copies[0]["gateway"] is True
+    shown = records(tmp_path).transcript("default", "s_lk")
+    assert [r["gateway"] for r in shown if r["text"] == "hello from the phone"] == [True]
+
+
 # ---- deleting a chat and the other orders (owner, 2026-12-23) -------------------------------------
 
 def test_hermes_own_delete_removes_a_chat_and_refuses_one_with_a_turn_running(tmp_path, monkeypatch):

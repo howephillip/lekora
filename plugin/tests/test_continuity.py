@@ -425,6 +425,28 @@ async def test_turns_taken_elsewhere_before_lekora_looked_are_caught_up(fgw, sto
     assert chats.sync("coder") == [], "each once"
 
 
+async def test_messages_hermes_saves_again_when_it_shortens_a_chat_are_not_added(fgw, store, tmp_path):  # noqa: F811
+    """Owner, 2026-12-26: voice messages sent in Lekora came back as text "in another app" once Hermes
+    had shortened a long chat, which saves the recent messages again without Lekora's message id."""
+    records, _, _ = setup(fgw, store, tmp_path)
+    chats = fgw.chats
+    chats.sync("coder")
+    seen = [records.say("coder", "s_lekora", "user", '"how long until it is approved?"', T - 20, gateway=True),
+            records.say("coder", "s_lekora", "assistant", "About a week.", T - 19)]
+    assert chats.sync("coder") == []
+    for message_id in seen:
+        records.resave("coder", "s_lekora", message_id)
+    assert chats.sync("coder") == [], "looked at the first time"
+    # Shortened before Lekora looked at all (the phone was away): still Lekora's own.
+    unseen = [records.say("coder", "s_lekora", "user", '"and the fee?"', T - 10, gateway=True),
+              records.say("coder", "s_lekora", "assistant", "Twenty five dollars.", T - 9)]
+    for message_id in unseen:
+        records.resave("coder", "s_lekora", message_id)
+    assert chats.sync("coder") == []
+    records.say("coder", "s_lekora", "user", "typed on the desktop", T)
+    assert [p["text"] for p, _ in chats.sync("coder")] == ["typed on the desktop"], "other apps still show"
+
+
 async def test_sync_reaches_the_phone_and_survives_a_switch(fgw, store, tmp_path):  # noqa: F811
     records, _, _ = setup(fgw, store, tmp_path)
     fgw.chats.sync("coder")

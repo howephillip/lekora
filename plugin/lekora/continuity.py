@@ -108,8 +108,9 @@ class Records(Protocol):
         """The newest message id in the conversation (0 when none)."""
 
     def after(self, profile_id: str, session_id: str, after_id: int) -> list[dict]:
-        """User and agent messages newer than ``after_id``: ``[{id, role, text, at, gateway, internal}]``
-        (``gateway``: came in through a messaging platform, e.g. Lekora; ``internal``: Hermes' own note)."""
+        """User and agent messages newer than ``after_id``: ``[{id, role, text, at, gateway, internal, first}]``
+        (``gateway``: came in through a messaging platform, e.g. Lekora; ``internal``: Hermes' own note;
+        ``first``: for a message Hermes saved again while shortening the chat, the id it had before)."""
 
     def ranked(self, profile_id: str, *, include_automated: bool, sort: str, limit: int,
                offset: int = 0) -> tuple[list[dict], bool]:
@@ -161,6 +162,14 @@ class MemoryRecords:
                                 "at": float(at if at is not None else time.time()),
                                 "gateway": gateway, "internal": internal})
         return message_id
+
+    def resave(self, profile_id: str, session_id: str, message_id: int) -> int:
+        """Hermes shortening a long chat: a message saved again under a new id, without the platform's id."""
+        old = next(m for m in self.sessions[profile_id][session_id]["messages"] if m["id"] == message_id)
+        new_id = self.say(profile_id, session_id, old["role"], old["text"], old["at"], False, old["internal"])
+        self.sessions[profile_id][session_id]["messages"][-1]["first"] = old.get("first") or old["id"]
+        old["replaced"] = True  # as in Hermes: only the copy is listed from now on
+        return new_id
 
     def resume(self, profile_id: str, session_id: str) -> None:
         """Hermes' /resume: the Lekora chat is on it, and Hermes makes the conversation Lekora's."""
@@ -221,9 +230,11 @@ class MemoryRecords:
 
     def transcript(self, profile_id: str, session_id: str) -> list[dict]:
         row = self.sessions.get(profile_id, {}).get(session_id) or {"messages": []}
-        return [{"id": m["id"], "role": m["role"], "text": m["text"], "at": m["at"], "gateway": m["gateway"]}
+        gateway = {m["id"]: m["gateway"] for m in row["messages"]}
+        return [{"id": m["id"], "role": m["role"], "text": m["text"], "at": m["at"],
+                 "gateway": m["gateway"] or gateway.get(m.get("first"), False), "first": m.get("first")}
                 for m in row["messages"]
-                if m["role"] in ("user", "assistant") and m["text"] and not m["internal"]]
+                if m["role"] in ("user", "assistant") and m["text"] and not m["internal"] and not m.get("replaced")]
 
     def tail(self, profile_id: str, session_id: str) -> int:
         row = self.sessions.get(profile_id, {}).get(session_id) or {"messages": []}
@@ -231,7 +242,10 @@ class MemoryRecords:
 
     def after(self, profile_id: str, session_id: str, after_id: int) -> list[dict]:
         row = self.sessions.get(profile_id, {}).get(session_id) or {"messages": []}
-        return [dict(m) for m in row["messages"] if m["id"] > after_id and m["role"] in ("user", "assistant")]
+        gateway = {m["id"]: m["gateway"] for m in row["messages"]}
+        return [{**m, "gateway": m["gateway"] or gateway.get(m.get("first"), False)}
+                for m in row["messages"]
+                if m["id"] > after_id and m["role"] in ("user", "assistant") and not m.get("replaced")]
 
     def ranked(self, profile_id: str, *, include_automated: bool, sort: str, limit: int,
                offset: int = 0) -> tuple[list[dict], bool]:

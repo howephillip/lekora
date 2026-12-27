@@ -21,6 +21,11 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 
 **Weekly phone refresh (2026-12-25):** Lekora stops opening on your phone 7 days after it was signed. It's now signed again and installed by itself every Monday and Thursday at 8 PM (Claude's Scheduled list, "Refresh Lekora on my iPhone"; it runs `tools/refresh_phone.sh`, which builds what's on `main`). The Mac has to be awake with the Claude app open, and the iPhone near it. Twice a week, so one missed run doesn't lock you out.
 
+## Fixed, waiting for you to see it stay fixed: your voice messages came back as text "in another app" (your report, 2026-12-26)
+- **What was wrong:** when a chat gets long, Hermes shortens it and saves your recent messages again. Lekora took those copies for messages typed in another app and added them to the chat.
+- **Now:** Lekora recognises a copy by the message it repeats. Only the plugin changed; it's on your Hermes.
+- **Already in your chats:** the doubles added before the fix are still there (18 in Lauren's chat, 3 in Ted's). Removing them is your call.
+
 ## Built, waiting for your phone check: AIML API as a model provider (your ask, 2026-12-26; spec: `docs/model-picker.md`)
 - **OpenRouter:** it can't take an AIML key, so AIML is added to Hermes directly, by Lekora's own plugin. AIML's own add-on couldn't load their full model list, would need installing once per agent, and ignored your choice of company.
 - **Models:** only ones that can use tools and that an agent can run (298 when built). The same screens as OpenRouter: browse, search and filter, prices, a model's page, Who Runs It (Automatic or one company; OpenTree adds Cheapest, Fastest and No Training on My Data), and calls.

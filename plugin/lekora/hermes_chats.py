@@ -57,6 +57,45 @@ def _through_gateway(m: dict) -> bool:
     return bool(m.get("platform_message_id")) or "gateway_input_owner" in meta
 
 
+def _first_copies(db: Any, session_id: str, ids: list[int]) -> dict[int, tuple[int, bool]]:
+    """Hermes saves messages again, under new ids and without the platform's message id, when it shortens
+    a long chat. For each of ``ids`` that is such a copy: (the id it was first saved under, whether it
+    came in through a messaging platform). A copy keeps its role, time and ``message_uid``."""
+    found: dict[int, tuple[int, bool]] = {}
+    for start in range(0, len(ids), 500):
+        chunk = ids[start:start + 500]
+        marks = ",".join("?" for _ in chunk)
+        # The conversation and, when Hermes moved a shortened chat to a new one, the ones before it.
+        query = ("WITH RECURSIVE line(id) AS (SELECT ? UNION SELECT s.parent_session_id FROM sessions s"
+                 " JOIN line ON s.id = line.id WHERE s.parent_session_id IS NOT NULL)"
+                 " SELECT m.id, o.id, o.platform_message_id, o.display_metadata FROM messages m"
+                 " JOIN messages o ON o.session_id IN (SELECT id FROM line) AND o.timestamp = m.timestamp"
+                 " AND o.role = m.role AND o.id < m.id{same} WHERE m.id IN (" + marks + ")")
+        params = [session_id, *chunk]
+        try:
+            rows = db._read_all(query.format(
+                same=" AND (m.message_uid IS NULL OR o.message_uid IS NULL OR o.message_uid = m.message_uid)"), params)
+        except sqlite3.OperationalError as exc:
+            if "no such column" not in str(exc).lower():
+                raise
+            rows = db._read_all(query.format(same=""), params)  # an older Hermes: role and time
+        for copy_id, first_id, platform_id, meta in rows:
+            first, gateway = found.get(int(copy_id), (int(first_id), False))
+            through = bool(platform_id) or '"gateway_input_owner"' in str(meta or "")
+            found[int(copy_id)] = (min(first, int(first_id)), gateway or through)
+    return found
+
+
+def _mark_copies(db: Any, session_id: str, rows: list[dict]) -> list[dict]:
+    """Rows that are copies say so (``first``) and keep where the original came from (``gateway``)."""
+    copies = _first_copies(db, session_id, [int(row["id"]) for row in rows])
+    for row in rows:
+        first, gateway = copies.get(int(row["id"]), (None, False))
+        row["first"] = first
+        row["gateway"] = row["gateway"] or gateway
+    return rows
+
+
 def text_of(content: Any) -> str:
     """The words in a Hermes message's content (plain text, or a list of parts)."""
     if content is None:
@@ -287,7 +326,7 @@ class HermesRecords:
                 if text:
                     out.append({"id": m["id"], "role": m["role"], "text": text, "at": m.get("timestamp"),
                                 "gateway": _through_gateway(m)})
-            return out
+            return _mark_copies(db, session_id, out)
         return self._read(profile_id, work, [])
 
     def tail(self, profile_id: str, session_id: str) -> int:
@@ -306,7 +345,7 @@ class HermesRecords:
                             "at": m.get("timestamp"),
                             "gateway": _through_gateway(m),
                             "internal": bool(m.get("display_kind")) or bool(m.get("_compressed_summary"))})
-            return out
+            return _mark_copies(db, session_id, out)
         return self._read(profile_id, work, [])
 
     # ---- other orders (most messages, highest cost) ----------------------------------------
