@@ -723,3 +723,22 @@ The models an agent tries, in order, when its main model fails: Hermes' own `fal
   - `all: true` writes the same list to every agent. `false` or absent: only this one.
 - Errors: `UNKNOWN_PROFILE` (a group too), `INVALID_REQUEST` (not a model or provider name, or more than 10), `CHANGED` (a `ref` is no longer there: get the list again), `UNAVAILABLE`.
 - A change applies from the next message; no restart. An older plugin doesn't know these messages and answers as for any unknown one.
+
+## 33. Projects (spec: `projects.md`)
+No `profile_id` in the envelope: a project spans agents. Where a message means one agent's chat, its data carries `profile_id`.
+
+A **project summary** is `{instance_id, profile_id, project_id, name, icon, goal, created_at, updated_at, agents: [profile_id], chats: [{profile_id, session_id}], tasks_done, tasks_total, needs_you, working}`. Times are Unix seconds. `icon` is one emoji (`📁` if none). `goal` may be `""`. `chats` is what the phone uses to mark chat rows. `needs_you` counts waiting cards and blocked tasks; `working` counts busy chats and running tasks.
+
+- `projects.list` `{}` → `projects.list.result` `{projects: [summary]}`, the one changed last first.
+- `projects.get` `{project_id}` → `projects.get.result` `{project: summary, chats: [chat], tasks: [task], files: [file], needs: [need]}`.
+  - `chat`: a chat summary as in §30, newest first.
+  - `task`: `{board, task_id, title, profile_id?, status, detail?, added: "board"|"handoff"}`; `status` is `waiting`, `working`, `blocked` or `done`. A task that no longer exists is left out.
+  - `file`: a file descriptor as in §11 (`file_id, name, mime, size`), plus `profile_id`, `session_id`, `at`; newest first.
+  - `need`: `{kind: "card"|"task", profile_id, session_id?, board?, task_id?, title, detail?}`.
+- `projects.create` `{name, icon?, goal?, chat?: {profile_id, session_id}}` → `{project: summary}`.
+- `projects.update` `{project_id, name?, icon?, goal?}` → `{project: summary}`.
+- `projects.delete` `{project_id}` → `{project_id}`.
+- `projects.assign` `{profile_id, session_id, project_id}` → `{profile_id, session_id, project_id}`. `project_id: null` takes the chat out. `session_id: "current"` means the chat that agent's Lekora chat is on now (New Chat in This Project: start the new chat the usual way, then this). A chat already in another project moves.
+- `projects.task` `{project_id, board, task_id, on}` → `{project: summary}`: add (`on: true`) or remove a Board task. A hand-off can't be removed.
+- `projects.changed` `{}` (no `id` of a request): something about the projects changed; ask again. Sent to every connected phone.
+- Errors: `UNKNOWN_PROJECT`, `UNKNOWN_CHAT` (not this agent's conversation), `UNKNOWN_PROFILE`, `UNKNOWN_TASK`, `INVALID_REQUEST` (name empty or over 60 characters, goal over 200, more than 100 projects), `UNAVAILABLE`. An older plugin doesn't know these messages; the app then shows nothing about projects.
