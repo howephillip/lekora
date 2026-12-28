@@ -47,7 +47,8 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 - **Your key:** saved for all seven agents (2026-12-26) with `hermes lekora aimlapi-key`; Hermes was restarted and the new app is on your phone. A new agent added later needs that command again. It also put a small AIML file, marked as Lekora's, into each agent's Hermes folder, which `hermes chat` and Board tasks need.
 - **Saved choices** go in each agent's settings under Lekora's own section (`lekora.aimlapi_routing`), backed up first.
 - **Checked with your key in AIML's free test mode:** every company choice for a model that has several (a made-up one is refused), OpenTree's Cheapest with No Training, the reasoning level, and tool calls; and every agent sees the 298 models. Test mode calls no real model, so a real reply and real tool use are still your check.
-- **You tried it (2026-12-27):** a real AIML model worked, but it often fell back to the agent's backup models; why isn't known yet (nothing found in Hermes' logs).
+- **You tried it (2026-12-27):** a real AIML model worked, but it often fell back to the agent's backup models; why wasn't known then.
+- **Found (2026-12-28), not fixed yet:** AIML refuses a picture inside a tool's result (here a browser screenshot, on DeepSeek V4.1 Flash Uncensored), so Hermes switched that chat to the backup model. It also refuses the form Hermes uses to name a chat.
 - **Still to check:** Model button › AIML API › All Models; open one; Use This Model; ask the agent to do something that needs a tool.
 - **Not offered by AIML:** "prefer these" or "only these" lists of companies.
 
