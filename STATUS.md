@@ -35,12 +35,12 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 - **Checked:** plugin tests 995 pass; app tests 783, each passing on a rerun when the Mac was busy; on your Hermes machine (throwaway home) 140, plus google.com, github.com, microsoft.com, amazon.com and linkedin.com found. Agents that didn't write it reviewed it and the problems they found are fixed. Not tried: a real agent signing in with the card, or any of this on your phone.
 - **To check on your phone:** open Vault; show one password; add a login as just google.com and watch the address; ask an agent to sign in somewhere it has no login for.
 
-## Built, waiting for your phone check: backup models (your request, 2026-12-27; drawing approved 2026-12-28; spec: `docs/backup-models.md`)
+## Done, confirmed on your phone 2026-12-28: backup models (your request, 2026-12-27; spec: `docs/backup-models.md`)
 - **What it is:** tap an agent's name in a chat; under the model there's now **Backups**. Add, drag to reorder, swipe to remove, then ✓. "Same for all agents" gives every agent the same list.
 - **Two safety choices:** a backup with its own server address or key isn't copied to other agents (it could send their key there); "Same for all agents" starts off when there are no backups yet.
 - **Where it is:** on your iPhone and Hermes (2026-12-28).
 - **Checked:** plugin tests 1020 pass; app tests 793 (one test updated and rerun); real-Hermes test on your machine in a throwaway home; reorder, remove, add and save tried in the simulator against a pretend Hermes. A second agent reviewed the Hermes side and the four problems it found are fixed.
-- **To check on your phone:** open Backups for Lauren, change the order, save, and look again.
+- **You checked (2026-12-28):** you changed the list for all agents with no errors. On Hermes all seven now have the same one: DeepSeek V4.1 Flash (OpenRouter).
 
 ## Being built: Projects (drawing approved 2026-12-28; spec: `docs/projects.md`)
 - Its own cards on Home, a page per project (chats, tasks, files), press and hold a chat › Add to Project, and Send Project (Mail, Notes, Drive). For Notion or Google Sheets, ask an agent that has them connected.
