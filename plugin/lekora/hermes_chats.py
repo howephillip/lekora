@@ -348,6 +348,20 @@ class HermesRecords:
             return _mark_copies(db, session_id, out)
         return self._read(profile_id, work, [])
 
+    def lineage(self, profile_id: str, session_id: str) -> list[str]:
+        """The conversation's ids across Hermes' compressions, oldest first, the live one last
+        (``[session_id]`` when it was never moved to a new one). Hermes' own walk: a /new, a branch, a
+        reset or a helper's run is another conversation, never a continuation."""
+        def work(db: Any) -> list[str]:
+            try:
+                ahead = list(db.get_compression_chain(session_id)) or [session_id]
+                whole = list(db.get_compression_lineage(ahead[-1]))
+            except AttributeError:  # an older SessionDB: the live id only
+                return list(dict.fromkeys([session_id, db.get_compression_tip(session_id) or session_id]))
+            back = whole[:whole.index(session_id)] if session_id in whole else []
+            return list(dict.fromkeys(back + ahead))
+        return self._read(profile_id, work, [session_id])
+
     # ---- other orders (most messages, highest cost) ----------------------------------------
 
     def _counts(self, db: Any, ids: list[str]) -> dict[str, int]:
