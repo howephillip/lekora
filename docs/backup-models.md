@@ -9,7 +9,7 @@ Owner's request (2026-12-27; go-ahead to build 2026-12-28): see and change, per 
   - The main model in a quiet, dashed card (not editable here).
   - The backups, numbered, each with its model name and provider. Drag to reorder, swipe to remove.
   - **+ Add Backup** opens the model picker the app already has, to pick a model only (the chat's model doesn't change).
-  - **Same for all agents** (only with more than one agent): "Copy this list to every agent". On when every agent already has this list. With it on, saving replaces every agent's list, and a line under it says so.
+  - **Same for all agents** (only with more than one agent): "Copy this list to every agent". On when every agent already has this list and it isn't empty. With it on, saving replaces every agent's list, and a line under it says so.
   - ✓ saves. Leaving without it changes nothing.
   - With no backups: the list is just **+ Add Backup**, and the line says the reply fails if the main model does.
 

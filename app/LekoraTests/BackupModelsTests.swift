@@ -69,6 +69,12 @@ final class BackupModelsTests: XCTestCase {
         XCTAssertNil(host.backupLists["helper"], "only this agent's")
     }
 
+    func testAnEmptyListDoesNotStartCopyingToAllAgents() throws {
+        let empty = BackupDraft(BackupModelsData(main: nil, backups: [], same_for_all: true, agents: 3))
+        XCTAssertFalse(empty.all)
+        XCTAssertFalse(empty.changed)
+    }
+
     func testRemovingAllSendsAnEmptyList() async throws {
         let (host, gateway) = try await connected { $0.saveBackups(two, for: "assistant") }
         defer { host.stop() }

@@ -55,7 +55,8 @@ struct BackupDraft: Equatable {
     init(_ saved: BackupModelsData) {
         self.saved = saved
         rows = saved.backups.map { Row(ref: $0.ref, provider: $0.provider, model: $0.model) }
-        all = saved.same_for_all
+        // Off for an empty list, even when every agent's is empty: a first backup isn't copied to all unasked.
+        all = saved.same_for_all && !saved.backups.isEmpty
     }
 
     var offersAll: Bool { saved.agents > 1 }
