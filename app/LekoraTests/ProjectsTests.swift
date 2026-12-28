@@ -177,7 +177,8 @@ final class ProjectsTests: XCTestCase {
         }
         XCTAssertEqual(open(juniper, [.project(shed)]), [.project(shed), .chat(juniper)])
         XCTAssertEqual(open(juniper, [.chat(juniper), .project(shed)]), [.chat(juniper)], "back to it, not a second copy")
-        XCTAssertEqual(open(atlas, [.chat(juniper), .project(shed)]), [.project(shed), .chat(atlas)], "one chat at a time")
+        XCTAssertEqual(open(atlas, [.chat(juniper), .project(shed)]), [.chat(atlas)], "one chat at a time, in its place")
+        XCTAssertEqual(open(atlas, [.agent(juniper), .chat(juniper), .project(shed)]), [.agent(juniper), .chat(atlas)])
         XCTAssertEqual(open(juniper, []), [], "the page was left while the new chat started")
         XCTAssertEqual(open(juniper, [.project(shed), .agent(atlas)]), [.project(shed), .agent(atlas)])
     }

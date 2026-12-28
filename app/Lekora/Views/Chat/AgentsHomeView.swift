@@ -752,11 +752,8 @@ public struct AgentsHomeView: View {
             if let client = hosts.client(for: project.instanceId) {
                 ProjectPageView(gateway: client, hosts: hosts, projectId: project.projectId,
                                 openChat: { profile in
-                                    let next = Self.path(path, opening: AgentKey(instanceId: project.instanceId, profileId: profile),
-                                                         fromProject: project)
-                                    guard next != path else { return }  // the page was left meanwhile
-                                    client.openAgent(profile)
-                                    path = next
+                                    openChat(AgentKey(instanceId: project.instanceId, profileId: profile),
+                                             fromProject: project, on: client)
                                 },
                                 read: { chat in path.append(.read(chat)) })
                     .id(client.id)
@@ -786,13 +783,37 @@ public struct AgentsHomeView: View {
         }
     }
 
+    private func openChat(_ chat: AgentKey, fromProject project: ProjectKey, on client: GatewayClient) {
+        let next = Self.path(path, opening: chat, fromProject: project)
+        guard next != path else { return }  // the page was left meanwhile
+        let another = path.contains { if case .chat = $0 { return $0 != .chat(chat) } else { return false } }
+        guard another else {
+            client.openAgent(chat.profileId)
+            path = next
+            return
+        }
+        // Another agent's chat was open underneath: it closes first. Swapped in one step, SwiftUI
+        // kept showing the old one.
+        let under = Array(next.dropLast())
+        path = under
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard path == under else { return }  // gone somewhere else meanwhile
+            client.openAgent(chat.profileId)
+            path = next
+        }
+    }
+
     /// A chat opened from a project's page. Nothing changes once that page is no longer on top (New Chat
-    /// takes a few seconds). A chat already underneath is gone back to, so it's never open twice (two
-    /// copies would split what was typed).
+    /// takes a few seconds). There's only ever one chat open (two copies would split what was typed): the
+    /// same one underneath is gone back to, and another one takes its place, with what was over it.
     static func path(_ path: [Route], opening chat: AgentKey, fromProject project: ProjectKey) -> [Route] {
         guard path.last == .project(project) else { return path }
-        if let index = path.lastIndex(of: .chat(chat)) { return Array(path[...index]) }
-        return path.filter { if case .chat = $0 { return false } else { return true } } + [.chat(chat)]
+        guard let index = path.firstIndex(where: { if case .chat = $0 { return true } else { return false } }) else {
+            return path + [.chat(chat)]
+        }
+        if path[index] == .chat(chat) { return Array(path[...index]) }
+        return Array(path[..<index]) + [.chat(chat)]
     }
 
     /// From a chat: its project. Back to it when the chat was opened from there.

@@ -253,8 +253,12 @@ struct ChatHeaderProject: View {
             row(avatar: true)
             row(avatar: false)
             row(avatar: false, emoji: false)
-            if computer != nil { row(avatar: false, below: true) }
-            row(avatar: false, emoji: false, below: computer != nil, scale: 0.8)  // still too long: smaller, then cut
+            // Three lines, or large text with no room for it: the normal size, so it stays in the bar.
+            Group {
+                if computer != nil { row(avatar: false, below: true) }
+                row(avatar: false, emoji: false, below: computer != nil, scale: 0.8)  // still too long: smaller, then cut
+            }
+            .dynamicTypeSize(...DynamicTypeSize.large)
         }
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
     }
