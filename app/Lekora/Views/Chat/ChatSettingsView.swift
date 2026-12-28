@@ -19,6 +19,10 @@ struct ChatSettingsView: View {
     @State private var pendingRename: ChatSessionInfo?
     /// The model list (docs/model-picker.md).
     @State private var choosingModel = false
+    /// The backup models (docs/backup-models.md), and Hermes not saying them. Neither: not asked yet,
+    /// or a plugin from before them, and there's no row.
+    @State private var backups: BackupModelsData?
+    @State private var backupsFailed = false
     /// Hermes was asked: a value still missing is unknown, not on its way.
     @State private var askedSettings = false
     @State private var askedVoice = false
@@ -29,7 +33,7 @@ struct ChatSettingsView: View {
     @State private var confirmingStop = false
 
     private enum Page: String, Identifiable {
-        case pastChats, artifacts, cronJobs, tools, directVoice, iphoneVoice, voiceOptions
+        case pastChats, artifacts, cronJobs, tools, directVoice, iphoneVoice, voiceOptions, backups
         var id: String { rawValue }
     }
 
@@ -118,6 +122,11 @@ struct ChatSettingsView: View {
         case .artifacts: ArtifactsListView(gateway: gateway, profileId: profileId, agentName: agentName)
         case .cronJobs: SchedulesView(gateway: gateway, profileId: profileId)
         case .tools: AgentToolsView(gateway: gateway, profileId: profileId, agentName: agentName)
+        case .backups:
+            BackupModelsView(gateway: gateway, profileId: profileId, agentName: agentName, known: backups) {
+                backups = $0
+                backupsFailed = false
+            }
         case .directVoice: DirectVoiceView(gateway: gateway, profileId: profileId, agentName: agentName)
         case .iphoneVoice:
             LKVoicePicker(selected: voice.voice, rate: voice.rate, toast: $toast) { picked in
@@ -217,6 +226,12 @@ struct ChatSettingsView: View {
                 LKPillButton("Change") { choosingModel = true }
                     .disabled(!isConnected)
                     .accessibilityLabel("Change Model")
+            }
+            if !GroupData.isKey(profileId), backups != nil || backupsFailed {
+                Divider()
+                BackupsRow(backups: backups) { page = .backups }
+                    .disabled(!isConnected)
+                Divider()
             }
             VStack(alignment: .leading, spacing: 7) {
                 if let full { ChatFullBar(share: full) }
@@ -397,7 +412,21 @@ struct ChatSettingsView: View {
         guard isConnected else { return }
         async let chat: Void = loadChat()
         async let voice: Void = loadVoice()
-        _ = await (chat, voice)
+        async let fallbacks: Void = loadBackups()
+        _ = await (chat, voice, fallbacks)
+    }
+
+    private func loadBackups() async {
+        guard !GroupData.isKey(profileId) else { return }
+        do {
+            backups = try await gateway.backupModels(for: profileId)
+            backupsFailed = false
+        } catch {
+            guard !Task.isCancelled else { return }
+            let lacksThem = BackupModelsWords.pluginLacksThem(error)
+            if lacksThem { backups = nil }
+            backupsFailed = !lacksThem
+        }
     }
 
     private func loadChat() async {
@@ -736,9 +765,11 @@ struct ModelButtonSheet: View {
     let gateway: GatewayClient
     let profileId: String
     let agentName: String
+    /// Only to choose a model (a backup): the chat's model stays.
+    var pickOnly: LKModelPickOnly?
 
     var body: some View {
-        LKModelButtonSheet(agentName: agentName,
+        LKModelButtonSheet(agentName: agentName, pickOnly: pickOnly,
                            open: { try await gateway.openModelPicker(in: profileId) },
                            actions: { gateway.promptActions(for: $0, in: profileId) },
                            cancel: { await gateway.cancelModelPicker($0, in: profileId) })

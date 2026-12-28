@@ -72,6 +72,8 @@
 		LKVAULT00000000000000003 /* VaultTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKVAULT00000000000000002 /* VaultTests.swift */; };
 		B0ACE9A7BEB7822C61C1035E /* PastChatsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59A6CFAA585C8D76A5F8E36A /* PastChatsTests.swift */; };
 		B29C03F457A769802A61497D /* ChatSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B4C842A13935CD6B9F443EA /* ChatSettingsView.swift */; };
+		7A1B0C2D3E4F50617283940A /* BackupModelsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A1B0C2D3E4F50617283940B /* BackupModelsView.swift */; };
+		7A1B0C2D3E4F50617283940C /* BackupModelsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A1B0C2D3E4F50617283940D /* BackupModelsTests.swift */; };
 		D71E6C3A8DC1FE064AA187CD /* VoiceOptionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A373C17B76C99D348CEAF7F8 /* VoiceOptionsView.swift */; };
 		BDB7E9F6E4A1FC3420945A76 /* ChatHeader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7583E481A08587E26AF0B383 /* ChatHeader.swift */; };
 		B3E1652F6BF2059C81EA8B5E /* AgentsHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A71FE4330319847F703BD319 /* AgentsHomeView.swift */; };
@@ -177,6 +179,8 @@
 		98E6C761189D7F9969880583 /* LKSurfaces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LKSurfaces.swift; sourceTree = "<group>"; };
 		9AA0E7D3EB239925597D00D4 /* AgentLifecycleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentLifecycleTests.swift; sourceTree = "<group>"; };
 		9B4C842A13935CD6B9F443EA /* ChatSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatSettingsView.swift; sourceTree = "<group>"; };
+		7A1B0C2D3E4F50617283940B /* BackupModelsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupModelsView.swift; sourceTree = "<group>"; };
+		7A1B0C2D3E4F50617283940D /* BackupModelsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupModelsTests.swift; sourceTree = "<group>"; };
 		A373C17B76C99D348CEAF7F8 /* VoiceOptionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceOptionsView.swift; sourceTree = "<group>"; };
 		7583E481A08587E26AF0B383 /* ChatHeader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatHeader.swift; sourceTree = "<group>"; };
 		9D236D28311188A8777EEA28 /* RouteProber.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouteProber.swift; sourceTree = "<group>"; };
@@ -386,6 +390,7 @@
 				536416A3D691A83035A2FBAE /* AutoReconnectTests.swift */,
 				0BF412341EDFBD9C0BD40EA1 /* ChatHistoryTests.swift */,
 				16C8FFF0B35F4E68F6686564 /* ChatSettingsTests.swift */,
+				7A1B0C2D3E4F50617283940D /* BackupModelsTests.swift */,
 				5206328E9A5394AD7CDB4C77 /* ChatTimelineTests.swift */,
 				A4182371F7933EBE6B3490F5 /* CodeHighlighterTests.swift */,
 				49B6E0044C418EC57F5AD720 /* CopyPasteTests.swift */,
@@ -449,6 +454,7 @@
 				E766EF3A557A0C82CB0CFA83 /* ArtifactViews.swift */,
 				38A76BD582961EF84C909245 /* AttachmentPicking.swift */,
 				9B4C842A13935CD6B9F443EA /* ChatSettingsView.swift */,
+				7A1B0C2D3E4F50617283940B /* BackupModelsView.swift */,
 				A373C17B76C99D348CEAF7F8 /* VoiceOptionsView.swift */,
 				7583E481A08587E26AF0B383 /* ChatHeader.swift */,
 				D4796A331F35A27B4CBEA112 /* CodeEditorView.swift */,
@@ -597,6 +603,7 @@
 				30A8FB0EA032C711B59B3BEE /* BoardView.swift in Sources */,
 				2988CBAEB83B34780FC8D41F /* ChatCache.swift in Sources */,
 				B29C03F457A769802A61497D /* ChatSettingsView.swift in Sources */,
+				7A1B0C2D3E4F50617283940A /* BackupModelsView.swift in Sources */,
 				D71E6C3A8DC1FE064AA187CD /* VoiceOptionsView.swift in Sources */,
 				BDB7E9F6E4A1FC3420945A76 /* ChatHeader.swift in Sources */,
 				1B51B78C457850705F4DEAFD /* ChatTimeline.swift in Sources */,
@@ -666,6 +673,7 @@
 				8A96BCD0023E5369B1FF002B /* AutoReconnectTests.swift in Sources */,
 				63D6F2FB67ACF2275D7D12DA /* ChatHistoryTests.swift in Sources */,
 				D9BE1AE3B4D610F942E48436 /* ChatSettingsTests.swift in Sources */,
+				7A1B0C2D3E4F50617283940C /* BackupModelsTests.swift in Sources */,
 				CD269D7430B378210012AFBC /* SkillsTests.swift in Sources */,
 				B0A2D91ECE5100000000004A /* McpTests.swift in Sources */,
 				LKVAULT00000000000000003 /* VaultTests.swift in Sources */,
