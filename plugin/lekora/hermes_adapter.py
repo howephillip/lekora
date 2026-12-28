@@ -541,8 +541,8 @@ class LekoraAdapter(BasePlatformAdapter):
         return entry.session_id if entry else None
 
     def _starts_fresh(self, profile_id: str) -> bool:
-        """Whether Hermes will answer this agent's next message in a new conversation (after /stop it
-        marks the route suspended): then it isn't in the current chat's project. Read only; Hermes
+        """Whether Hermes will answer this agent's next message in a new conversation (it marks a
+        stuck chat's route suspended): then it isn't in the current chat's project. Read only; Hermes
         internals: re-check on upgrades."""
         runner = self.gateway_runner
         key = self._session_key_for(profile_id)
@@ -552,6 +552,38 @@ class LekoraAdapter(BasePlatformAdapter):
             return False
         reason = getattr(store, "_route_reset_reason", None)
         return bool(reason(entry)) if callable(reason) else bool(getattr(entry, "suspended", False))
+
+    def _repin_project(self, profile_id: str, session_id: str, note: Optional[str]) -> None:
+        """For turns Hermes starts itself (a helper finished) it reuses the last message's per-turn
+        instruction, kept in memory and on the chat's route. After a project change, swap the project note
+        in both copies and leave the rest. Hermes internals: does nothing if they aren't there.
+        """
+        from .projects import renote
+        runner = self.gateway_runner
+        key = self._session_key_for(profile_id)
+        store = getattr(runner, "session_store", None) if runner is not None else None
+        peek, make = getattr(runner, "_peek_session_state", None), getattr(runner, "_session_state", None)
+        if not key or store is None or not callable(peek) or not callable(make):
+            return
+        if self._current_session_for(profile_id) != session_id:
+            return  # moved on: what's kept is another chat's
+        read, write = getattr(store, "get_prompt_pin", None), getattr(store, "set_prompt_pin", None)
+        saved = read(key, expected_session_id=session_id) if callable(read) else None
+        conversation = getattr(peek(key), "conversation", None)
+        kept = getattr(conversation, "channel_pin", None)
+        if kept is None and saved is not None:
+            kept = (saved.get("channel_prompt"), saved.get("parent_chat_id"))  # after a restart
+        if not isinstance(kept, tuple) or len(kept) != 2:
+            return  # no turn yet to reuse
+        prompt = renote(kept[0], note)
+        if prompt != kept[0]:
+            conversation = getattr(make(key), "conversation", None)
+            if conversation is None or not hasattr(conversation, "channel_pin"):
+                return
+            conversation.channel_pin = (prompt, kept[1])  # never None: Hermes would restore the old one
+        if saved is not None and callable(write) and renote(saved.get("channel_prompt"), note) != saved.get("channel_prompt"):
+            write(key, {**saved, "channel_prompt": renote(saved.get("channel_prompt"), note)},
+                  expected_session_id=session_id)
 
     def _chat_sessions_for(self, profile_id: str, limit: int) -> dict:
         """This chat's Hermes conversations, newest first (title, start, end). Read only."""
@@ -848,7 +880,7 @@ class LekoraAdapter(BasePlatformAdapter):
             tools_reader=self._tools_for, tools_writer=self._set_tools_for, persona=self._persona_for,
             hermes_streamer=self._hermes_streamer_for, env_value=self._env_value_for,
             chat_sessions_reader=self._chat_sessions_for, current_session_reader=self._current_session_for,
-            starts_fresh=self._starts_fresh,
+            starts_fresh=self._starts_fresh, repin=self._repin_project,
             chat_records=self._chat_records(), resume_check=self._resume_check,
             continuity_refresh=self._refresh_continuity,
             kanban_boards=_hermes_boards(), hermes_schedules=_hermes_schedules(), draft_llm=_draft_llm,

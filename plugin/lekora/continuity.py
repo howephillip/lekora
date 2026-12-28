@@ -115,6 +115,9 @@ class Records(Protocol):
     def lineage(self, profile_id: str, session_id: str) -> list[str]:
         """The conversation's ids across Hermes' compressions, oldest first, the live one last."""
 
+    def states(self, profile_id: str, ids: list[str]) -> Optional[dict[str, dict]]:
+        """``{id: {compressed, active}}`` for those of ``ids`` there are; None when unreadable."""
+
     def ranked(self, profile_id: str, *, include_automated: bool, sort: str, limit: int,
                offset: int = 0) -> tuple[list[dict], bool]:
         """Non-empty conversations by ``sort`` ("messages" or "cost", biggest first, newest first on a
@@ -267,6 +270,11 @@ class MemoryRecords:
         while (rows.get(ids[-1]) or {}).get("continued_as") in rows:
             ids.append(rows[ids[-1]]["continued_as"])
         return ids
+
+    def states(self, profile_id: str, ids: list[str]) -> Optional[dict[str, dict]]:
+        rows = self.sessions.get(profile_id, {})
+        return {i: {"compressed": bool(rows[i].get("continued_as")), "active": bool(rows[i].get("active"))}
+                for i in ids if i in rows}
 
     def ranked(self, profile_id: str, *, include_automated: bool, sort: str, limit: int,
                offset: int = 0) -> tuple[list[dict], bool]:

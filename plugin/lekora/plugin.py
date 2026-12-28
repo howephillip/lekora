@@ -167,9 +167,11 @@ class LekoraService:
         skill_llm: Optional[Callable[[str, str], Any]] = None,
         config_io: Optional[tuple] = None,
         starts_fresh: Optional[Callable[[str], bool]] = None,
+        repin: Optional[Callable[[str, str, Optional[str]], None]] = None,
     ) -> None:
-        # Whether an agent's next message opens a new Hermes conversation (after /stop), from the adapter.
+        # Whether an agent's next message opens a new Hermes conversation (a stuck one), from the adapter.
         self._starts_fresh = starts_fresh
+        self._repin = repin  # puts right the instruction Hermes keeps for turns it starts itself
         # (read, write) of an agent's config.yaml; default: Hermes' own (a demo host passes its own).
         self._config_io = config_io
         # Skills (docs/skills.md): Hermes' own catalog check and its model for drafting.
@@ -460,7 +462,7 @@ class LekoraService:
                 self._store, self.gateway.chats,
                 profiles=lambda: [p["profile_id"] for p in gateway_for_projects._profiles()],
                 boards=self._kanban_boards, changed=gateway_for_projects.publish_projects_changed,
-                starts_fresh=self._starts_fresh)
+                starts_fresh=self._starts_fresh, repin=self._repin)
             self._projects_watch = asyncio.create_task(
                 self.gateway.projects.watch(active=gateway_for_projects.phones_connected))
         self._schedules_watch = None
@@ -482,8 +484,11 @@ class LekoraService:
         sync = getattr(self._bridge, "sync_chat_origins", None)
         self.gateway.name_changed = sync if callable(sync) else None
         # "/model … --global" and friends, from the model picker: handed to Hermes like a typed command.
-        self.prompts.send_command = lambda chat_id, text: self._bridge.deliver_to_agent(
-            chat_id, text, "lekora-" + uuid.uuid4().hex[:12])
+        def send_command(chat_id: str, text: str) -> Any:
+            if self.gateway is not None and self.gateway.projects is not None:
+                self.gateway.projects.switching(chat_id, text)  # the next turn waits for a /new or /resume
+            return self._bridge.deliver_to_agent(chat_id, text, "lekora-" + uuid.uuid4().hex[:12])
+        self.prompts.send_command = send_command
         # The Model button's /model: under its own id, so Hermes' text replies to it can be told apart.
         self.prompts.send_command_as = lambda chat_id, text, message_id: self._bridge.deliver_to_agent(
             chat_id, text, message_id)
