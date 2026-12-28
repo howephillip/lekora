@@ -8,7 +8,7 @@ Owner's request (2026-12-27; drawing approved 2026-12-28): a project gathers wha
 - **Files** are not put in: they are the files sent in the project's chats.
 - **Tasks** are Board tasks you add, plus the hand-offs made in the project's chats (they appear by themselves).
 - Deleting a project removes only the grouping. Chats, tasks and files stay.
-- Agents are **not** told about projects (that would add words to what they are sent; it needs the owner's OK first).
+- **What agents are told** (owner, 2026-12-28): only a chat **started in** a project (New Chat in This Project) has the project's name and goal passed to its agent, as Hermes' per-turn chat instruction (never in the user's message), until the chat is taken out. A chat moved in afterwards is not told.
 
 ## Screens (the approved drawing)
 - **Home:** a **Projects** row of cards between the agents and the chats: emoji, name, one status line ("1 needs you", else "2 working", else "6 of 10 done"), a thin progress bar. Only when there is a project: with none, Home looks as before. A chat row in a project carries a small chip (emoji and name).
