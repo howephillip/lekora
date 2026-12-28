@@ -136,6 +136,41 @@ CREATE TABLE IF NOT EXISTS groups (
 );
 """
 
+# Projects (docs/projects.md): a name, an emoji and a goal; which chats and Board tasks are in them.
+# A chat is in at most one project. ``session_id`` is the chat's Hermes conversation now; ``earlier_json``
+# the ids it had before Hermes compressed it (its older messages are tagged with those). A project's
+# ``profile_id`` is the agent it was started from; its task rows carry the same.
+PROJECTS = """
+CREATE TABLE IF NOT EXISTS projects (
+    project_id  TEXT PRIMARY KEY,
+    instance_id TEXT NOT NULL,
+    profile_id  TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    icon        TEXT NOT NULL,
+    goal        TEXT NOT NULL DEFAULT '',
+    created_at  REAL NOT NULL,
+    updated_at  REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS project_chats (
+    instance_id  TEXT NOT NULL,
+    profile_id   TEXT NOT NULL,
+    session_id   TEXT NOT NULL,
+    project_id   TEXT NOT NULL,
+    earlier_json TEXT NOT NULL DEFAULT '[]',
+    added_at     REAL NOT NULL,
+    PRIMARY KEY (instance_id, profile_id, session_id)
+);
+CREATE TABLE IF NOT EXISTS project_tasks (
+    instance_id TEXT NOT NULL,
+    profile_id  TEXT NOT NULL,
+    project_id  TEXT NOT NULL,
+    board       TEXT NOT NULL,
+    task_id     TEXT NOT NULL,
+    added_at    REAL NOT NULL,
+    PRIMARY KEY (instance_id, project_id, board, task_id)
+);
+"""
+
 # The app's own settings per agent (docs/voice.md: voice, speed, speak replies), kept on the
 # Hermes instance so a new phone gets them too (AGENTS.md rule 3).
 APP_SETTINGS = """
@@ -261,6 +296,7 @@ class Store:
             self._db.executescript(ARTIFACTS)
             self._db.executescript(GROUPS)
             self._db.executescript(MCP_ORIGINS)
+            self._db.executescript(PROJECTS)
             # The version last shown as a card (changes made outside the tools get one too).
             columns = {r[1] for r in self._db.execute("PRAGMA table_info(artifacts)")}
             if "announced" not in columns:
@@ -858,11 +894,126 @@ class Store:
             self._db.execute(
                 "DELETE FROM app_settings WHERE instance_id = ? AND profile_id = ?",
                 (self.instance_id, profile_id))
-            for table in ("artifacts", "artifact_versions", "artifact_page_state"):
+            for table in ("artifacts", "artifact_versions", "artifact_page_state", "project_chats"):
                 self._db.execute(f"DELETE FROM {table} WHERE instance_id = ? AND profile_id = ?",
+                                 (self.instance_id, profile_id))
+            # A project is every agent's: one started from this agent stays, as Default's.
+            for table in ("projects", "project_tasks"):
+                self._db.execute(f"UPDATE {table} SET profile_id = 'default' WHERE instance_id = ? AND profile_id = ?",
                                  (self.instance_id, profile_id))
             self._db.commit()
             return cur.rowcount
+
+    # ---- projects (docs/projects.md) ------------------------------------------
+
+    def list_projects(self) -> list[dict]:
+        """Every project, the one changed last first."""
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM projects WHERE instance_id = ? ORDER BY updated_at DESC, rowid DESC",
+                                    (self.instance_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_project(self, project_id: str) -> Optional[dict]:
+        with self._lock:
+            row = self._db.execute("SELECT * FROM projects WHERE instance_id = ? AND project_id = ?",
+                                   (self.instance_id, project_id)).fetchone()
+        return dict(row) if row else None
+
+    def add_project(self, project_id: str, profile_id: str, name: str, icon: str, goal: str) -> None:
+        now = self._clock().timestamp()
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO projects (project_id, instance_id, profile_id, name, icon, goal, created_at, updated_at)"
+                " VALUES (?,?,?,?,?,?,?,?)", (project_id, self.instance_id, profile_id, name, icon, goal, now, now))
+            self._db.commit()
+
+    def update_project(self, project_id: str, **fields: Any) -> None:
+        """``name``, ``icon``, ``goal``; with none, only that it changed now."""
+        keys = [k for k in ("name", "icon", "goal") if k in fields]
+        with self._lock:
+            self._db.execute(
+                f"UPDATE projects SET {''.join(k + ' = ?, ' for k in keys)}updated_at = ?"
+                " WHERE instance_id = ? AND project_id = ?",
+                (*[fields[k] for k in keys], self._clock().timestamp(), self.instance_id, project_id))
+            self._db.commit()
+
+    def delete_project(self, project_id: str) -> None:
+        """Only the grouping: chats, tasks and files stay."""
+        with self._lock:
+            for table in ("projects", "project_chats", "project_tasks"):
+                self._db.execute(f"DELETE FROM {table} WHERE instance_id = ? AND project_id = ?",
+                                 (self.instance_id, project_id))
+            self._db.commit()
+
+    def project_chats(self, profile_id: Optional[str] = None) -> list[dict]:
+        """``[{profile_id, session_id, project_id, earlier, added_at}]``, of one agent or all."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT profile_id, session_id, project_id, earlier_json, added_at FROM project_chats"
+                " WHERE instance_id = ? AND (? IS NULL OR profile_id = ?) ORDER BY added_at, rowid",
+                (self.instance_id, profile_id, profile_id)).fetchall()
+        return [{"profile_id": r["profile_id"], "session_id": r["session_id"], "project_id": r["project_id"],
+                 "earlier": json.loads(r["earlier_json"]), "added_at": r["added_at"]} for r in rows]
+
+    def put_project_chat(self, profile_id: str, session_id: str, project_id: str, earlier: list[str],
+                         added_at: Optional[float] = None, replaces: Optional[str] = None) -> None:
+        """Saves a chat in a project; ``replaces``: the id it was saved under until now."""
+        with self._lock:
+            if replaces:
+                self._db.execute(
+                    "DELETE FROM project_chats WHERE instance_id = ? AND profile_id = ? AND session_id = ?",
+                    (self.instance_id, profile_id, replaces))
+            self._db.execute(
+                "INSERT OR REPLACE INTO project_chats (instance_id, profile_id, session_id, project_id, earlier_json,"
+                " added_at) VALUES (?,?,?,?,?,?)",
+                (self.instance_id, profile_id, session_id, project_id, json.dumps(earlier),
+                 self._clock().timestamp() if added_at is None else added_at))
+            self._db.commit()
+
+    def remove_project_chat(self, profile_id: str, session_id: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM project_chats WHERE instance_id = ? AND profile_id = ? AND session_id = ?",
+                             (self.instance_id, profile_id, session_id))
+            self._db.commit()
+
+    def project_tasks(self) -> list[dict]:
+        """``[{project_id, board, task_id, added_at}]``: the Board tasks added by hand."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT project_id, board, task_id, added_at FROM project_tasks WHERE instance_id = ?"
+                " ORDER BY added_at, rowid", (self.instance_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def add_project_task(self, profile_id: str, project_id: str, board: str, task_id: str) -> None:
+        with self._lock:
+            self._db.execute(
+                "INSERT OR IGNORE INTO project_tasks (instance_id, profile_id, project_id, board, task_id, added_at)"
+                " VALUES (?,?,?,?,?,?)",
+                (self.instance_id, profile_id, project_id, board, task_id, self._clock().timestamp()))
+            self._db.commit()
+
+    def remove_project_task(self, project_id: str, board: str, task_id: str) -> bool:
+        with self._lock:
+            cur = self._db.execute(
+                "DELETE FROM project_tasks WHERE instance_id = ? AND project_id = ? AND board = ? AND task_id = ?",
+                (self.instance_id, project_id, board, task_id))
+            self._db.commit()
+            return cur.rowcount > 0
+
+    def project_events(self, profile_id: str, sessions: list[str]) -> list[Event]:
+        """This agent's messages that carry files, a hand-off or a waiting card, and belong to one of
+        ``sessions`` or to none saved (older ones, placed by time)."""
+        marks = ",".join("?" for _ in sessions)
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM events WHERE instance_id = ? AND profile_id = ? AND event_type = 'chat.message'"
+                " AND (json_extract(payload_json, '$.files') IS NOT NULL"
+                " OR json_extract(payload_json, '$.delegation') IS NOT NULL"
+                " OR json_extract(payload_json, '$.card.status') = 'pending')"
+                " AND (json_extract(payload_json, '$.session') IS NULL"
+                f" OR json_extract(payload_json, '$.session') IN ({marks})) ORDER BY seq",
+                (self.instance_id, profile_id, *sessions)).fetchall()
+        return [self._event(r) for r in rows]
 
     # ---- group chats (docs/group-chats.md) ------------------------------------
 

@@ -540,6 +540,19 @@ class LekoraAdapter(BasePlatformAdapter):
         entry = store.lookup_by_session_key(key)
         return entry.session_id if entry else None
 
+    def _starts_fresh(self, profile_id: str) -> bool:
+        """Whether Hermes will answer this agent's next message in a new conversation (after /stop it
+        marks the route suspended): then it isn't in the current chat's project. Read only; Hermes
+        internals: re-check on upgrades."""
+        runner = self.gateway_runner
+        key = self._session_key_for(profile_id)
+        store = getattr(runner, "session_store", None) if runner is not None else None
+        entry = store.lookup_by_session_key(key) if key and store is not None else None
+        if entry is None:
+            return False
+        reason = getattr(store, "_route_reset_reason", None)
+        return bool(reason(entry)) if callable(reason) else bool(getattr(entry, "suspended", False))
+
     def _chat_sessions_for(self, profile_id: str, limit: int) -> dict:
         """This chat's Hermes conversations, newest first (title, start, end). Read only."""
         from gateway.run import _profile_runtime_scope
@@ -835,6 +848,7 @@ class LekoraAdapter(BasePlatformAdapter):
             tools_reader=self._tools_for, tools_writer=self._set_tools_for, persona=self._persona_for,
             hermes_streamer=self._hermes_streamer_for, env_value=self._env_value_for,
             chat_sessions_reader=self._chat_sessions_for, current_session_reader=self._current_session_for,
+            starts_fresh=self._starts_fresh,
             chat_records=self._chat_records(), resume_check=self._resume_check,
             continuity_refresh=self._refresh_continuity,
             kanban_boards=_hermes_boards(), hermes_schedules=_hermes_schedules(), draft_llm=_draft_llm,

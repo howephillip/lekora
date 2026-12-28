@@ -183,6 +183,8 @@ class _Conn:
 MCP_REQUESTS = ("mcp.all", "mcp.catalog", "mcp.registry.search", "mcp.add", "mcp.copy", "mcp.enable", "mcp.remove",
                 "mcp.test", "mcp.signin.start", "mcp.signin.finish", "mcp.signin.cancel")
 VAULT_REQUESTS = ("vault.list", "vault.reveal", "vault.save", "vault.remove", "vault.check.dismiss")
+PROJECT_REQUESTS = ("projects.list", "projects.get", "projects.create", "projects.update", "projects.delete",
+                    "projects.assign", "projects.task")
 
 
 class _Reject(Exception):
@@ -236,6 +238,7 @@ class Gateway:
         self.kanban: Optional[Any] = None      # Kanban: Hermes' board (docs/kanban.md)
         self.schedules: Optional[Any] = None   # Schedules: agents' Hermes cron jobs (docs/scheduler.md)
         self.chats: Optional[Any] = None       # ChatSessions: past chats (docs/chats.md)
+        self.projects: Optional[Any] = None    # Projects (docs/projects.md)
         # The voice notes waiting for Hermes' transcript, per chat, oldest first: (seq, when) (docs/voice.md).
         self._awaiting_transcript: dict[str, list[tuple[int, float]]] = {}
         # The last message of each chat still being given to the agent; the next one waits for it.
@@ -665,6 +668,8 @@ class Gateway:
 
     async def publish_typing(self, profile_id: str, active: bool, status: Optional[str] = None) -> None:
         """Whether an agent is working, and on what. Not stored or replayed."""
+        if self.projects is not None:
+            self.projects.typing(profile_id, active)  # "2 working" (docs/projects.md)
         data: dict[str, Any] = {"active": active}
         if active and status:
             data["status"] = status
@@ -795,6 +800,8 @@ class Gateway:
         elif type_ in ("chats.list", "chat.history", "chat.resume", "chats.overview", "chats.search", "chat.delete",
                        "chat.rename"):
             await self._chats_request(conn, msg_id, type_, env.get("profile_id"), data)
+        elif type_ in PROJECT_REQUESTS:
+            await self._projects_request(conn, msg_id, type_, data)
         elif type_ == "continuity.allow":
             await self._continuity_allow(conn, msg_id)
         elif type_ in ("artifacts.list", "artifact.get", "artifact.save", "artifact.state.save"):
@@ -1489,11 +1496,14 @@ class Gateway:
                     await self.chats.delete(profile_id, chat, name=name)
                 except ChatError as exc:
                     raise _Reject(exc.code, exc.reason, True, False, msg_id)
+                left = self.projects is not None and self.projects.forget_chat(profile_id, session_id)
                 result = {"session_id": session_id}
                 await self._send(conn, self._envelope(type_ + ".result", result, msg_id=msg_id, profile_id=profile_id))
                 # Every other phone drops it too.
                 gone = self._envelope("chat.deleted", {"session_id": session_id}, profile_id=profile_id)
                 self._tell_phones(gone, but=conn)
+                if left:  # it left its project too
+                    await self.projects.changed()
                 return
             elif type_ == "chat.rename":
                 # Owner, 2026-12-24: any chat, from any app, renamed with Hermes' own title setter.
@@ -1541,6 +1551,49 @@ class Gateway:
         """A turn another app took in this agent's Lekora conversation: into the chat, to every phone."""
         seq = self.store.append_event(profile_id, "chat.message", payload, created_at=created_at)
         await self._broadcast(self.store.get_event(seq))
+
+    # ---- projects (docs/projects.md, protocol §33) ------------------------------
+
+    async def publish_projects_changed(self) -> None:
+        """Phones ask for the projects again."""
+        await self._broadcast_ephemeral(self._envelope("projects.changed", {}))
+
+    async def _projects_request(self, conn: _Conn, msg_id: Optional[str], type_: str, data: dict) -> None:
+        from .projects import ProjectError
+        projects = self.projects
+        if projects is None:
+            raise _Reject("UNAVAILABLE", "Projects aren't available on this Hermes instance", True, False, msg_id)
+        try:
+            if type_ == "projects.list":
+                result: dict[str, Any] = await asyncio.to_thread(projects.list)
+            elif type_ == "projects.get":
+                result = await asyncio.to_thread(projects.get, data.get("project_id"))
+            else:
+                change = {"projects.create": projects.create, "projects.update": projects.update,
+                          "projects.delete": projects.delete, "projects.assign": projects.assign,
+                          "projects.task": projects.task}[type_]
+                result = await asyncio.to_thread(change, data)
+        except ProjectError as exc:
+            raise _Reject(exc.code, exc.reason, True, False, msg_id)
+        except Exception as exc:
+            log.exception("Lekora: %s failed", type_)
+            raise _Reject("UNAVAILABLE", f"Hermes couldn't do that: {exc}", True, False, msg_id)
+        await self._send(conn, self._envelope(type_ + ".result", result, msg_id=msg_id))
+        if type_ not in ("projects.list", "projects.get"):
+            await projects.changed()
+
+    async def _project_note(self, profile_id: str) -> Optional[str]:
+        """For a turn in a chat that's in a project: its name and goal, as Hermes' per-turn chat
+        instruction (AGENTS.md rule 7 exception; docs/projects.md). Never part of the message."""
+        if self.projects is None:
+            return None
+        try:
+            if not self.projects.has_chats(profile_id):
+                return None
+            return await asyncio.to_thread(self.projects.note, profile_id)
+        except Exception:
+            log.warning("Lekora: couldn't tell the agent about this chat's project", exc_info=True)
+            return None
 
     # ---- group chats (docs/group-chats.md) -------------------------------------
 
@@ -1904,7 +1957,8 @@ class Gateway:
                     await self.prompts.user_message(profile_id, request)
             if self.voice_replies is not None:
                 self.voice_replies.user_message(profile_id, False, False)
-            self._spawn(self._dispatch(profile_id, request, str(uuid.uuid4()), instructions=LIVE_NOTE))
+            instructions = "\n\n".join(filter(None, (LIVE_NOTE, await self._project_note(profile_id))))
+            self._spawn(self._dispatch(profile_id, request, str(uuid.uuid4()), instructions=instructions))
             async for piece in turn_pieces(updates):
                 yield piece
         finally:
@@ -2129,6 +2183,9 @@ class Gateway:
                         extra["heard"] = heard  # cut off: what of the last reply was heard (docs/voice.md §3)
                 if instructions:
                     extra["instructions"] = instructions  # personality voice (docs/voice.md §2)
+            note = await self._project_note(profile_id)
+            if note:  # after any call or voice note, never instead of it
+                extra["instructions"] = "\n\n".join(filter(None, (extra.get("instructions"), note)))
             await self._dispatch(profile_id, text, msg_id or str(uuid.uuid4()), **extra)
         except asyncio.CancelledError:
             raise

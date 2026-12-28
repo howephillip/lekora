@@ -75,6 +75,18 @@ class FakeBoards:
     def use_board(self, slug):
         self.current = slug
 
+    def follow(self, board, task_ids):
+        out = []
+        for task_id in task_ids:
+            t = self.tasks_.get(task_id)
+            if t is None or t.get("board", "default") != board:
+                out.append({"id": task_id, "status": "archived"})  # as Hermes' code says for a deleted one
+                continue
+            out.append({"id": task_id, "title": t["title"], "status": t["status"], "assignee": t.get("assignee"),
+                        "completed_at": t.get("completed_at"), "created_at": t.get("created_at"),
+                        "doing": t.get("doing"), "summary": t.get("summary"), "error": None})
+        return out
+
     def workflow(self):
         return [{"key": k, "label": k.capitalize()} for k in ("triage", "todo", "ready", "running", "blocked", "done")], MOVES
 

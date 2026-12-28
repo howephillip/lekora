@@ -112,6 +112,9 @@ class Records(Protocol):
         (``gateway``: came in through a messaging platform, e.g. Lekora; ``internal``: Hermes' own note;
         ``first``: for a message Hermes saved again while shortening the chat, the id it had before)."""
 
+    def lineage(self, profile_id: str, session_id: str) -> list[str]:
+        """The conversation's ids across Hermes' compressions, oldest first, the live one last."""
+
     def ranked(self, profile_id: str, *, include_automated: bool, sort: str, limit: int,
                offset: int = 0) -> tuple[list[dict], bool]:
         """Non-empty conversations by ``sort`` ("messages" or "cost", biggest first, newest first on a
@@ -199,7 +202,7 @@ class MemoryRecords:
 
     def _rows(self, profile_id: str, include_automated: bool) -> list[dict]:
         rows = [self._summary(r) for r in self.sessions.get(profile_id, {}).values()
-                if include_automated or not is_automated(r["source"])]
+                if (include_automated or not is_automated(r["source"])) and not r.get("continued_as")]
         rows.sort(key=lambda r: r["last_at"] or 0, reverse=True)
         return rows
 
@@ -246,6 +249,24 @@ class MemoryRecords:
         return [{**m, "gateway": m["gateway"] or gateway.get(m.get("first"), False)}
                 for m in row["messages"]
                 if m["id"] > after_id and m["role"] in ("user", "assistant") and not m.get("replaced")]
+
+    def compress(self, profile_id: str, session_id: str, new_id: str) -> None:
+        """Hermes shortens a long chat into a new conversation: the old one is listed no more."""
+        old = self.sessions[profile_id][session_id]
+        old["continued_as"] = new_id
+        self.sessions[profile_id][new_id] = {**old, "id": new_id, "continued_as": None, "continues": session_id,
+                                             "messages": list(old["messages"])}
+        if self.current_ids.get(profile_id) == session_id:
+            self.current_ids[profile_id] = new_id
+
+    def lineage(self, profile_id: str, session_id: str) -> list[str]:
+        rows = self.sessions.get(profile_id, {})
+        ids = [session_id]
+        while (rows.get(ids[0]) or {}).get("continues") in rows:
+            ids.insert(0, rows[ids[0]]["continues"])
+        while (rows.get(ids[-1]) or {}).get("continued_as") in rows:
+            ids.append(rows[ids[-1]]["continued_as"])
+        return ids
 
     def ranked(self, profile_id: str, *, include_automated: bool, sort: str, limit: int,
                offset: int = 0) -> tuple[list[dict], bool]:

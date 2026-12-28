@@ -166,7 +166,10 @@ class LekoraService:
         skills_scan: Optional[Callable[[str], Optional[dict]]] = None,
         skill_llm: Optional[Callable[[str, str], Any]] = None,
         config_io: Optional[tuple] = None,
+        starts_fresh: Optional[Callable[[str], bool]] = None,
     ) -> None:
+        # Whether an agent's next message opens a new Hermes conversation (after /stop), from the adapter.
+        self._starts_fresh = starts_fresh
         # (read, write) of an agent's config.yaml; default: Hermes' own (a demo host passes its own).
         self._config_io = config_io
         # Skills (docs/skills.md): Hermes' own catalog check and its model for drafting.
@@ -448,6 +451,18 @@ class LekoraService:
                 / "lekora-backups" / "tasks",
                 upload=self._uploaded_file)
             self._kanban_watch = asyncio.create_task(self.gateway.kanban.watch(active=gateway.phones_connected))
+        self._projects_watch = None
+        if self.gateway.chats is not None:
+            # Projects (docs/projects.md): a grouping over chats, Board tasks and files, in Lekora's store.
+            from .projects import Projects
+            gateway_for_projects = self.gateway
+            self.gateway.projects = Projects(
+                self._store, self.gateway.chats,
+                profiles=lambda: [p["profile_id"] for p in gateway_for_projects._profiles()],
+                boards=self._kanban_boards, changed=gateway_for_projects.publish_projects_changed,
+                starts_fresh=self._starts_fresh)
+            self._projects_watch = asyncio.create_task(
+                self.gateway.projects.watch(active=gateway_for_projects.phones_connected))
         self._schedules_watch = None
         if self._hermes_schedules is not None:
             from .schedules import Schedules
@@ -628,7 +643,8 @@ class LekoraService:
             **({"model_info": self._model_info} if self._model_info else {}))
 
     async def stop(self) -> None:
-        for name in ("_artifact_watch", "_kanban_watch", "_schedules_watch", "_helpers_watch", "_continuity_watch"):
+        for name in ("_artifact_watch", "_kanban_watch", "_schedules_watch", "_helpers_watch", "_continuity_watch",
+                     "_projects_watch"):
             watch = getattr(self, name, None)
             if watch is not None:
                 watch.cancel()

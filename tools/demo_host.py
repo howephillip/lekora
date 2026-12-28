@@ -705,6 +705,31 @@ def demo_files():
     return sorted(f for f in Path(folder).iterdir() if f.is_file() and not f.name.startswith(".")) if folder else []
 
 
+async def seed_demo_projects(svc, demo, tmp):
+    """Two made-up projects (docs/projects.md): chats, Board tasks, a file and a question that waits."""
+    projects = svc.gateway.projects
+
+    def make(name, icon, goal, chats, tasks):
+        project_id = projects.create({"name": name, "icon": icon, "goal": goal})["project"]["project_id"]
+        for pid, session_id in chats:
+            projects.assign({"profile_id": pid, "session_id": session_id, "project_id": project_id})
+        for task_id in tasks:  # demo_board()'s, numbered in the order it makes them
+            projects.task({"project_id": project_id, "board": "default", "task_id": task_id, "on": True})
+
+    make("Launch party", "\N{PARTY POPPER}", "40 guests by the river, under $2,000",
+         [("scout", "tg-cafe"), ("juniper", "desk-notes"), ("juniper", "lk-juniper")], ["t_1", "t_2", "t_6", "t_8"])
+    make("Coast weekend", "\N{WATER WAVE}", "Two quiet nights by the sea in spring",
+         [("atlas", "tui-packing"), ("atlas", "hermes-app-1"), ("atlas", "lk-atlas"), ("scout", "cli-hike")],
+         ["t_4", "t_7"])
+    plan = tmp / "Coast weekend.txt"
+    plan.write_text("Coast weekend\n\nSat: cliff walk, sunset on the pier\nSun: slow breakfast, home by 6\n")
+    await svc.gateway.publish_files(
+        "atlas", [svc.gateway.files.add_agent_file("atlas", plan, plan.name, "text/plain")], "Here's the plan so far.")
+    demo.asking = "atlas"
+    await svc.prompts.ask_question("atlas", "demo", "Which day should we go kayaking?",
+                                   ["Saturday", "Sunday", "Skip kayaking"], "demo-project-q")
+
+
 async def main():
     keep = os.environ.get("DEMO_DATA")
     tmp = Path(keep) if keep else Path(tempfile.mkdtemp(prefix="lekora-demo-"))
@@ -749,6 +774,8 @@ async def main():
         if files := demo_files():  # and one message with them all, in Juniper's chat
             keep = svc.gateway.files.add_agent_file
             await svc.gateway.publish_files("juniper", [keep("juniper", f) for f in files], "Here's the bottle.")
+    if not svc.store.list_projects():
+        await seed_demo_projects(svc, demo, tmp)
     out = io.StringIO()
     run_pair(svc.store, out, extra_hosts=["127.0.0.1"], listening=lambda p: True)
     print(out.getvalue(), flush=True)
