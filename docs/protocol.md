@@ -710,3 +710,16 @@ Answers are `prompt.respond`, with `profile_id` of the chat:
 - A card no longer pending is not an error: the ack has its current `status`, and what was sent is thrown away.
 - Errors: `INVALID_ANSWER` (`reason`: "Enter a username or email", "Enter a password", "That username is too long",
   "That password is too long"; the card stays pending), `UNKNOWN_CARD`, `UNAVAILABLE`.
+
+## 32. Backup models (spec: `backup-models.md`)
+The models an agent tries, in order, when its main model fails: Hermes' own `fallback_providers`. Each request names one agent in the envelope's `profile_id`.
+
+- `models.backups.get` `{}` → `{main, backups, same_for_all, agents}`.
+  - `main`: `{provider, model}`, the agent's main model, or `null`.
+  - `backups`: `[{ref, provider, model}]` in the order Hermes tries them (entries from the older `fallback_model` key included). `ref` is an opaque id of one saved entry. No key, address or other setting of an entry is ever sent.
+  - `agents`: how many agents there are. `same_for_all`: every agent has this same list.
+- `models.backups.set` `{backups, all}` → the same shape as `get`, plus `failed`: the `profile_id`s that couldn't be written (only with `all`).
+  - `backups`: the whole new list, at most 10. An entry is `{ref}` (keep that saved entry, with whatever else it holds) or `{provider, model}` (a new one). `[]` removes all backups.
+  - `all: true` writes the same list to every agent. `false` or absent: only this one.
+- Errors: `UNKNOWN_PROFILE` (a group too), `INVALID_REQUEST` (not a model or provider name, or more than 10), `CHANGED` (a `ref` is no longer there: get the list again), `UNAVAILABLE`.
+- A change applies from the next message; no restart. An older plugin doesn't know these messages and answers as for any unknown one.
