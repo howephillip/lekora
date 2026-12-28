@@ -38,6 +38,69 @@ final class FakeHost: @unchecked Sendable {
 
     /// The routing saved by models.routing.set (docs/model-picker.md).
     var routing: [String: Any] = ["mode": "balanced", "hosts": []]
+    /// Backup models (docs/backup-models.md): each agent's saved entries, and every agent's main model.
+    var backupLists: [String: [[String: String]]] = [:]
+    var backupMain: [String: String]? = ["provider": "aimlapi", "model": "maker/main-model"]
+    /// Agents a `set` with `all` can't write.
+    var backupsFail: [String] = []
+    /// The next `set` is refused with this code.
+    var backupsRefusal: String?
+    /// A plugin from before backup models.
+    var lacksBackups = false
+    private var backupRefs = 0
+
+    /// Saved entries for one agent, each with its own ref.
+    func saveBackups(_ models: [(provider: String, model: String)], for profile: String) {
+        backupLists[profile] = models.map { newBackup($0.provider, $0.model) }
+    }
+
+    private func newBackup(_ provider: String, _ model: String) -> [String: String] {
+        backupRefs += 1
+        return ["ref": "r\(backupRefs)", "provider": provider, "model": model]
+    }
+
+    private func backupsData(_ profile: String) -> [String: Any] {
+        let list = backupLists[profile] ?? []
+        func plain(_ entries: [[String: String]]) -> [String] { entries.map { "\($0["provider"] ?? "") \($0["model"] ?? "")" } }
+        let ids = profiles.compactMap { $0["profile_id"] }
+        return ["main": backupMain as Any? ?? NSNull(), "backups": list,
+                "same_for_all": ids.allSatisfy { plain(backupLists[$0] ?? []) == plain(list) }, "agents": ids.count]
+    }
+
+    private func answerBackups(_ type: String, _ data: [String: Any], profile: String, id: String?, on connection: NWConnection) {
+        if lacksBackups {
+            send(error: "INVALID_MESSAGE", reason: "Unknown message type: \(type)", id: id, on: connection, close: false)
+            return
+        }
+        var failed: [String] = []
+        if type == "models.backups.set" {
+            if let code = backupsRefusal {
+                backupsRefusal = nil
+                send(error: code, reason: code == "CHANGED" ? "The list changed." : "Hermes couldn't save it.", id: id, on: connection, close: false)
+                return
+            }
+            let all = data["all"] as? Bool ?? false
+            var list: [[String: String]] = []
+            for entry in data["backups"] as? [[String: String]] ?? [] {
+                if let ref = entry["ref"] {
+                    guard let kept = backupLists[profile]?.first(where: { $0["ref"] == ref }) else {
+                        send(error: "CHANGED", reason: "The list changed.", id: id, on: connection, close: false)
+                        return
+                    }
+                    list.append(kept)
+                } else {
+                    list.append(newBackup(entry["provider"] ?? "", entry["model"] ?? ""))
+                }
+            }
+            for agent in all ? profiles.compactMap({ $0["profile_id"] }) : [profile] {
+                if all && backupsFail.contains(agent) { failed.append(agent) } else { backupLists[agent] = list }
+            }
+        }
+        var reply = backupsData(profile)
+        if type == "models.backups.set" { reply["failed"] = failed }
+        send(type: type + ".result", id: id, data: reply, profileId: profile, on: connection)
+    }
+
     /// A plugin that knows AIML API (false: an older one, which answers as before).
     var aimlapi = true
 
@@ -1228,6 +1291,10 @@ final class FakeHost: @unchecked Sendable {
             reply["backup"] = "/home/x/.hermes/lekora-backups/config/bruce/config.yaml.20261109-120000"
             send(type: "models.routing.set.result", id: id, data: reply,
                  profileId: message["profile_id"] as? String, on: connection)
+
+        case "models.backups.get", "models.backups.set":
+            answerBackups(message["type"] as? String ?? "", data, profile: message["profile_id"] as? String ?? "",
+                          id: id, on: connection)
 
         case "voice.call_model.get":
             send(type: "voice.call_model.get.result", id: id, data: aimlapi ? ["aimlapi": true] : [:],

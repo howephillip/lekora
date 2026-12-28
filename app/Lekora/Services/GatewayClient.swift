@@ -1335,6 +1335,18 @@ public final class GatewayClient: ObservableObject {
                           data: CallModelData(model: model, provider: provider), reply: CallModelData.self, timeout: 30)
     }
 
+    /// The models this agent falls back to when its main one fails (docs/backup-models.md).
+    public func backupModels(for profileId: String) async throws -> BackupModelsData {
+        try await request(type: "models.backups.get", profileId: profileId, data: EmptyData(),
+                          reply: BackupModelsData.self, timeout: 20)
+    }
+
+    /// Replaces the list (in the agent's Hermes settings, backed up first); with `all`, every agent's.
+    public func setBackupModels(_ backups: [BackupEntry], all: Bool, for profileId: String) async throws -> BackupModelsData {
+        try await request(type: "models.backups.set", profileId: profileId,
+                          data: BackupModelsRequest(backups: backups, all: all), reply: BackupModelsData.self, timeout: 30)
+    }
+
     // MARK: - Vault (docs/vault.md, protocol.md §31)
     // Nothing here is kept: each answer goes to the Vault screen that asked, never to this phone's cache.
 

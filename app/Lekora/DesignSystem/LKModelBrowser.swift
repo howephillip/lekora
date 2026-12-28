@@ -349,10 +349,20 @@ enum LKModelList {
 
 // MARK: - The sheet
 
+/// The list opened only to choose a model for something else (a backup, docs/backup-models.md): the
+/// chat's model doesn't change, and nothing is asked of Hermes.
+struct LKModelPickOnly {
+    let title: String
+    /// Why one can't be chosen ("Main", "Added"); nil: it can.
+    let taken: (_ model: String, _ provider: String) -> String?
+    let pick: (_ model: String, _ provider: String) -> Void
+}
+
 struct LKModelPickerSheet: View {
     let card: PromptCard
     let actions: LKPromptActions
     var agentName = "this agent"
+    var pickOnly: LKModelPickOnly?
     @Environment(\.dismiss) private var dismiss
     @State private var query = LKModelQuery()
     @State private var details: [String: [String: CatalogModel]] = [:]   // provider -> model id -> details
@@ -406,7 +416,7 @@ struct LKModelPickerSheet: View {
         // work from OpenRouter's list and a model's own page too.
         NavigationStack(path: $path) {
             list
-                .navigationTitle("Choose a Model")
+                .navigationTitle(pickOnly?.title ?? "Choose a Model")
                 .navigationSubtitle(agentName)
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
@@ -415,8 +425,10 @@ struct LKModelPickerSheet: View {
                     switch route {
                     case .browse(let provider):
                         LKCatalogBrowser(provider: provider, models: catalogs[provider], problem: problems[provider],
-                                         current: card.currentProvider == provider.rawValue ? card.currentModel : nil,
+                                         current: pickOnly == nil && card.currentProvider == provider.rawValue ? card.currentModel : nil,
                                          switching: switching, retry: { Task { await loadDetails(of: provider.rawValue) } },
+                                         use: pickOnly == nil ? "Use" : "Add",
+                                         taken: { pickOnly?.taken($0, provider.rawValue) },
                                          choose: { ask($0, provider.rawValue) })
                     case .detail(let model, let provider):
                         LKModelDetail(model: model, provider: provider,
@@ -472,7 +484,7 @@ struct LKModelPickerSheet: View {
             LKModelFilterBar(filters: $query.filters, models: details.values.flatMap(\.values) + catalogs.values.flatMap { $0 },
                              labels: providers.flatMap { ($0.modelLabels ?? [:]).values })
             LKPage(spacing: LK.Spacing.sm) {
-                if !query.isActive { inUse }
+                if !query.isActive, pickOnly == nil { inUse }
                 if let sections {
                     if sections.isEmpty && query.isActive && gap == .none {
                         LKModelsNotFound(query: query)
@@ -486,8 +498,10 @@ struct LKModelPickerSheet: View {
                             if !section.entries.isEmpty { LKDayHeader(provider == .aiml ? "Popular" : "Hermes' Picks") }
                         }
                         LKModelSectionRows(section: section, all: query.isSearching || sections.count == 1, expanded: $expanded) { entry in
-                            LKModelRow(entry, isCurrent: entry.provider == card.currentProvider && entry.model.id == card.currentModel,
-                                       busy: switching == entry.model.id) { ask(entry.model, entry.provider) }
+                            let taken = pickOnly?.taken(entry.model.id, entry.provider)
+                            LKModelRow(entry, isCurrent: pickOnly == nil ? entry.provider == card.currentProvider && entry.model.id == card.currentModel : taken != nil,
+                                       busy: switching == entry.model.id, use: pickOnly == nil ? "Use" : "Add",
+                                       current: taken ?? "In Use") { ask(entry.model, entry.provider) }
                         }
                     }
                     if query.isActive { stillMissing }
@@ -501,7 +515,8 @@ struct LKModelPickerSheet: View {
         }
         .task(id: shown) {
             let (providers, details, catalogs, query) = (providers, details, known, query)
-            let (model, provider) = (card.currentModel, card.currentProvider)
+            // Choosing only: no card sits above the list, so nothing is left out of it.
+            let (model, provider) = pickOnly == nil ? (card.currentModel, card.currentProvider) : (nil, card.currentProvider)
             let made = await Task.detached(priority: .userInitiated) {
                 LKModelList.picker(providers, details: details, catalogs: catalogs, currentModel: model, currentProvider: provider, query)
             }.value
@@ -552,6 +567,11 @@ struct LKModelPickerSheet: View {
     private func ask(_ model: CatalogModel, _ provider: String) {
         guard switching == nil else { return }
         LKKeyboard.dismiss()
+        if let pickOnly {
+            guard pickOnly.taken(model.id, provider) == nil else { return }
+            pickOnly.pick(model.id, provider)
+            return dismiss()
+        }
         confirming = LKModelChoice(model: model, provider: provider)
     }
 
@@ -644,6 +664,7 @@ struct LKModelPickerSheet: View {
 /// left waiting (docs/model-picker.md).
 struct LKModelButtonSheet: View {
     var agentName = "this agent"
+    var pickOnly: LKModelPickOnly?
     /// Asks Hermes for the list (its /model, without a chat line).
     let open: () async throws -> PromptCard
     let actions: (PromptCard) -> LKPromptActions
@@ -660,7 +681,7 @@ struct LKModelButtonSheet: View {
         // One view that stays from opening to closing, so "put away" is only said when it is.
         ZStack {
             if let card {
-                LKModelPickerSheet(card: card, actions: tracked(actions(card)), agentName: agentName)
+                LKModelPickerSheet(card: card, actions: tracked(actions(card)), agentName: agentName, pickOnly: pickOnly)
             } else {
                 loading
             }
@@ -685,7 +706,7 @@ struct LKModelButtonSheet: View {
                     LKLoading("Getting \(agentName)'s models…")
                 }
             }
-            .navigationTitle("Choose a Model")
+            .navigationTitle(pickOnly?.title ?? "Choose a Model")
             .navigationSubtitle(agentName)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -745,16 +766,22 @@ struct LKModelRow: View {
     var showsMaker = false
     let isCurrent: Bool
     let busy: Bool
+    /// The button's word, and the tag on the one that's already chosen.
+    let use: String
+    let current: String
     let pick: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    init(_ entry: LKModelEntry, showsMaker: Bool = false, isCurrent: Bool, busy: Bool, pick: @escaping () -> Void) {
+    init(_ entry: LKModelEntry, showsMaker: Bool = false, isCurrent: Bool, busy: Bool, use: String = "Use",
+         current: String = "In Use", pick: @escaping () -> Void) {
         self.model = entry.model
         self.label = entry.label
         self.showsId = entry.showsId
         self.showsMaker = showsMaker
         self.isCurrent = isCurrent
         self.busy = busy
+        self.use = use
+        self.current = current
         self.pick = pick
     }
 
@@ -779,9 +806,9 @@ struct LKModelRow: View {
                 if busy {
                     ProgressView().frame(minWidth: 44, minHeight: 44)
                 } else if isCurrent {
-                    LKTag("In Use", symbol: "checkmark", tint: LK.Palette.success)
+                    LKTag(current, symbol: "checkmark", tint: LK.Palette.success)
                 } else {
-                    LKPillLabel("Use")
+                    LKPillLabel(use)
                 }
             }
             .lkSoftCard()
@@ -964,6 +991,9 @@ struct LKCatalogBrowser: View {
     let current: String?
     let switching: String?
     var retry: () -> Void = {}
+    var use = "Use"
+    /// Choosing only (`LKModelPickOnly`): why one can't be chosen.
+    var taken: (String) -> String? = { _ in nil }
     let choose: (CatalogModel) -> Void
     @State private var query = LKModelQuery()
     @State private var sort: LKModelSort = .maker
@@ -989,8 +1019,9 @@ struct LKCatalogBrowser: View {
                     ForEach(sections) { section in
                         LKSectionTitle(section.title, count: section.entries.count)
                         LKModelSectionRows(section: section, all: query.isSearching || sort != .maker, expanded: $expanded) { entry in
-                            LKModelRow(entry, showsMaker: sort != .maker, isCurrent: entry.model.id == current,
-                                       busy: switching == entry.model.id) {
+                            let tag = taken(entry.model.id)
+                            LKModelRow(entry, showsMaker: sort != .maker, isCurrent: tag != nil || entry.model.id == current,
+                                       busy: switching == entry.model.id, use: use, current: tag ?? "In Use") {
                                 LKKeyboard.dismiss()
                                 choose(entry.model)
                             }

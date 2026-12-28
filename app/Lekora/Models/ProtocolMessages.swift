@@ -842,6 +842,36 @@ public struct CallModelData: Codable, Equatable, Sendable {
     }
 }
 
+// MARK: - Backup models (docs/backup-models.md, protocol.md §32)
+/// The models an agent tries, in order, when its main model fails.
+public struct BackupModelsData: Codable, Equatable, Sendable {
+    public struct Main: Codable, Equatable, Sendable {
+        public let provider: String
+        public let model: String
+    }
+    public struct Backup: Codable, Equatable, Sendable {
+        /// The saved entry's own id, to keep it with whatever else it holds.
+        public let ref: String
+        public let provider: String
+        public let model: String
+    }
+    public let main: Main?
+    public let backups: [Backup]
+    /// Every agent has this same list.
+    public let same_for_all: Bool
+    /// How many agents there are.
+    public let agents: Int
+    /// After `set` with `all`: the agents it couldn't be written for.
+    public var failed: [String]?
+}
+/// One entry of the new list: a saved one by its `ref`, or a new one.
+public struct BackupEntry: Codable, Equatable, Sendable {
+    public var ref: String?
+    public var provider: String?
+    public var model: String?
+}
+struct BackupModelsRequest: Codable { let backups: [BackupEntry]; let all: Bool }
+
 // MARK: - Vault (docs/vault.md, protocol.md §31)
 
 /// Where one agent keeps one saved item. Not secret: the password isn't in it.
