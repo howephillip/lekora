@@ -230,6 +230,67 @@ struct ChatHeaderNames: View {
     }
 }
 
+/// The top of a chat that's in a project (docs/projects.md): the agent's name, and under it "🛠 Garden Shed ›",
+/// which opens the project. The avatar and name still open Chat Settings. The model makes room (it's in the "…"
+/// menu); Auto-approve stays in sight beside the name.
+struct ChatHeaderProject: View {
+    @ObservedObject var gateway: GatewayClient
+    let profileName: String
+    let project: ProjectSummary
+    let working: Bool
+    var unread = 0
+    let settings: () -> Void
+    let open: () -> Void
+
+    private var auto: Bool { gateway.chatSettings[gateway.activeProfileId]?.runsWithoutAsking == true }
+
+    var body: some View {
+        HStack(spacing: unread > 0 ? 6 : LK.Spacing.sm) {
+            Button(action: settings) {
+                LKAgentAvatar(id: gateway.activeProfileId, palette: gateway.avatarPalettes[gateway.activeProfileId],
+                              size: unread > 0 ? 24 : 28, working: working)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHidden(true)  // the name says and does the same
+            VStack(alignment: .leading, spacing: 0) {
+                Button(action: settings) {
+                    HStack(spacing: 3) {
+                        ViewThatFits(in: .horizontal) {
+                            Text(profileName).font(.headline).fixedSize()
+                            Text(profileName).font(.subheadline.weight(.semibold)).fixedSize()
+                            Text(profileName).font(.footnote.weight(.semibold)).minimumScaleFactor(0.7)
+                        }
+                        .lineLimit(1)
+                        if auto {
+                            Image(systemName: "bolt.shield.fill").font(.caption2).foregroundStyle(LK.Palette.warning)
+                        }
+                    }
+                    .foregroundStyle(.primary)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel([profileName, auto ? "Auto-approve is on" : nil].compactMap { $0 }.joined(separator: ", "))
+                .accessibilityHint("Opens chat settings")
+                Button(action: open) {
+                    HStack(spacing: 3) {
+                        Text(project.icon + " " + project.name).lineLimit(1)
+                        Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold))
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                    .padding(.bottom, -4)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Project: " + project.name)
+                .accessibilityHint("Opens the project")
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+    }
+}
+
 // MARK: - Voice replies
 
 extension AgentVoiceSettings {

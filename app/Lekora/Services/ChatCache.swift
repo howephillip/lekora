@@ -23,6 +23,8 @@ public struct ChatCache: Codable, Equatable {
     public var overview: [AgentChatsOverview]? = nil
     /// Lekora may continue chats from other apps (`hello.ack.continuity_allowed`).
     public var continuityAllowed: Bool? = nil
+    /// The instance's projects, so Home's row is there straight away (docs/projects.md).
+    public var projects: [ProjectSummary]? = nil
 
     /// Messages kept per agent; older ones load from the host when scrolling up.
     public static let messagesPerAgent = 300

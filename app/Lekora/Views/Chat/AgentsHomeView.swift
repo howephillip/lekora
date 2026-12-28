@@ -19,6 +19,7 @@ public struct AgentsHomeView: View {
         case agent(AgentKey)
         case allChats(AgentKey)
         case read(ChatSessionInfo, zoom: String? = nil)
+        case project(ProjectKey)
 
         var key: AgentKey? {
             switch self {
@@ -26,6 +27,7 @@ public struct AgentsHomeView: View {
             case .read(let chat, _):
                 guard let instance = chat.instance_id, let profile = chat.profile_id else { return nil }
                 return AgentKey(instanceId: instance, profileId: profile)
+            case .project: return nil
             }
         }
 
@@ -34,12 +36,14 @@ public struct AgentsHomeView: View {
             switch self {
             case .agent(let key): return AgentsHomeView.circleZoomId(key)
             case .read(_, let zoom): return zoom
+            case .project(let project): return AgentsHomeView.projectZoomId(project)
             default: return nil
             }
         }
     }
 
     static func circleZoomId(_ key: AgentKey) -> String { "circle:" + key.instanceId + "/" + key.profileId }
+    static func projectZoomId(_ key: ProjectKey) -> String { "project:" + key.instanceId + "/" + key.projectId }
 
     @ObservedObject public var hosts: HostsModel
     @State private var path: [Route] = [] {
@@ -52,6 +56,9 @@ public struct AgentsHomeView: View {
     /// A chat to delete, once confirmed (press and hold a chat).
     @State private var pendingChatDelete: ChatSessionInfo?
     @State private var pendingChatRename: ChatSessionInfo?
+    /// A chat for "Add to Project" (docs/projects.md), and the instance a new project is made on from the row's "+".
+    @State private var addingToProject: ProjectChatTarget?
+    @State private var newProjectOn: OnInstance?
     @State private var searching = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -282,11 +289,21 @@ public struct AgentsHomeView: View {
                     ChooseProfilesView(gateway: client, mode: .edit)
                 }
             }
+            .addingToProjects($addingToProject, gateway: { chat in chat.instanceId.flatMap { hosts.client(for: $0) } })
+            .sheet(item: $newProjectOn) { on in
+                if let client = hosts.client(for: on.id) {
+                    ProjectEditorSheet(gateway: client, project: nil) { made in
+                        path = [.project(ProjectKey(instanceId: on.id, projectId: made.id))]
+                    }
+                }
+            }
             // Its instance was forgotten: nothing left to do there.
             .onChange(of: hosts.clients.compactMap { $0.savedHost?.instanceId }) { _, ids in
                 if let on = addingAgentOn, !ids.contains(on.id) { addingAgentOn = nil }
                 if let on = newGroupOn, !ids.contains(on.id) { newGroupOn = nil }
                 if let on = managingAgentsOn, !ids.contains(on.id) { managingAgentsOn = nil }
+                if let on = newProjectOn, !ids.contains(on.id) { newProjectOn = nil }
+                if path.contains(where: { if case .project(let key) = $0 { return !ids.contains(key.instanceId) }; return false }) { path = [] }
             }
             .sheet(isPresented: $showingComputers) {
                 ComputersView(hosts: hosts)
@@ -321,6 +338,7 @@ public struct AgentsHomeView: View {
                     searchList
                 } else {
                     circles(agents)
+                    projectsRow
                     feed(items)
                 }
             }
@@ -419,6 +437,71 @@ public struct AgentsHomeView: View {
     private func agentLabel(_ profileId: String, on client: GatewayClient) -> String {
         let agent = agentName(profileId, on: client)
         return hosts.hasSeveral ? agent + " · " + name(of: client) : agent
+    }
+
+    // MARK: Projects (docs/projects.md)
+
+    /// Every instance's projects, the one changed last first. Nothing at all while there are none.
+    private var allProjects: [(client: GatewayClient, project: ProjectSummary)] {
+        hosts.clients.flatMap { client in (client.projects ?? []).map { (client: client, project: $0) } }
+            .enumerated()
+            .sorted {
+                let (a, b) = ($0.element.project.updated_at ?? 0, $1.element.project.updated_at ?? 0)
+                return a != b ? a > b : $0.offset < $1.offset
+            }
+            .map(\.element)
+    }
+
+    @ViewBuilder
+    private var projectsRow: some View {
+        let all = allProjects
+        if !all.isEmpty {
+            LKDayHeader("Projects")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: LK.Spacing.md) {
+                    ForEach(all, id: \.project.id) { item in projectCard(item, among: all) }
+                    newProjectButton
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, LK.Spacing.lg)
+                .padding(.vertical, LK.Spacing.xs)
+            }
+            .scrollClipDisabled()
+            .padding(.horizontal, -LK.Spacing.lg)
+        }
+    }
+
+    private func projectCard(_ item: (client: GatewayClient, project: ProjectSummary),
+                             among all: [(client: GatewayClient, project: ProjectSummary)]) -> some View {
+        let key = ProjectKey(instanceId: item.client.savedHost?.instanceId ?? "", projectId: item.project.id)
+        let twice = all.contains { $0.client !== item.client && $0.project.name == item.project.name }
+        return Button {
+            path = [.project(key)]
+        } label: {
+            ProjectCardView(project: item.project, instanceName: twice ? name(of: item.client) : nil)
+        }
+        .buttonStyle(.lkPressable)
+        .matchedTransitionSource(id: Self.projectZoomId(key), in: zoom)
+    }
+
+    @ViewBuilder
+    private var newProjectButton: some View {
+        let able = connectedClients.filter { $0.projects != nil }
+        if able.count > 1 {
+            Menu {
+                Section("New Project On") {
+                    ForEach(able, id: \.savedHost?.instanceId) { client in
+                        Button(name(of: client)) { newProjectOn = OnInstance(client) }
+                    }
+                }
+            } label: {
+                ProjectAddTile()
+            }
+        } else {
+            Button { newProjectOn = OnInstance(able.first) } label: { ProjectAddTile() }
+                .buttonStyle(.lkPressable)
+                .disabled(able.isEmpty)
+        }
     }
 
     // MARK: Circles
@@ -569,6 +652,9 @@ public struct AgentsHomeView: View {
             }
             if let chat = item.chat {
                 Button("Rename", systemImage: "pencil") { pendingChatRename = chat }
+                if item.client.projects != nil, let target = ProjectChatTarget(chat) {
+                    Button("Add to Project", systemImage: "folder.badge.plus") { addingToProject = target }
+                }
                 Button("Delete…", systemImage: "trash", role: .destructive) { pendingChatDelete = chat }
             }
         }
@@ -662,6 +748,16 @@ public struct AgentsHomeView: View {
                               openCurrent: { open(key, on: client) },
                               continued: { open(key, on: client) })
             }
+        case .project(let project):
+            if let client = hosts.client(for: project.instanceId) {
+                ProjectPageView(gateway: client, hosts: hosts, projectId: project.projectId,
+                                openChat: { profile in
+                                    client.openAgent(profile)
+                                    path.append(.chat(AgentKey(instanceId: project.instanceId, profileId: profile)))
+                                },
+                                read: { chat in path.append(.read(chat)) })
+                    .id(client.id)
+            }
         case .read(let chat, _):
             if let key = route.key, let client = hosts.client(for: key.instanceId) {
                 ChatReaderView(gateway: client, profileId: key.profileId, agentName: agentName(key.profileId, on: client),
@@ -681,8 +777,18 @@ public struct AgentsHomeView: View {
                                     profileName: agentName(key.profileId, on: client),
                                     unreadElsewhere: unreadElsewhere(than: client),
                                     computerName: hosts.hasSeveral ? name(of: client) : nil,
-                                    openChat: { chat in path = [.chat(AgentKey(instanceId: key.instanceId, profileId: chat))] })
+                                    openChat: { chat in path = [.chat(AgentKey(instanceId: key.instanceId, profileId: chat))] },
+                                    openProject: { project in openProject(ProjectKey(instanceId: key.instanceId, projectId: project)) })
                 .onAppear { client.switchToProfile(key.profileId) }
+        }
+    }
+
+    /// From a chat: its project. Back to it when the chat was opened from there.
+    private func openProject(_ key: ProjectKey) {
+        if let index = path.lastIndex(of: .project(key)) {
+            path.removeSubrange((index + 1)...)
+        } else {
+            path.append(.project(key))
         }
     }
 
@@ -862,6 +968,7 @@ enum HomeFeed {
             match: chat.match.map { LKChatText.highlighted(LKChatText.preview($0), query: query ?? "") },
             app: chat.sourceTag, source: chat.source, date: chat.lastDate,
             current: chat.current, active: chat.active ?? false)
+        card.project = client.project(for: profileId, session: chat.session_id).map { $0.icon + " " + $0.name }
         if chat.current, query == nil { live(&card, profileId: profileId, on: client, session: chat.session_id, untitled: chat.title == nil) }
         return card
     }
@@ -875,6 +982,7 @@ enum HomeFeed {
                                       palette: client.avatarPalettes[id], agentName: agentName,
                                       title: client.chatSettings[id]?.title.flatMap { $0.isEmpty ? nil : $0 } ?? "Lekora chat",
                                       app: "Lekora", source: "lekora", current: true)
+        card.project = client.project(for: id, session: client.currentChat[id]).map { $0.icon + " " + $0.name }
         live(&card, profileId: id, on: client, session: client.currentChat[id], untitled: client.chatSettings[id]?.title?.isEmpty ?? true)
         return card
     }
@@ -931,7 +1039,7 @@ enum HomeFeed {
 
 /// The compose button's question: which agent the new chat is with. One full-width row each, most
 /// recent on top (the same order as Home's circles), in a sheet just tall enough for them.
-private struct NewChatPicker: View {
+struct NewChatPicker: View {
     let agents: [(key: AgentKey, client: GatewayClient, profile: ProfileData)]
     @ObservedObject var hosts: HostsModel
     let pick: (AgentKey) -> Void

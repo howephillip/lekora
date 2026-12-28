@@ -170,6 +170,7 @@ public final class GatewayClient: ObservableObject {
         groups = cache.groups ?? []
         chatsOverview = Dictionary((cache.overview ?? []).map { ($0.profile_id, $0) }, uniquingKeysWith: { a, _ in a })
         continuityAllowed = cache.continuityAllowed ?? false
+        projects = cache.projects
         activeProfileId = host.activeProfileId ?? cache.profiles.first?.profile_id ?? "default"
     }
 
@@ -200,7 +201,7 @@ public final class GatewayClient: ObservableObject {
             read: readMarkers, hostTracksRead: hostTracksRead, profiles: profiles, groups: groups,
             statusUpdates: statusUpdates,
             overview: chatsOverview.values.sorted { $0.profile_id < $1.profile_id },
-            continuityAllowed: continuityAllowed)
+            continuityAllowed: continuityAllowed, projects: projects)
         if soon { cacheStore.saveSoon(cache) } else { cacheStore.save(cache) }
     }
 
@@ -1771,6 +1772,8 @@ public final class GatewayClient: ObservableObject {
             markActiveChatRead()
             cacheChanged()  // the agent list and change number may be new
             Task { await self.loadGroups() }
+            projectsUnknown = false  // the plugin may have been updated meanwhile
+            Task { await self.loadProjects() }
         } catch let hostError as HostError where hostError.meansCredentialsInvalid {
             // The host no longer knows this phone: forget it so the wizard shows.
             forgetLocally()
@@ -1925,6 +1928,7 @@ public final class GatewayClient: ObservableObject {
         hostTracksRead = false
         statusUpdates = [:]
         hasVault = false
+        projects = nil
         activeProfileId = "default"
         setupDraft = nil
         lateAgents = []
@@ -2792,6 +2796,139 @@ public final class GatewayClient: ObservableObject {
         return chat
     }
 
+    // MARK: - Projects (docs/projects.md, protocol.md §33)
+
+    /// The instance's projects, the one changed last first. Nil: not known yet, or its plugin is from before
+    /// projects, and then nothing about them shows. Kept in the cache, so Home draws them straight away.
+    @Published public private(set) var projects: [ProjectSummary]?
+    /// Counts `projects.changed` (an open project reads itself again).
+    @Published public private(set) var projectChanges = 0
+    /// This connection's plugin doesn't know these messages: not asked again until the next one.
+    private var projectsUnknown = false
+    /// Goes up with every list asked for, so an older answer never replaces a newer one.
+    private var projectsRound = 0
+
+    public func loadProjects() async {
+        guard !projectsUnknown, case .connected = state else { return }
+        projectsRound += 1
+        let mine = projectsRound
+        do {
+            let got = try await request(type: "projects.list", data: EmptyData(), reply: ProjectsListResult.self, timeout: 20)
+            guard mine == projectsRound else { return }
+            setProjects(got.projects)
+        } catch let error as HostError where error.code == "INVALID_MESSAGE" {
+            projectsUnknown = true
+            setProjects(nil)
+        } catch {
+            // Kept as it was; asked again with the next change or connection.
+        }
+    }
+
+    private func setProjects(_ fresh: [ProjectSummary]?) {
+        guard fresh != projects else { return }
+        projects = fresh
+        cacheChanged()
+    }
+
+    /// A project as the instance just said it is.
+    private func putProject(_ project: ProjectSummary) {
+        var all = projects ?? []
+        if let index = all.firstIndex(where: { $0.id == project.id }) { all[index] = project } else { all.insert(project, at: 0) }
+        projectsRound += 1  // a list asked for before this change isn't newer
+        setProjects(all)
+    }
+
+    /// The project a chat is in.
+    public func project(for profileId: String, session sessionId: String?) -> ProjectSummary? {
+        guard let sessionId else { return nil }
+        return projects?.first { $0.contains(profileId: profileId, sessionId: sessionId) }
+    }
+
+    public func projectDetail(_ projectId: String) async throws -> ProjectDetail {
+        let asked = titleTick()
+        var detail = try await request(type: "projects.get", data: ProjectRef(project_id: projectId),
+                                       reply: ProjectDetail.self, timeout: 30)
+        detail.chats = detail.chats.map { stamped($0, profileId: nil) }
+        freshTitles(detail.chats, in: nil, asked: asked)
+        putProject(detail.project)
+        return detail
+    }
+
+    /// A new project, with `chat` in it when it's made from one.
+    @discardableResult
+    public func createProject(name: String, icon: String?, goal: String?, chat: ProjectChatRef? = nil) async throws -> ProjectSummary {
+        let made = try await request(type: "projects.create",
+                                     data: ProjectCreateData(name: name, icon: icon, goal: goal, chat: chat),
+                                     reply: ProjectResult.self, timeout: 20).project
+        if let chat { dropFromProjects(chat) }  // a chat is in one project only
+        putProject(made)
+        return made
+    }
+
+    @discardableResult
+    public func updateProject(_ projectId: String, name: String, icon: String, goal: String) async throws -> ProjectSummary {
+        let changed = try await request(type: "projects.update",
+                                        data: ProjectUpdateData(project_id: projectId, name: name, icon: icon, goal: goal),
+                                        reply: ProjectResult.self, timeout: 20).project
+        putProject(changed)
+        return changed
+    }
+
+    /// Removes the grouping only: its chats, tasks and files stay.
+    public func deleteProject(_ projectId: String) async throws {
+        _ = try await request(type: "projects.delete", data: ProjectRef(project_id: projectId), reply: ProjectRef.self, timeout: 20)
+        projectsRound += 1
+        setProjects(projects?.filter { $0.id != projectId })
+    }
+
+    /// Puts a chat in a project (moving it from another), or takes it out (`projectId` nil).
+    /// `sessionId` "current": the one that agent's Lekora chat is on now.
+    public func assignChat(_ sessionId: String, in profileId: String, to projectId: String?) async throws {
+        let got = try await request(type: "projects.assign",
+                                    data: ProjectAssignData(profile_id: profileId, session_id: sessionId, project_id: projectId),
+                                    reply: ProjectAssignData.self, timeout: 20)
+        let actual = got.session_id == "current" ? currentChat[profileId] : got.session_id
+        guard let actual else { return }
+        let chat = ProjectChatRef(profile_id: profileId, session_id: actual)
+        dropFromProjects(chat)
+        if let projectId, var project = projects?.first(where: { $0.id == projectId }) {
+            project.chats.append(chat)
+            putProject(project)
+        }
+    }
+
+    private func dropFromProjects(_ chat: ProjectChatRef) {
+        guard let all = projects else { return }
+        projectsRound += 1
+        setProjects(all.map { project in
+            var project = project
+            project.chats.removeAll { $0 == chat }
+            return project
+        })
+    }
+
+    /// Adds a Board task to a project, or takes it out (not a hand-off).
+    public func setProjectTask(_ projectId: String, board: String, taskId: String, on: Bool) async throws {
+        putProject(try await request(type: "projects.task",
+                                     data: ProjectTaskData(project_id: projectId, board: board, task_id: taskId, on: on),
+                                     reply: ProjectResult.self, timeout: 20).project)
+    }
+
+    /// New Chat in This Project: Hermes' own New Chat, then that chat into the project. Throws
+    /// `NewChatWouldStopWork` as `startNewChat` does, and puts nothing in when the chat didn't move on.
+    public func startNewChat(in profileId: String, project projectId: String, stoppingWork: Bool = false) async throws {
+        if currentChat[profileId] == nil { await loadChats(for: profileId) }
+        let before = currentChat[profileId]
+        try await startNewChat(in: profileId, stoppingWork: stoppingWork)
+        if let before, currentChat[profileId] == before {
+            await loadChats(for: profileId)
+            if currentChat[profileId] == before {
+                throw HostError(code: "NEW_CHAT", reason: "The new chat didn't start, so nothing was added to the project. Try again.")
+            }
+        }
+        try await assignChat("current", in: profileId, to: projectId)
+    }
+
     // MARK: - Artifacts (docs/artifacts.md)
 
     /// The newest version of each artifact the instance told this phone about (open viewers reload).
@@ -3195,6 +3332,10 @@ public final class GatewayClient: ObservableObject {
         case "schedules.changed":
             lastSchedulesChange = (try? decoder.decode(Envelope<EmptyData>.self, from: data))?.profile_id
             schedulesChanges += 1
+        case "projects.changed":
+            projectsUnknown = false
+            projectChanges += 1
+            Task { await loadProjects() }
         case "kanban.changed":
             guard let envelope = try? decoder.decode(Envelope<KanbanChangedData>.self, from: data) else { return }
             lastKanbanChange = envelope.data

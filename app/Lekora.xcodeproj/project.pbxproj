@@ -44,6 +44,7 @@
 		7016FE2A3587140FCFA0B20E /* HandsFreeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C292BB4A537414C1AF0F3FE9 /* HandsFreeTests.swift */; };
 		726BCBF72EAC1F8FBF6F3AC5 /* LKPasteTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32E7354C4C9FDAD2E5FD7EA5 /* LKPasteTextView.swift */; };
 		79BFDCAE870C5AD61A964A3C /* RouteProberTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7B15F6543F52B84ACE021C2 /* RouteProberTests.swift */; };
+		LKPROJ000000000000000002 /* ProjectsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKPROJ000000000000000003 /* ProjectsTests.swift */; };
 		7C5B76CBB81E02B33C7258F1 /* KanbanBoard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F4320D1D080E13AD40487E6 /* KanbanBoard.swift */; };
 		81CE4A4DF2691A77386D4538 /* AttachmentPicking.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38A76BD582961EF84C909245 /* AttachmentPicking.swift */; };
 		85721F1A389C4C7C54E14060 /* SetupWizardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC7604CB5DE0481A3398ADD8 /* SetupWizardView.swift */; };
@@ -216,6 +217,7 @@
 		E9EA3C23333BF65550CF492F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		F3C0252903486B4E2D6FB60B /* SlashCommandTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SlashCommandTests.swift; sourceTree = "<group>"; };
 		F7B15F6543F52B84ACE021C2 /* RouteProberTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouteProberTests.swift; sourceTree = "<group>"; };
+		LKPROJ000000000000000003 /* ProjectsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectsTests.swift; sourceTree = "<group>"; };
 		F81AE5FED6A36A665705C55D /* HostsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostsModel.swift; sourceTree = "<group>"; };
 		FD0CDF9E6E70F592D7D26D0F /* ChatTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatTimeline.swift; sourceTree = "<group>"; };
 		LKAP00000000000000000001 /* AgentPageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPageView.swift; sourceTree = "<group>"; };
@@ -261,6 +263,11 @@
 		LKRES0000000000000000001 /* Resources */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = Resources;
+			sourceTree = "<group>";
+		};
+		LKPROJ000000000000000001 /* Projects */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Projects;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -401,6 +408,7 @@
 				E950FA3284FD2DBC6C00F77F /* PromptCardTests.swift */,
 				8CE2788B2A413807EA360DA7 /* ProtocolMessagesTests.swift */,
 				F7B15F6543F52B84ACE021C2 /* RouteProberTests.swift */,
+				LKPROJ000000000000000003 /* ProjectsTests.swift */,
 				86A88AB63D9FC6E36DE17ED8 /* ScheduleTests.swift */,
 				F3C0252903486B4E2D6FB60B /* SlashCommandTests.swift */,
 				84C49F382533B2B608146FCD /* StreamingTests.swift */,
@@ -476,6 +484,7 @@
 				CD269D7E30B40D590012AFBC /* Calls */,
 				LKFILES00000000000000001 /* Files */,
 				LKVAULT00000000000000001 /* Vault */,
+				LKPROJ000000000000000001 /* Projects */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -524,6 +533,7 @@
 				LKFILES00000000000000001 /* Files */,
 				LKRES0000000000000000001 /* Resources */,
 				LKVAULT00000000000000001 /* Vault */,
+				LKPROJ000000000000000001 /* Projects */,
 			);
 			name = Lekora;
 			packageProductDependencies = (
@@ -686,6 +696,7 @@
 				48CE2E2B9C0DE7891BFAB400 /* PromptCardTests.swift in Sources */,
 				8D76C2F339D7D312B7F16C11 /* ProtocolMessagesTests.swift in Sources */,
 				79BFDCAE870C5AD61A964A3C /* RouteProberTests.swift in Sources */,
+				LKPROJ000000000000000002 /* ProjectsTests.swift in Sources */,
 				CD269D6630AF36010012AFBC /* HelpersTests.swift in Sources */,
 				682067A437368480771B32B3 /* ScheduleTests.swift in Sources */,
 				DA6AC93C150CEF3A3051FD74 /* SlashCommandTests.swift in Sources */,

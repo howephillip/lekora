@@ -33,6 +33,7 @@ struct PastChatsView: View {
     @State private var closing = false
     @State private var pendingDelete: ChatSessionInfo?
     @State private var pendingRename: ChatSessionInfo?
+    @State private var addingToProject: ProjectChatTarget?
     @State private var toast: LKToast?
     @State private var deleted = 0
     @AppStorage("chatSort") private var sortChoice = ChatSort.recent.rawValue
@@ -103,6 +104,7 @@ struct PastChatsView: View {
                 toast = LKToast(text: "Deleted")
             }
             .renamingChats($pendingRename, gateway: { _ in gateway }, profileId: profileId)
+            .addingToProjects($addingToProject, gateway: { _ in gateway })
             .sensoryFeedback(.impact(weight: .medium), trigger: deleted)
             .sensoryFeedback(.selection, trigger: sortChoice)
             .lkToast($toast)
@@ -239,6 +241,9 @@ struct PastChatsView: View {
                 Button("Read", systemImage: "text.bubble") { open(chat) }
             }
             Button("Rename", systemImage: "pencil") { pendingRename = chat }
+            if gateway.projects != nil, let target = ProjectChatTarget(chat, profileId: profileId) {
+                Button("Add to Project", systemImage: "folder.badge.plus") { addingToProject = target }
+            }
             Button("Delete…", systemImage: "trash", role: .destructive) { pendingDelete = chat }
         }
         .chatRow()

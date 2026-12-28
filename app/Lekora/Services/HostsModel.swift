@@ -141,7 +141,10 @@ public final class HostsModel: ObservableObject {
     public func loadOverviews() async {
         await withTaskGroup(of: Void.self) { group in
             for client in clients {
-                if case .connected = client.state { group.addTask { await client.loadOverview() } }
+                if case .connected = client.state {
+                    group.addTask { await client.loadOverview() }
+                    group.addTask { await client.loadProjects() }
+                }
             }
         }
     }

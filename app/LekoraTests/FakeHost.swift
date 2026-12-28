@@ -138,6 +138,131 @@ final class FakeHost: @unchecked Sendable {
         return ["current": currentChat, "chats": Array(found.prefix(limit)), "more": found.count > limit]
     }
 
+    // MARK: Projects (docs/projects.md, protocol.md §33)
+
+    /// Each project as the plugin keeps it: `project_id`, `name`, `icon`, `goal`, `chats`, `added` (Board task
+    /// ids), `updated_at`. Nil acts like a plugin from before projects.
+    var projects: [[String: Any]]?
+    /// What `projects.get` adds to the Board tasks: hand-offs, files and what needs you, by project.
+    var projectHandoffs: [String: [[String: Any]]] = [:]
+    var projectFiles: [String: [[String: Any]]] = [:]
+    var projectNeeds: [String: [[String: Any]]] = [:]
+    /// The chat each agent's Lekora chat is on (`session_id` "current"); else `currentChat`.
+    var projectCurrent: [String: String] = [:]
+    /// Set, `/new` moves the chat on to this conversation, as Hermes does.
+    var newChatSession: String?
+
+    func announceProjectsChanged() { push(type: "projects.changed", data: [:]) }
+
+    private func projectSummary(_ kept: [String: Any]) -> [String: Any] {
+        let chats = kept["chats"] as? [[String: String]] ?? []
+        let tasks = projectTasks(kept)
+        let needs = projectNeeds[kept["project_id"] as? String ?? ""] ?? []
+        var summary = kept
+        summary["added"] = nil
+        summary["instance_id"] = instanceId
+        summary["profile_id"] = chats.first?["profile_id"] ?? "default"
+        summary["created_at"] = 1_800_000_000.0
+        summary["agents"] = Array(Set(chats.compactMap { $0["profile_id"] })).sorted()
+        summary["tasks_done"] = tasks.filter { $0["status"] as? String == "done" }.count
+        summary["tasks_total"] = tasks.count
+        summary["needs_you"] = needs.count
+        summary["working"] = tasks.filter { $0["status"] as? String == "working" }.count
+        return summary
+    }
+
+    private func projectTasks(_ kept: [String: Any]) -> [[String: Any]] {
+        let added = (kept["added"] as? [String] ?? []).compactMap { id -> [String: Any]? in
+            guard let task = try? kanbanTask(id) else { return nil }
+            let status = task["status"] as? String ?? "todo"
+            let shown = ["done": "done", "running": "working", "blocked": "blocked"][status] ?? "waiting"
+            var row: [String: Any] = ["board": "default", "task_id": id, "title": task["title"] ?? "", "status": shown,
+                                      "added": "board"]
+            if let assignee = task["assignee"] as? String { row["profile_id"] = assignee }
+            return row
+        }
+        return added + (projectHandoffs[kept["project_id"] as? String ?? ""] ?? [])
+    }
+
+    private func answerProjects(_ type: String, _ data: [String: Any], id: String?, on connection: NWConnection) {
+        func refuse(_ code: String, _ reason: String) { send(error: code, reason: reason, id: id, on: connection, close: false) }
+        guard var kept = projects else { return refuse("INVALID_MESSAGE", "Unknown message type: \(type)") }
+        func reply(_ result: [String: Any]) { send(type: type + ".result", id: id, data: result, on: connection) }
+        func changed() { send(type: "projects.changed", data: [:], on: connection) }
+        func index() -> Int? { kept.firstIndex { $0["project_id"] as? String == data["project_id"] as? String } }
+        func take(_ chat: [String: String]) {
+            for i in kept.indices {
+                kept[i]["chats"] = (kept[i]["chats"] as? [[String: String]] ?? []).filter { $0 != chat }
+            }
+        }
+        switch type {
+        case "projects.list":
+            reply(["projects": kept.map(projectSummary)])
+        case "projects.get":
+            guard let i = index() else { return refuse("UNKNOWN_PROJECT", "That project isn't there any more.") }
+            let mine = kept[i]["chats"] as? [[String: String]] ?? []
+            let found: [[String: Any]] = mine.compactMap { ref in
+                guard var chat = (chats + everyChat).first(where: { $0["session_id"] as? String == ref["session_id"] }) else { return nil }
+                chat["profile_id"] = ref["profile_id"]
+                chat["instance_id"] = instanceId
+                return chat
+            }
+            let pid = kept[i]["project_id"] as? String ?? ""
+            reply(["project": projectSummary(kept[i]), "chats": found, "tasks": projectTasks(kept[i]),
+                   "files": projectFiles[pid] ?? [], "needs": projectNeeds[pid] ?? []])
+        case "projects.create":
+            let name = data["name"] as? String ?? ""
+            guard !name.isEmpty, name.count <= 60 else { return refuse("INVALID_REQUEST", "Give the project a name.") }
+            var made: [String: Any] = ["project_id": "pr_\(kept.count + 1)", "name": name, "icon": data["icon"] as? String ?? "📁",
+                                       "goal": data["goal"] as? String ?? "", "chats": [[String: String]](),
+                                       "added": [String](), "updated_at": 1_800_000_100.0 + Double(kept.count)]
+            if let chat = data["chat"] as? [String: String] {
+                take(chat)
+                made["chats"] = [chat]
+            }
+            kept.insert(made, at: 0)
+            projects = kept
+            reply(["project": projectSummary(made)])
+            changed()
+        case "projects.update":
+            guard let i = index() else { return refuse("UNKNOWN_PROJECT", "That project isn't there any more.") }
+            for key in ["name", "icon", "goal"] where data[key] != nil { kept[i][key] = data[key] }
+            projects = kept
+            reply(["project": projectSummary(kept[i])])
+            changed()
+        case "projects.delete":
+            guard let i = index() else { return refuse("UNKNOWN_PROJECT", "That project isn't there any more.") }
+            kept.remove(at: i)
+            projects = kept
+            reply(["project_id": data["project_id"] ?? ""])
+            changed()
+        case "projects.assign":
+            guard let profile = data["profile_id"] as? String, var session = data["session_id"] as? String,
+                  data.keys.contains("project_id") else { return refuse("INVALID_REQUEST", "Missing fields") }
+            if session == "current" { session = projectCurrent[profile] ?? currentChat }
+            let chat = ["profile_id": profile, "session_id": session]
+            let target = data["project_id"] as? String
+            if target != nil, index() == nil { return refuse("UNKNOWN_PROJECT", "That project isn't there any more.") }
+            take(chat)
+            if target != nil, let i = index() { kept[i]["chats"] = (kept[i]["chats"] as? [[String: String]] ?? []) + [chat] }
+            projects = kept
+            reply(["profile_id": profile, "session_id": session, "project_id": target.map { $0 as Any } ?? NSNull()])
+            changed()
+        case "projects.task":
+            guard let i = index() else { return refuse("UNKNOWN_PROJECT", "That project isn't there any more.") }
+            let task = data["task_id"] as? String ?? ""
+            guard (try? kanbanTask(task)) != nil else { return refuse("UNKNOWN_TASK", "That task isn't there any more.") }
+            var added = (kept[i]["added"] as? [String] ?? []).filter { $0 != task }
+            if data["on"] as? Bool == true { added.append(task) }
+            kept[i]["added"] = added
+            projects = kept
+            reply(["project": projectSummary(kept[i])])
+            changed()
+        default:
+            refuse("INVALID_MESSAGE", "Unknown message type: \(type)")
+        }
+    }
+
     /// Schedules (docs/scheduler.md): jobs as the plugin sends them (each with `profile_id`).
     var scheduleJobs: [[String: Any]] = []
 
@@ -1266,6 +1391,11 @@ final class FakeHost: @unchecked Sendable {
             let action = data["action"] as? String ?? ""
             send(type: "settings.action.result", id: id, data: ["action": action, "command": "/\(action)"],
                  profileId: message["profile_id"] as? String, on: connection)
+            if action == "new", let fresh = newChatSession {
+                currentChat = fresh
+                pushMessage(["seq": 900, "role": "system", "text": "New session", "rev": 9000, "session": fresh],
+                            profile: message["profile_id"] as? String ?? "default")
+            }
             if ["new", "undo"].contains(action), asksBeforeNewChat {  // Hermes' "Confirm /…" card
                 let seq = (history.map(\.seq).max() ?? 0) + 1
                 cards[seq] = ["kind": "confirm", "id": "c_new\(seq)", "status": "pending", "title": "/\(action)",
@@ -1740,6 +1870,10 @@ final class FakeHost: @unchecked Sendable {
             send(type: "continuity.allow.result", id: id,
                  data: ["allowed": true, "changed": "Added lekora-owner to Hermes' admin list in Default's settings. Backup: lekora-backups/config/default/config-1.yaml"],
                  on: connection)
+
+        case "projects.list", "projects.get", "projects.create", "projects.update", "projects.delete",
+             "projects.assign", "projects.task":
+            answerProjects(message["type"] as? String ?? "", data, id: id, on: connection)
 
         case "chat.history":
             let sid = data["session_id"] as? String ?? ""

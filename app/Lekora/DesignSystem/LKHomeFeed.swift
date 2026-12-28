@@ -91,6 +91,8 @@ public struct LKFeedCard: View {
         public var attention: String?
         /// What the list is sorted by, at the end of the title instead of the time (which moves under it).
         public var measure: Measure?
+        /// The project it's in, as "🛠 Garden Shed" (docs/projects.md).
+        public var project: String?
 
         /// "$0.42", or a speech bubble and "42".
         public struct Measure: Equatable {
@@ -110,7 +112,7 @@ public struct LKFeedCard: View {
                     memberPalettes: [String: Int] = [:], agentName: String, title: String, preview: String? = nil,
                     match: AttributedString? = nil, app: String? = nil, source: String? = nil, date: Date? = nil,
                     current: Bool = false, active: Bool = false, unread: Bool = false, working: String? = nil,
-                    attention: String? = nil, measure: Measure? = nil) {
+                    attention: String? = nil, measure: Measure? = nil, project: String? = nil) {
             self.id = id
             self.agentId = agentId
             self.palette = palette
@@ -129,6 +131,7 @@ public struct LKFeedCard: View {
             self.working = working
             self.attention = attention
             self.measure = measure
+            self.project = project
         }
     }
 
@@ -157,7 +160,22 @@ public struct LKFeedCard: View {
             VStack(alignment: .leading, spacing: LK.Spacing.xs) {
                 titleRow
                 middle
-                meta.padding(.top, 1)
+                if let project = content.project {
+                    // Beside who and where when there's room, else under them.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: LK.Spacing.sm) {
+                            meta
+                            projectChip(project)
+                        }
+                        VStack(alignment: .leading, spacing: LK.Spacing.xs) {
+                            meta
+                            projectChip(project)
+                        }
+                    }
+                    .padding(.top, 1)
+                } else {
+                    meta.padding(.top, 1)
+                }
             }
         }
         .padding(14)
@@ -167,6 +185,17 @@ public struct LKFeedCard: View {
         .contentShape(RoundedRectangle(cornerRadius: LK.Radius.card, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityHint(content.current ? "Your current chat. Continue opens it." : "")
+    }
+
+    private func projectChip(_ words: String) -> some View {
+        Text(words)
+            .font(LK.Typography.caption2Strong)
+            .foregroundStyle(LK.Palette.accent)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(LK.Palette.accent.opacity(0.13), in: Capsule())
+            .accessibilityLabel("Project: \(words)")
     }
 
     @ViewBuilder

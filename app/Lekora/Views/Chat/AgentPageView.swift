@@ -23,6 +23,7 @@ struct AgentPageView: View {
     @State private var failure: String?
     @State private var pendingDelete: ChatSessionInfo?
     @State private var pendingRename: ChatSessionInfo?
+    @State private var addingToProject: ProjectChatTarget?
     @State private var continues = 0
     @State private var deleted = 0
     @State private var titleShown = false
@@ -88,6 +89,7 @@ struct AgentPageView: View {
         .sensoryFeedback(.impact(weight: .light), trigger: continues)
         .sensoryFeedback(.impact(weight: .medium), trigger: deleted)
         .renamingChats($pendingRename, gateway: { _ in gateway }, profileId: profileId)
+        .addingToProjects($addingToProject, gateway: { _ in gateway })
         .deletingChats($pendingDelete, gateway: { _ in gateway }, profileId: profileId) { chat in
             chats?.removeAll { $0.session_id == chat.session_id }
             deleted += 1
@@ -257,6 +259,9 @@ struct AgentPageView: View {
             }
             if let chat = item.chat {
                 Button("Rename", systemImage: "pencil") { pendingRename = chat }
+                if gateway.projects != nil, let target = ProjectChatTarget(chat, profileId: key.profileId) {
+                    Button("Add to Project", systemImage: "folder.badge.plus") { addingToProject = target }
+                }
                 Button("Delete…", systemImage: "trash", role: .destructive) { pendingDelete = chat }
             }
         }
