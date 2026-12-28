@@ -243,6 +243,40 @@ def through(request, **context):
     return aimlapi_provider.llm_request_middleware(request=request, **context)
 
 
+# ---- pictures from tools ------------------------------------------------------------------
+
+PICTURE = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+NOTE = {"type": "text", "text": aimlapi_provider.PICTURE_NOTE}
+
+
+def looked(*ids):
+    calls = [{"id": i, "type": "function", "function": {"name": "look", "arguments": "{}"}} for i in ids]
+    return {"role": "assistant", "content": "", "tool_calls": calls}
+
+
+def result(call_id, content):
+    return {"role": "tool", "tool_call_id": call_id, "content": content}
+
+
+def test_a_tools_picture_follows_its_round_of_results():
+    words = {"type": "text", "text": "the page"}
+    messages = [looked("a", "b"), result("a", [words, PICTURE]), result("b", "done"),
+                {"role": "assistant", "content": "I see it"}, looked("c"), result("c", [PICTURE])]
+    before = json.loads(json.dumps(messages))
+    sent = aimlapi_provider.pictures_after_tools(messages)
+    assert sent == [
+        looked("a", "b"), result("a", "the page"), result("b", "done"), {"role": "user", "content": [NOTE, PICTURE]},
+        {"role": "assistant", "content": "I see it"}, looked("c"), result("c", "(The picture follows.)"),
+        {"role": "user", "content": [NOTE, PICTURE]}]
+    assert messages == before, "the chat itself is left alone"
+
+
+def test_messages_without_a_tools_picture_are_unchanged():
+    messages = [{"role": "system", "content": "s"}, {"role": "user", "content": [PICTURE]}, looked("a"),
+                result("a", [{"type": "text", "text": "plain"}]), result("a", "text")]
+    assert aimlapi_provider.pictures_after_tools(messages) == messages
+
+
 def test_the_saved_choice_is_added_to_requests_going_to_aiml(saved):
     request = {"model": OPUS, "messages": [], "extra_body": {"keep": 1}}
     wanted = {"keep": 1, "provider": "opentree", "provider_options": {"sort": "price"}}

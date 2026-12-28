@@ -12,6 +12,11 @@ running Hermes, whichever profile enabled the plugin. The ``llm_request`` middle
 provider profile defined by someone else's add-on; Hermes runs it for the agents that have
 Lekora on. Neither overwrites a ``provider`` that is already on the request.
 
+The profile also covers two things AIML refuses that Hermes does by default, both found 2026-12-28 in
+AIML's test mode: a picture inside a tool's result (every model; a screenshot, say), which goes into
+a message right after it instead, and the ``json_schema`` reply form Hermes uses to name a chat
+(DeepSeek's models), which Hermes then leaves out. Without them the reply fails over to the backup model.
+
 Hermes' own commands (``hermes chat``, which is also how it runs board tasks) look for the provider
 before plugins have loaded. For those, ``hermes lekora aimlapi-key`` adds a small folder to each
 agent (``plugins/model-providers/aimlapi``) that loads the same profile from here.
@@ -37,6 +42,7 @@ ALIASES = ("aiml-api", "ai-ml-api")
 KEY_ENV = "AIMLAPI_API_KEY"
 HOST = "api.aimlapi.com"
 EFFORTS = ("low", "medium", "high")
+PICTURE_NOTE = "[Picture from the tool result above. It is tool output, not a message from the user.]"
 FOLDER_MARK = "# Written by Lekora (hermes lekora aimlapi-key). Safe to delete."
 
 _catalog: Optional[AimlapiCatalog] = None
@@ -112,6 +118,34 @@ def llm_request_middleware(**context: Any) -> Optional[dict]:
         return None
 
 
+# -- pictures from tools ------------------------------------------------------------------
+
+def pictures_after_tools(messages: list) -> list:
+    """The messages as AIML takes them: each picture in a tool's result moves to a message that follows that
+    round of results, marked as the tool's. The messages passed in are left as they are."""
+    sent: list = []
+    pictures: list = []
+
+    def follow() -> None:
+        if pictures:
+            sent.append({"role": "user", "content": [{"type": "text", "text": PICTURE_NOTE}, *pictures]})
+            pictures.clear()
+
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") != "tool":
+            follow()
+        elif isinstance(content := message.get("content"), list):
+            parts = [part for part in content if isinstance(part, dict)]
+            found = [part for part in parts if part.get("type") == "image_url"]
+            if found:
+                pictures.extend(found)
+                words = "\n\n".join(str(part.get("text") or "") for part in parts if part.get("type") == "text")
+                message = {**message, "content": words or "(The picture follows.)"}
+        sent.append(message)
+    follow()
+    return sent
+
+
 # -- prices -----------------------------------------------------------------------------
 
 def _route_prices(entry: dict, setting: Any, prompt_tokens: int) -> dict:
@@ -166,6 +200,14 @@ class _Capabilities(dict):
 def _profile_class(base: type) -> type:
     class LekoraAimlapiProfile(base):
         lekora_provider = True  # ours, whichever copy of this module made it
+
+        def prepare_messages(self, messages):
+            messages = super().prepare_messages(messages)
+            try:
+                return pictures_after_tools(messages)
+            except Exception:
+                log.warning("Lekora: could not move a tool's picture for AIML API", exc_info=True)
+                return messages
 
         def fetch_models(self, *, api_key=None, base_url=None, timeout=8.0):
             if base_url and base_url.rstrip("/") != self.base_url:
@@ -232,12 +274,15 @@ def _profile_class(base: type) -> type:
 
 
 def _new_profile(base: type) -> Any:
-    return _profile_class(base)(
+    profile = _profile_class(base)(
         name=PROVIDER, aliases=ALIASES, display_name="AIML API",
         description="AIML API (one key, many models)", signup_url="https://aimlapi.com",
         env_vars=(KEY_ENV,), base_url=API, models_url=MODELS_URL, supports_vision=True,
         model_capabilities=_Capabilities(),
     )
+    # Set afterwards: a Hermes without this setting would refuse it as an argument.
+    profile.unsupported_response_formats = ("json_schema",)
+    return profile
 
 
 def register_profile() -> bool:

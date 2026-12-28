@@ -292,3 +292,27 @@ def test_an_agent_added_later_has_the_provider_in_the_running_hermes(hermes):
         assert providers.get_provider_profile("aimlapi").display_name == "AIML API"
     finally:
         reset_hermes_home_override(token)
+
+
+def test_a_tools_picture_reaches_aiml_after_the_result(hermes):
+    """Hermes' own request builder: AIML refuses a picture inside a tool's result."""
+    from agent.transports.chat_completions import ChatCompletionsTransport
+    from providers import get_provider_profile
+    picture = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+    messages = [{"role": "user", "content": "look"},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "a", "type": "function", "function": {"name": "look", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": "a", "content": [{"type": "text", "text": "page"}, picture]}]
+    sent = ChatCompletionsTransport().build_kwargs(
+        model=OPUS, messages=messages, provider_profile=get_provider_profile("aimlapi"))["messages"]
+    assert [m["role"] for m in sent] == ["user", "assistant", "tool", "user"]
+    assert sent[2]["content"] == "page" and sent[3]["content"][1] == picture
+    assert isinstance(messages[2]["content"], list), "the chat itself is left alone"
+
+
+def test_naming_a_chat_leaves_out_the_form_aiml_refuses(hermes):
+    from agent.auxiliary_client import _build_call_kwargs
+    schema = {"type": "json_schema", "json_schema": {"name": "t", "schema": {"type": "object"}}}
+    sent = _build_call_kwargs("aimlapi", OPUS, [{"role": "user", "content": "hi"}],
+                              extra_body={"response_format": schema}, task="title_generation")
+    assert "response_format" not in (sent.get("extra_body") or {}) and "response_format" not in sent
