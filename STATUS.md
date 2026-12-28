@@ -43,12 +43,11 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 - **To check on your phone:** open Backups for Lauren, change the order, save, and look again.
 
 ## Being built: Projects (drawing approved 2026-12-28; spec: `docs/projects.md`)
-- Its own cards on Home, a page per project (chats, tasks, files), press and hold a chat › Add to Project.
+- Its own cards on Home, a page per project (chats, tasks, files), press and hold a chat › Add to Project, and Send Project (Mail, Notes, Drive). For Notion or Google Sheets, ask an agent that has them connected.
 - **Your choice:** agents are told the project's name and goal in any chat that's in a project.
 
 ## Asked for, not started (2026-12-27)
 - **Keys:** Hermes' keys on the phone behind a PIN and Face ID, plus your own (drawings in `docs/designs/next/`, not committed).
-- **Projects, later:** results you can get by email or export (Notion, Google Sheets).
 - **Dropped:** group voice. **GPT-Live is hidden** unless the instance has an OpenAI key (your OK, 2026-12-27).
 
 ## Built, partly checked on your phone: AIML API as a model provider (your ask, 2026-12-26; spec: `docs/model-picker.md`)
