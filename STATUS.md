@@ -1,6 +1,6 @@
 # STATUS
 
-_Last updated: 2026-12-27_
+_Last updated: 2026-12-28_
 
 README rewritten around real situations (2026-12-11): eight scenarios (morning brief and cron jobs, safe automation, planning with groups and artifacts, delegation and the Board, voice, cost and OpenRouter, skills and MCP, offline/Tailscale) with 59 screenshots from `tools/demo_host.py` (a fake Hermes with made-up agents; it now also fakes cron jobs, helpers, groups, skills, MCP and analytics).
 
@@ -35,10 +35,20 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 - **Checked:** plugin tests 995 pass; app tests 783, each passing on a rerun when the Mac was busy; on your Hermes machine (throwaway home) 140, plus google.com, github.com, microsoft.com, amazon.com and linkedin.com found. Agents that didn't write it reviewed it and the problems they found are fixed. Not tried: a real agent signing in with the card, or any of this on your phone.
 - **To check on your phone:** open Vault; show one password; add a login as just google.com and watch the address; ask an agent to sign in somewhere it has no login for.
 
+## Built, waiting for your phone check: backup models (your request, 2026-12-27; drawing approved 2026-12-28; spec: `docs/backup-models.md`)
+- **What it is:** tap an agent's name in a chat; under the model there's now **Backups**. Add, drag to reorder, swipe to remove, then ✓. "Same for all agents" gives every agent the same list.
+- **Two safety choices:** a backup with its own server address or key isn't copied to other agents (it could send their key there); "Same for all agents" starts off when there are no backups yet.
+- **Where it is:** on your iPhone and Hermes (2026-12-28).
+- **Checked:** plugin tests 1020 pass; app tests 793 (one test updated and rerun); real-Hermes test on your machine in a throwaway home; reorder, remove, add and save tried in the simulator against a pretend Hermes. A second agent reviewed the Hermes side and the four problems it found are fixed.
+- **To check on your phone:** open Backups for Lauren, change the order, save, and look again.
+
+## Being built: Projects (drawing approved 2026-12-28; spec: `docs/projects.md`)
+- Its own cards on Home, a page per project (chats, tasks, files), press and hold a chat › Add to Project.
+- **Your choice:** agents are told the project's name and goal in any chat that's in a project.
+
 ## Asked for, not started (2026-12-27)
-- **Backup models:** see and change each agent's backup list from Lekora. All seven agents already have one in Hermes (DeepSeek V4.1 Flash, then Gemini 3.8 Flash). Needs your OK for Lekora to write that list.
-- **Keys:** Hermes' keys on the phone behind a PIN and Face ID, plus your own.
-- **Projects:** you want its own area, full enough to be useful without being overwhelming, with results you can get by email or export (Notion, Google Sheets). To brainstorm; drawings in `docs/designs/next/` (not committed).
+- **Keys:** Hermes' keys on the phone behind a PIN and Face ID, plus your own (drawings in `docs/designs/next/`, not committed).
+- **Projects, later:** results you can get by email or export (Notion, Google Sheets).
 - **Dropped:** group voice. **GPT-Live is hidden** unless the instance has an OpenAI key (your OK, 2026-12-27).
 
 ## Built, partly checked on your phone: AIML API as a model provider (your ask, 2026-12-26; spec: `docs/model-picker.md`)
