@@ -122,6 +122,7 @@ final class BackupModelsTests: XCTestCase {
         defer { host.stop() }
         var draft = BackupDraft(try await gateway.backupModels(for: "assistant"))
         draft.add("maker/first", "openrouter")
+        draft.all = true
         let reply = try await gateway.setBackupModels(draft.entries, all: draft.sendsAll, for: "assistant")
         draft.wrote(reply, for: "assistant")
         XCTAssertEqual(draft.rows.map(\.model), ["maker/first"])
