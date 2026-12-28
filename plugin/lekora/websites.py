@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 _LABEL = re.compile(r"[a-z0-9_-]*")
 _DOTS = str.maketrans({"。": ".", "｡": "."})
 # Characters browsers drop from a name (soft hyphen, zero-width space, word joiner, byte-order mark).
-_DROPPED = str.maketrans("", "", "­​⁠﻿")
+_DROPPED = str.maketrans("", "", "\u00ad\u200b\u2060\ufeff")
 
 
 def ascii_host(host: str) -> str:
