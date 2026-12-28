@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import shutil
 import threading
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -23,7 +24,9 @@ from .openrouter_catalog import can_chat
 log = logging.getLogger(__name__)
 
 MOST = 10
-SECRETS = ("api_key",)  # never copied from one agent's config into another's
+# An entry with an address or key of its own belongs to its agent. Copied to another, Hermes would send
+# that agent's own key to the address, so such a list is never written over an agent that lacks the entry.
+TIED = ("base_url", "api_key", "key_env", "api_key_env")
 
 
 class BackupModelsError(Exception):
@@ -113,8 +116,8 @@ class BackupModels:
         def same(other: str) -> bool:
             try:
                 return [_identity(e) for e in chain(self._config(other))] == mine
-            except Exception:
-                log.debug("Lekora: could not read %s's backup models", other, exc_info=True)
+            except Exception as exc:  # its words can quote a line of the file, keys and all
+                log.debug("Lekora: could not read %s's backup models (%s)", other, type(exc).__name__)
                 return False
 
         return {"main": main_model(config),
@@ -147,8 +150,8 @@ class BackupModels:
                     continue
                 try:
                     self._save(other, wanted, own=False)
-                except Exception:
-                    log.warning("Lekora: could not write %s's backup models", other, exc_info=True)
+                except Exception as exc:
+                    log.warning("Lekora: could not write %s's backup models (%s)", other, type(exc).__name__)
                     failed.append(other)
         result = self.get(profile_id)
         if everyone is True:
@@ -161,14 +164,29 @@ class BackupModels:
         if not own:
             if not path.parent.is_dir():  # an agent deleted meanwhile is not brought back
                 raise FileNotFoundError(path.parent)
-            # This agent's own settings for a model win; another agent's key never comes along.
+            # This agent's own settings for a model win.
             theirs = {_identity(e): e for e in chain(config)}
-            wanted = [theirs.get(_identity(e)) or {k: v for k, v in e.items() if k not in SECRETS} for e in wanted]
+            if any(_identity(e) not in theirs and any(e.get(k) for k in TIED) for e in wanted):
+                raise ValueError("an entry has its own address or key")
+            wanted = [theirs.get(_identity(e)) or e for e in wanted]
         current = config.get("fallback_providers")
-        if "fallback_model" not in config and (current if isinstance(current, list) else []) == wanted:
+        if "fallback_model" not in config and (current or []) == wanted:
             return
-        self._backup(profile_id, path)
-        config["fallback_providers"] = [dict(e) for e in wanted]
+        saved = self._backup(profile_id, path)
         config.pop("fallback_model", None)
-        self._write(path, config)
+        config.pop("fallback_providers", None)
+        try:
+            # Hermes' writer lays a new list over the old one entry by entry, which mixes up YAML anchors
+            # and merge keys. So the old list goes first, and what was written is read back.
+            if current:
+                self._write(path, config)
+            config["fallback_providers"] = [dict(e) for e in wanted]
+            self._write(path, config)
+            if self._read(path) != config:
+                raise BackupModelsError("UNAVAILABLE", "Hermes' settings file couldn't be changed safely, "
+                                                       "so it was left as it was.")
+        except Exception:
+            if saved:
+                shutil.copy2(saved, path)
+            raise
         log.info("Lekora: %s now has %d backup model(s) (config backed up first)", profile_id, len(wanted))

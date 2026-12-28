@@ -58,3 +58,35 @@ def test_what_lekora_saves_is_what_hermes_tries(home):
 
     backups.set("default", [])
     assert get_fallback_chain(hermes_read(home / "config.yaml")) == []
+
+
+ANCHORED = """auxiliary:
+  compression: &box
+    provider: custom
+    model: house-model
+    base_url: http://127.0.0.1:9/v1
+    key_env: BOX_KEY
+shared: &other
+  base_url: http://127.0.0.1:8/v1
+  key_env: OTHER_KEY
+fallback_providers:
+  - *box
+  - <<: *other
+    provider: custom
+    model: second-model
+  - provider: openrouter
+    model: maker/flash
+"""
+
+
+@pytest.mark.parametrize("keep", [[1, 2], [2], [2, 0], [2, 1, 0], []])
+def test_anchors_and_merge_keys_never_leak_into_another_entry(home, keep):
+    (home / "config.yaml").write_text(ANCHORED)
+    backups = BackupModels(lambda pid: home, hermes_read, hermes_write,
+                           RoutingConfig(home / "lekora-backups" / "config").backup, lambda: ["default"])
+    before = hermes_read(home / "config.yaml")
+    names = [b["ref"] for b in backups.get("default")["backups"]]
+    backups.set("default", [{"ref": names[i]} for i in keep])
+    saved = hermes_read(home / "config.yaml")
+    assert saved["fallback_providers"] == [before["fallback_providers"][i] for i in keep]
+    assert saved["auxiliary"] == before["auxiliary"] and saved["shared"] == before["shared"]

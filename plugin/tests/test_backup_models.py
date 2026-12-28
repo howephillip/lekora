@@ -67,14 +67,43 @@ def test_saving_reorders_adds_and_removes_and_keeps_each_entrys_settings(world):
     assert read(homes["coder"] / "config.yaml")["fallback_providers"] == [FLASH], "only this agent"
 
 
-def test_the_same_list_for_every_agent_without_another_agents_key(world):
+def test_the_same_list_for_every_agent(world):
     backups, homes, _ = world
-    flash, local, _old = refs(backups.get("default"))
-    got = backups.set("default", [{"ref": local}, {"ref": flash}], True)
+    flash, _local, old = refs(backups.get("default"))
+    got = backups.set("default", [{"ref": old}, {"ref": flash}], True)
     assert got["failed"] == [] and got["same_for_all"] is True
-    assert read(homes["default"] / "config.yaml")["fallback_providers"] == [LOCAL, FLASH]
-    there = read(homes["coder"] / "config.yaml")["fallback_providers"]
-    assert there == [{k: v for k, v in LOCAL.items() if k != "api_key"}, FLASH]
+    assert [e["model"] for e in read(homes["coder"] / "config.yaml")["fallback_providers"]] == ["old", "deepseek/flash"]
+
+
+@pytest.mark.parametrize("tie", [{"api_key": "k"}, {"key_env": "BOX_KEY"}, {"api_key_env": "BOX_KEY"}, {}])
+def test_an_entry_with_its_own_address_or_key_is_never_copied_to_another_agent(world, tie):
+    backups, homes, _ = world
+    box = {"provider": "custom", "model": "house-model", "base_url": "http://box.test/v1", **tie}
+    write(homes["default"] / "config.yaml", {"fallback_providers": [box, FLASH]})
+    before = (homes["coder"] / "config.yaml").read_text()
+    got = backups.set("default", [{"ref": r} for r in refs(backups.get("default"))], True)
+    assert got["failed"] == ["coder"] and (homes["coder"] / "config.yaml").read_text() == before
+    # An agent that already has the entry keeps its own, and takes the new order.
+    theirs = {**box, "api_key": "their-own"}
+    write(homes["coder"] / "config.yaml", {"fallback_providers": [theirs]})
+    flash, mine = refs(backups.get("default"))[1], refs(backups.get("default"))[0]
+    assert backups.set("default", [{"ref": flash}, {"ref": mine}], True)["failed"] == []
+    assert read(homes["coder"] / "config.yaml")["fallback_providers"] == [FLASH, theirs]
+
+
+def test_a_single_entry_written_without_a_list_can_be_removed(world):
+    backups, homes, _ = world
+    write(homes["coder"] / "config.yaml", {"fallback_providers": FLASH})
+    assert backups.set("coder", [])["backups"] == []
+
+
+def test_a_write_that_comes_out_wrong_puts_the_file_back(world):
+    backups, homes, _ = world
+    before = (homes["default"] / "config.yaml").read_text()
+    backups._write = lambda path, data: write(path, {**data, "model": "mangled"})
+    with pytest.raises(BackupModelsError) as err:
+        backups.set("default", [])
+    assert err.value.code == "UNAVAILABLE" and (homes["default"] / "config.yaml").read_text() == before
 
 
 def test_an_agent_that_cant_be_written_is_named(world):
@@ -118,6 +147,17 @@ def test_reading_odd_configs():
     assert chain({"fallback_model": FLASH}) == [FLASH]
     assert chain({"fallback_providers": [FLASH], "fallback_model": dict(FLASH)}) == [FLASH]
     assert main_model({}) is None and main_model({"model": "m"}) == {"provider": "", "model": "m"}
+
+
+async def test_a_broken_settings_file_never_shows_its_lines(fgw, store, caplog):
+    def broken(path):
+        raise ValueError('line 3: api_key: "sk-made-up-123" oops')
+    fgw.backup_models = BackupModels(lambda pid: "nowhere", broken, write, lambda pid, p: None, lambda: ["default"])
+    ws = await phone(fgw, store)
+    got = await ask(ws, store, "models.backups.get", {})
+    assert got["data"]["code"] == "UNAVAILABLE"
+    assert "sk-made-up" not in json.dumps(got) and "sk-made-up" not in caplog.text
+    await ws.close()
 
 
 async def test_the_phone_reads_and_saves_the_list(fgw, store, tmp_path):

@@ -1970,9 +1970,9 @@ class Gateway:
                     self.backup_models.set, profile_id, data.get("backups"), data.get("all"))
         except BackupModelsError as exc:
             raise _Reject(exc.code, exc.reason, True, False, msg_id)
-        except Exception as exc:
-            log.exception("Lekora: %s failed", type_)
-            raise _Reject("UNAVAILABLE", f"Hermes couldn't do that: {exc}", True, False, msg_id)
+        except Exception as exc:  # its words can quote a line of config.yaml, keys and all
+            log.error("Lekora: %s failed (%s)", type_, type(exc).__name__)
+            raise _Reject("UNAVAILABLE", "Hermes couldn't read or change this agent's settings", True, False, msg_id)
         await self._send(conn, self._envelope(type_ + ".result", result, msg_id=msg_id, profile_id=profile_id))
 
     async def _call_model_request(self, conn: _Conn, msg_id: Optional[str], type_: str,
@@ -1990,9 +1990,9 @@ class Gateway:
                 result = await asyncio.to_thread(self.call_model.set, profile_id, data.get("model"), data.get("provider"))
         except CallModelError as exc:
             raise _Reject(exc.code, exc.reason, True, False, msg_id)
-        except Exception as exc:
-            log.exception("Lekora: %s failed", type_)
-            raise _Reject("UNAVAILABLE", f"Hermes couldn't do that: {exc}", True, False, msg_id)
+        except Exception as exc:  # its words can quote a line of config.yaml, keys and all
+            log.error("Lekora: %s failed (%s)", type_, type(exc).__name__)
+            raise _Reject("UNAVAILABLE", "Hermes couldn't read or change this agent's settings", True, False, msg_id)
         await self._send(conn, self._envelope(type_ + ".result", result, msg_id=msg_id, profile_id=profile_id))
 
     async def _voice_request(self, conn: _Conn, msg_id: Optional[str], type_: str,

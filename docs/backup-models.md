@@ -15,7 +15,7 @@ Owner's request (2026-12-27; go-ahead to build 2026-12-28): see and change, per 
 
 ## Hermes side
 - Hermes' own `fallback_providers` in the agent's `config.yaml`, written through Hermes' config writer after a backup to `<Hermes>/lekora-backups/config/<agent>/` (the original kept forever plus the 10 newest). Saving also removes the older `fallback_model` key, as `hermes fallback` does, so a removed entry can't come back.
-- A kept entry keeps everything it held (address, key variable, API mode). A new AIML entry also gets `api_mode: chat_completions` (else Hermes sends an AIML GPT-5 model to OpenAI's Responses API).
+- A kept entry keeps everything it held (address, key variable, API mode). An entry with its own address or key is never copied to an agent that doesn't already have it (Hermes would send that agent's key to the address): that agent is left as it was and named in `failed`.\n- What is written is read back; if it differs from what was meant, the file is put back from the backup.\n- Errors never quote the settings file (a broken line can hold a key).\n- An entry keeps everything it held. A new AIML entry also gets `api_mode: chat_completions` (else Hermes sends an AIML GPT-5 model to OpenAI's Responses API).
 - Hermes re-reads the list before each message, so no restart is needed.
 
 ## Protocol
