@@ -355,6 +355,14 @@ class LekoraService:
             backup=RoutingConfig(call_root / "lekora-backups" / "config").backup,
             aimlapi_can_use=lambda model: gateway_for_call.models.aimlapi.can_use(model),
             has_aimlapi_key=lambda pid: bool(env_value and env_value(pid, ("AIMLAPI_API_KEY",))))
+        from .backup_models import BackupModels
+        gateway_for_backups = self.gateway
+        self.gateway.backup_models = BackupModels(
+            home_of=lambda pid: _profiles.profile_home(pid, call_root),
+            read=(self._config_io or (hermes_read, hermes_write))[0],
+            write=(self._config_io or (hermes_read, hermes_write))[1],
+            backup=RoutingConfig(call_root / "lekora-backups" / "config").backup,
+            profiles=lambda: [p["profile_id"] for p in gateway_for_backups._profiles()])
         from .live_calls import LiveCalls
         gateway_for_live, store_for_live, hermes_live = self.gateway, self._store, self._hermes_live
         names = lambda pid: next((p.get("name") or pid for p in gateway_for_live._profiles() if p["profile_id"] == pid), pid)  # noqa: E731

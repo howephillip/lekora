@@ -581,6 +581,17 @@ def demo_vault(root):
     return vault
 
 
+def seed_demo_backups(root):
+    """Each made-up agent's main and backup models (docs/backup-models.md)."""
+    for agent in PROFILES:
+        home = root if agent["profile_id"] == "default" else root / "profiles" / agent["profile_id"]
+        home.mkdir(parents=True, exist_ok=True)
+        _demo_configs[str(home / "config.yaml")] = {
+            "model": {"provider": "openrouter", "default": "deepseek/deepseek-v4.1-flash"},
+            "fallback_providers": [{"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash-1214"},
+                                   {"provider": "openrouter", "model": "google/gemini-3.8-flash"}]}
+
+
 def demo_mcp():
     """MCP servers (docs/mcp.md) for made-up agents, in memory; the public registry search is real."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugin"))
@@ -717,6 +728,7 @@ async def main():
                                    lambda path, data: _demo_configs.__setitem__(str(path), data)))
     demo.svc = svc
     seed_demo_skills(tmp / "hermes")
+    seed_demo_backups(tmp / "hermes")
     await svc.start()
     catalog = _aimlapi_catalog()
     catalog.models()  # loaded now, so the picker has it from the start

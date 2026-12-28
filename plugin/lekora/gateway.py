@@ -225,6 +225,7 @@ class Gateway:
         self.vault: Optional[Any] = None        # each agent's saved logins (docs/vault.md)
         self.vault_checks: Optional[Any] = None  # looks up each saved login's sign-in page (vault_checks.py)
         self.call_model: Optional[Any] = None   # an agent's call model (docs/voice.md §3)
+        self.backup_models: Optional[Any] = None   # an agent's backup models (docs/backup-models.md)
         self.live: Optional[Any] = None         # live voice engines for calls (docs/live-calls.md)
         # Who follows an agent's reply as it's written (live calls): profile -> [(text so far, final)].
         self.reply_listeners: dict[str, list] = {}
@@ -804,6 +805,8 @@ class Gateway:
             await self._kanban_request(conn, msg_id, type_, data)
         elif type_ in ("agent.tools.get", "agent.tools.set"):
             await self._tools_request(conn, msg_id, type_, env.get("profile_id"), data)
+        elif type_ in ("models.backups.get", "models.backups.set"):
+            await self._backup_models_request(conn, msg_id, type_, env.get("profile_id"), data)
         elif type_ in ("voice.call_model.get", "voice.call_model.set"):
             await self._call_model_request(conn, msg_id, type_, env.get("profile_id"), data)
         elif type_ in ("voice.settings.get", "voice.settings.set", "voice.speak",
@@ -1950,6 +1953,27 @@ class Gateway:
             raise _Reject("LIVE_FAILED", f"The live call couldn't do that: {exc}", True, False, msg_id)
         reply_profile = profile_id if isinstance(profile_id, str) else None
         await self._send(conn, self._envelope(type_ + ".result", result, msg_id=msg_id, profile_id=reply_profile))
+
+    async def _backup_models_request(self, conn: _Conn, msg_id: Optional[str], type_: str,
+                                     profile_id: Any, data: dict) -> None:
+        """An agent's backup models: Hermes' fallback_providers (docs/backup-models.md)."""
+        from .backup_models import BackupModelsError
+        if self.backup_models is None:
+            raise _Reject("UNAVAILABLE", "Backup models can't be set on this Hermes instance", True, False, msg_id)
+        if not isinstance(profile_id, str) or profile_id not in {p["profile_id"] for p in self._profiles()}:
+            raise _Reject("UNKNOWN_PROFILE", "Unknown agent", True, False, msg_id)
+        try:
+            if type_ == "models.backups.get":
+                result = await asyncio.to_thread(self.backup_models.get, profile_id)
+            else:
+                result = await asyncio.to_thread(
+                    self.backup_models.set, profile_id, data.get("backups"), data.get("all"))
+        except BackupModelsError as exc:
+            raise _Reject(exc.code, exc.reason, True, False, msg_id)
+        except Exception as exc:
+            log.exception("Lekora: %s failed", type_)
+            raise _Reject("UNAVAILABLE", f"Hermes couldn't do that: {exc}", True, False, msg_id)
+        await self._send(conn, self._envelope(type_ + ".result", result, msg_id=msg_id, profile_id=profile_id))
 
     async def _call_model_request(self, conn: _Conn, msg_id: Optional[str], type_: str,
                                   profile_id: Any, data: dict) -> None:
