@@ -237,6 +237,8 @@ struct ChatHeaderProject: View {
     @ObservedObject var gateway: GatewayClient
     let profileName: String
     let project: ProjectSummary
+    /// The computer it's on, once there are several.
+    let computer: String?
     let working: Bool
     var unread = 0
     let settings: () -> Void
@@ -244,19 +246,34 @@ struct ChatHeaderProject: View {
 
     private var auto: Bool { gateway.chatSettings[gateway.activeProfileId]?.runsWithoutAsking == true }
 
+    /// The bar leaves little room beside its three buttons: the avatar goes before the project's
+    /// name is cut short. The computer's name sits beside the project's, or under it when there's no room.
     var body: some View {
+        ViewThatFits(in: .horizontal) {
+            row(avatar: true)
+            row(avatar: false)
+            row(avatar: false, emoji: false)
+            if computer != nil { row(avatar: false, below: true) }
+            row(avatar: false, emoji: false, below: computer != nil, scale: 0.8)  // still too long: smaller, then cut
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+    }
+
+    private func row(avatar: Bool, emoji: Bool = true, below: Bool = false, scale: CGFloat = 1) -> some View {
         HStack(spacing: unread > 0 ? 6 : LK.Spacing.sm) {
-            Button(action: settings) {
-                LKAgentAvatar(id: gateway.activeProfileId, palette: gateway.avatarPalettes[gateway.activeProfileId],
-                              size: unread > 0 ? 24 : 28, working: working)
+            if avatar {
+                Button(action: settings) {
+                    LKAgentAvatar(id: gateway.activeProfileId, palette: gateway.avatarPalettes[gateway.activeProfileId],
+                                  size: unread > 0 ? 24 : 28, working: working)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHidden(true)  // the name says and does the same
             }
-            .buttonStyle(.plain)
-            .accessibilityHidden(true)  // the name says and does the same
             VStack(alignment: .leading, spacing: 0) {
                 Button(action: settings) {
                     HStack(spacing: 3) {
                         ViewThatFits(in: .horizontal) {
-                            Text(profileName).font(.headline).fixedSize()
+                            if !below { Text(profileName).font(.headline).fixedSize() }  // three lines: no room
                             Text(profileName).font(.subheadline.weight(.semibold)).fixedSize()
                             Text(profileName).font(.footnote.weight(.semibold)).minimumScaleFactor(0.7)
                         }
@@ -269,25 +286,34 @@ struct ChatHeaderProject: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel([profileName, auto ? "Auto-approve is on" : nil].compactMap { $0 }.joined(separator: ", "))
+                .accessibilityLabel([profileName, computer.map { "on " + $0 }, auto ? "Auto-approve is on" : nil]
+                    .compactMap { $0 }.joined(separator: ", "))
                 .accessibilityHint("Opens chat settings")
                 Button(action: open) {
                     HStack(spacing: 3) {
-                        Text(project.icon + " " + project.name).lineLimit(1)
+                        Text(emoji ? project.icon + " " + project.name : project.name)
+                            .lineLimit(1)
+                            .minimumScaleFactor(scale)
                         Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold))
+                        if let computer, !below {
+                            Text("· " + computer).lineLimit(1)
+                        }
                     }
-                    .font(.caption)
+                    .font(below ? .caption2 : .caption)
                     .foregroundStyle(.secondary)
-                    .padding(.vertical, 4)
+                    .padding(.vertical, below ? 0 : 4)
                     .contentShape(Rectangle())
-                    .padding(.bottom, -4)
+                    .padding(.bottom, below ? 0 : -4)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Project: " + project.name)
                 .accessibilityHint("Opens the project")
+                if let computer, below {
+                    Text(computer).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        .accessibilityHidden(true)  // said with the agent's name
+                }
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
     }
 }
 

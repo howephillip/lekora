@@ -752,8 +752,11 @@ public struct AgentsHomeView: View {
             if let client = hosts.client(for: project.instanceId) {
                 ProjectPageView(gateway: client, hosts: hosts, projectId: project.projectId,
                                 openChat: { profile in
+                                    let next = Self.path(path, opening: AgentKey(instanceId: project.instanceId, profileId: profile),
+                                                         fromProject: project)
+                                    guard next != path else { return }  // the page was left meanwhile
                                     client.openAgent(profile)
-                                    path.append(.chat(AgentKey(instanceId: project.instanceId, profileId: profile)))
+                                    path = next
                                 },
                                 read: { chat in path.append(.read(chat)) })
                     .id(client.id)
@@ -781,6 +784,15 @@ public struct AgentsHomeView: View {
                                     openProject: { project in openProject(ProjectKey(instanceId: key.instanceId, projectId: project)) })
                 .onAppear { client.switchToProfile(key.profileId) }
         }
+    }
+
+    /// A chat opened from a project's page. Nothing changes once that page is no longer on top (New Chat
+    /// takes a few seconds). A chat already underneath is gone back to, so it's never open twice (two
+    /// copies would split what was typed).
+    static func path(_ path: [Route], opening chat: AgentKey, fromProject project: ProjectKey) -> [Route] {
+        guard path.last == .project(project) else { return path }
+        if let index = path.lastIndex(of: .chat(chat)) { return Array(path[...index]) }
+        return path.filter { if case .chat = $0 { return false } else { return true } } + [.chat(chat)]
     }
 
     /// From a chat: its project. Back to it when the chat was opened from there.

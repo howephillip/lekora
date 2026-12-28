@@ -149,6 +149,39 @@ final class ProjectsTests: XCTestCase {
         XCTAssertEqual(gateway.project(for: "default", session: "s_now")?.id, "pr_2")
     }
 
+    func testNothingGoesInWhenTheCurrentChatCannotBeLearnt() async throws {
+        let host = try makeHost()
+        host.projects = [project("pr_1", "Garden Shed")]
+        host.refusesChatsList = true
+        defer { host.stop() }
+        let (gateway, _) = try await connect(host)
+        let arrived = await loaded(gateway)
+        XCTAssertTrue(arrived)
+
+        do {
+            try await gateway.startNewChat(in: "default", project: "pr_1")
+            XCTFail("which chat it's on isn't known")
+        } catch let error as HostError {
+            XCTAssertEqual(error.code, "NEW_CHAT")
+        }
+        XCTAssertEqual(host.received(type: "settings.action").count, 0, "no new chat is started either")
+        XCTAssertEqual(host.received(type: "projects.assign").count, 0)
+    }
+
+    func testOpeningAChatFromItsProject() {
+        let shed = ProjectKey(instanceId: "i", projectId: "pr_1")
+        let juniper = AgentKey(instanceId: "i", profileId: "juniper")
+        let atlas = AgentKey(instanceId: "i", profileId: "atlas")
+        func open(_ chat: AgentKey, _ path: [AgentsHomeView.Route]) -> [AgentsHomeView.Route] {
+            AgentsHomeView.path(path, opening: chat, fromProject: shed)
+        }
+        XCTAssertEqual(open(juniper, [.project(shed)]), [.project(shed), .chat(juniper)])
+        XCTAssertEqual(open(juniper, [.chat(juniper), .project(shed)]), [.chat(juniper)], "back to it, not a second copy")
+        XCTAssertEqual(open(atlas, [.chat(juniper), .project(shed)]), [.project(shed), .chat(atlas)], "one chat at a time")
+        XCTAssertEqual(open(juniper, []), [], "the page was left while the new chat started")
+        XCTAssertEqual(open(juniper, [.project(shed), .agent(atlas)]), [.project(shed), .agent(atlas)])
+    }
+
     func testThePageAndItsBoardTasks() async throws {
         let host = try makeHost()
         host.projects = [project("pr_1", "Garden Shed", chats: [ref("s_now")])]
@@ -278,6 +311,13 @@ final class ProjectsTests: XCTestCase {
         - Cut list.pdf
 
         """)
+        var untitled = detail
+        untitled.chats = [ChatSessionInfo(profile_id: "juniper", session_id: "s", preview: "my private words")]
+        let without = ProjectSharing.summary(of: untitled, without: ["f"]) { $0.capitalized }
+        XCTAssertFalse(without.contains("private"), "never a message's words")
+        XCTAssertTrue(without.contains("- Untitled chat (Juniper)"))
+        XCTAssertFalse(without.contains("Cut list.pdf"), "a file that isn't being sent isn't listed")
+        XCTAssertFalse(without.contains("Files"))
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("send-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = try ProjectSharing.summaryFile(text, named: "../Shed: 8/10", in: folder)

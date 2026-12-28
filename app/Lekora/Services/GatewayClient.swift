@@ -955,8 +955,10 @@ public final class GatewayClient: ObservableObject {
     /// card is answered for them, this once (nothing in Hermes' settings changes, and a typed /new still
     /// asks). The old chat stays in All Chats. While the agent is working, Hermes doesn't ask: it stops the
     /// work at once. So then this throws `NewChatWouldStopWork`, with nothing sent, until the user has said
-    /// `stoppingWork`. Returns once the chat has moved on, or after a few seconds.
-    public func startNewChat(in profileId: String, stoppingWork: Bool = false) async throws {
+    /// `stoppingWork`. Returns once the chat has moved on, or after a few seconds: true when it moved (which
+    /// only means something if the chat it was on was known).
+    @discardableResult
+    public func startNewChat(in profileId: String, stoppingWork: Bool = false) async throws -> Bool {
         guard stoppingWork || !isBusy(profileId) else { throw NewChatWouldStopWork() }
         // Which chat this is, if it isn't known yet: else learning it later would look like the fresh one.
         if currentChat[profileId] == nil { await loadChats(for: profileId) }
@@ -971,9 +973,11 @@ public final class GatewayClient: ObservableObject {
                 session = currentChat[profileId]
                 _ = try await answerApproval(card, in: profileId, choice: "once")
             }
-            if currentChat[profileId] != session { return }  // on the fresh one
+            if currentChat[profileId] != session { return true }  // on the fresh one
             try await Task.sleep(nanoseconds: 100_000_000)
         }
+        await loadChats(for: profileId)  // the news of it may not have reached this phone
+        return currentChat[profileId] != session
     }
 
     /// Undo Last Turn: Hermes' own `/undo`. The app has asked already, so Hermes' "Confirm /undo" card is
@@ -2536,16 +2540,19 @@ public final class GatewayClient: ObservableObject {
     @Published public private(set) var currentChat: [String: String] = [:]
     @Published public private(set) var pastChats: [String: [ChatSessionInfo]] = [:]
 
-    public func loadChats(for profileId: String) async {
+    /// False when the instance didn't answer.
+    @discardableResult
+    public func loadChats(for profileId: String) async -> Bool {
         let asked = titleTick()
         guard let got = try? await request(type: "chats.list", profileId: profileId, data: ChatsQuery(query: nil),
-                                           reply: ChatSessionsData.self, timeout: 20) else { return }
+                                           reply: ChatSessionsData.self, timeout: 20) else { return false }
         freshTitles(got.chats, in: profileId, asked: asked)
         pastChats[profileId] = got.chats
         if let current = got.current {
             currentChat[profileId] = current
             await loadConversation(current, in: profileId)
         }
+        return true
     }
 
     /// The current conversation's messages, each with its conversation: messages kept on the phone
@@ -2927,16 +2934,17 @@ public final class GatewayClient: ObservableObject {
     }
 
     /// New Chat in This Project: Hermes' own New Chat, then that chat into the project. Throws
-    /// `NewChatWouldStopWork` as `startNewChat` does, and puts nothing in when the chat didn't move on.
+    /// `NewChatWouldStopWork` as `startNewChat` does, and puts nothing in unless the chat really moved on.
     public func startNewChat(in profileId: String, project projectId: String, stoppingWork: Bool = false) async throws {
-        if currentChat[profileId] == nil { await loadChats(for: profileId) }
+        // Without knowing the chat it's on now, the old one could be taken for the new one.
+        if currentChat[profileId] == nil, !(await loadChats(for: profileId)) {
+            throw HostError(code: "NEW_CHAT", reason: "Couldn't check which chat \(agentName(profileId)) is on. Try again.")
+        }
         let before = currentChat[profileId]
-        try await startNewChat(in: profileId, stoppingWork: stoppingWork)
-        if let before, currentChat[profileId] == before {
-            await loadChats(for: profileId)
-            if currentChat[profileId] == before {
-                throw HostError(code: "NEW_CHAT", reason: "The new chat didn't start, so nothing was added to the project. Try again.")
-            }
+        let moved = try await startNewChat(in: profileId, stoppingWork: stoppingWork)
+        // An agent that had no chat has no old one to pick up by mistake.
+        guard moved || before == nil else {
+            throw HostError(code: "NEW_CHAT", reason: "The new chat didn't start, so nothing was added to the project. Try again.")
         }
         try await assignChat("current", in: profileId, to: projectId)
     }

@@ -353,7 +353,7 @@ public struct WalkingSkeletonPingView: View {
                         // In a project, its name is under the agent's and opens it (docs/projects.md).
                         if let project = shownProject, let openProject {
                             ChatHeaderProject(gateway: gateway, profileName: profileName, project: project,
-                                              working: activity != nil, unread: unreadOthers,
+                                              computer: computerName, working: activity != nil, unread: unreadOthers,
                                               settings: { showingSettings = true }, open: { openProject(project.id) })
                         } else {
                         Button { if let group { editingGroup = group } else { showingSettings = true } } label: {

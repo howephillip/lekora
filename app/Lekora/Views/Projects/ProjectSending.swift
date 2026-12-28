@@ -6,8 +6,9 @@ import UniformTypeIdentifiers
 
 /// Send Project… (docs/projects.md): a readable summary and the project's files, through the iPhone's share sheet.
 enum ProjectSharing {
-    /// The summary, in plain words that read well in a mail or a note.
-    static func summary(of detail: ProjectDetail, agentName: (String) -> String) -> String {
+    /// The summary, in plain words that read well in a mail or a note. Chats go by their titles only (never
+    /// by their last message), and files that couldn't be fetched (`missing`) aren't listed.
+    static func summary(of detail: ProjectDetail, without missing: Set<String> = [], agentName: (String) -> String) -> String {
         let project = detail.project
         var lines = [project.icon + " " + project.name]
         if !project.goal.isEmpty { lines.append(project.goal) }
@@ -24,13 +25,15 @@ enum ProjectSharing {
             lines.append("Chats")
             for chat in detail.chats {
                 let who = chat.profile_id.map { " (" + agentName($0) + ")" } ?? ""
-                lines.append("- \(chat.name)\(who)")
+                let title = chat.title.flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled chat"
+                lines.append("- \(title)\(who)")
             }
         }
-        if !detail.files.isEmpty {
+        let files = detail.files.filter { !missing.contains($0.file_id) }
+        if !files.isEmpty {
             lines.append("")
             lines.append("Files")
-            lines += detail.files.map { "- " + $0.name }
+            lines += files.map { "- " + $0.name }
         }
         return lines.joined(separator: "\n") + "\n"
     }

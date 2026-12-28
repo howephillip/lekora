@@ -214,6 +214,8 @@ final class FakeHost: @unchecked Sendable {
     var projectCurrent: [String: String] = [:]
     /// Set, `/new` moves the chat on to this conversation, as Hermes does.
     var newChatSession: String?
+    /// `chats.list` is refused (a phone that can't learn which chat an agent is on).
+    var refusesChatsList = false
 
     func announceProjectsChanged() { push(type: "projects.changed", data: [:]) }
 
@@ -1854,6 +1856,7 @@ final class FakeHost: @unchecked Sendable {
                  profileId: message["profile_id"] as? String, on: connection)
 
         case "chats.list":
+            if refusesChatsList { return send(error: "UNAVAILABLE", reason: "No", id: id, on: connection, close: false) }
             send(type: "chats.list.result", id: id, data: chatsPage(data),
                  profileId: message["profile_id"] as? String, on: connection)
 

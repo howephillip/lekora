@@ -499,15 +499,15 @@ struct ProjectPageView: View {
                 let fresh = try await gateway.projectDetail(projectId)
                 detail = fresh
                 var files: [URL] = []
-                var missing: [String] = []
+                var missing: [ProjectFile] = []
                 for file in fresh.files {
-                    do { files.append(try await gateway.fileURL(for: file.file)) } catch { missing.append(file.name) }
+                    do { files.append(try await gateway.fileURL(for: file.file)) } catch { missing.append(file) }
                 }
-                let text = ProjectSharing.summary(of: fresh, agentName: gateway.agentName)
+                let text = ProjectSharing.summary(of: fresh, without: Set(missing.map(\.file_id)), agentName: gateway.agentName)
                 let made = ProjectPackage(name: fresh.project.name, text: text,
                                           summaryFile: try ProjectSharing.summaryFile(text, named: fresh.project.name),
                                           files: files)
-                if missing.isEmpty { package = made } else { partial = (made, missing) }
+                if missing.isEmpty { package = made } else { partial = (made, missing.map(\.name)) }
             } catch {
                 trouble = reason(error)
             }
