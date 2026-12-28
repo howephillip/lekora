@@ -2028,6 +2028,146 @@ public struct ContinuityAllowResult: Codable, Equatable, Sendable {
     public let changed: String?
 }
 
+// MARK: - Projects (docs/projects.md, protocol.md §33)
+
+/// A chat that's in a project: what the phone marks chat rows by.
+public struct ProjectChatRef: Codable, Equatable, Hashable, Sendable {
+    public let profile_id: String
+    public let session_id: String
+}
+
+/// A project as lists show it.
+public struct ProjectSummary: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public var instance_id: String?
+    /// The agent it was started from.
+    public var profile_id: String?
+    public let project_id: String
+    public var name: String
+    /// One emoji ("📁" if none).
+    public var icon: String
+    public var goal: String
+    public var created_at: Double?
+    public var updated_at: Double?
+    public var agents: [String]
+    public var chats: [ProjectChatRef]
+    public var tasks_done: Int
+    public var tasks_total: Int
+    /// Waiting cards and blocked tasks.
+    public var needs_you: Int
+    /// Busy chats and running tasks.
+    public var working: Int
+    public var id: String { project_id }
+
+    public func contains(profileId: String, sessionId: String) -> Bool {
+        chats.contains { $0.profile_id == profileId && $0.session_id == sessionId }
+    }
+
+    /// The one line on its card: what needs you, else what's being worked on, else how far it is.
+    public var statusLine: String {
+        if needs_you > 0 { return "\(needs_you) need\(needs_you == 1 ? "s" : "") you" }
+        if working > 0 { return "\(working) working" }
+        if tasks_total > 0 { return "\(tasks_done) of \(tasks_total) done" }
+        return "No tasks yet"
+    }
+
+    /// How much of the bar is filled.
+    public var progress: Double { tasks_total > 0 ? min(1, max(0, Double(tasks_done) / Double(tasks_total))) : 0 }
+}
+
+/// A Board task in a project: added by you, or a hand-off made in one of its chats.
+public struct ProjectTask: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public let board: String
+    public let task_id: String
+    public let title: String
+    public let profile_id: String?
+    /// waiting | working | blocked | done
+    public let status: String
+    public let detail: String?
+    /// board | handoff
+    public let added: String
+    public var id: String { board + "/" + task_id }
+    /// A hand-off is part of its chat: it can't be taken out.
+    public var removable: Bool { added == "board" }
+}
+
+/// A file sent in one of the project's chats.
+public struct ProjectFile: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public let file_id: String
+    public let name: String
+    public let mime: String
+    public let size: Int
+    public let kind: String?
+    public let profile_id: String?
+    public let session_id: String?
+    public let at: Double?
+    public var id: String { file_id }
+
+    /// As the chat's files are (for the viewer and the phone's copy).
+    public var file: ChatFile {
+        let fromMime = ["image", "video", "audio"].first { mime.hasPrefix($0 + "/") } ?? "document"
+        return ChatFile(file_id: file_id, name: name, mime: mime, size: size, kind: kind ?? fromMime)
+    }
+}
+
+/// Something in a project that waits for you: a card in one of its chats, or a blocked task.
+public struct ProjectNeed: Codable, Equatable, Hashable, Sendable {
+    /// card | task
+    public let kind: String
+    public let profile_id: String?
+    public let session_id: String?
+    public let board: String?
+    public let task_id: String?
+    public let title: String
+    public let detail: String?
+}
+
+/// `projects.get.result`: everything on a project's page.
+public struct ProjectDetail: Codable, Equatable, Sendable {
+    public var project: ProjectSummary
+    public var chats: [ChatSessionInfo]
+    public var tasks: [ProjectTask]
+    public var files: [ProjectFile]
+    public var needs: [ProjectNeed]
+}
+
+struct ProjectsListResult: Codable { let projects: [ProjectSummary] }
+struct ProjectResult: Codable { let project: ProjectSummary }
+struct ProjectRef: Codable { let project_id: String }
+/// Nil fields are left out.
+struct ProjectCreateData: Codable {
+    let name: String
+    var icon: String? = nil
+    var goal: String? = nil
+    var chat: ProjectChatRef? = nil
+}
+struct ProjectUpdateData: Codable {
+    let project_id: String
+    var name: String? = nil
+    var icon: String? = nil
+    var goal: String? = nil
+}
+/// `projects.assign` and its result. `project_id` nil takes the chat out, and is said as `null`.
+struct ProjectAssignData: Codable, Equatable {
+    let profile_id: String
+    let session_id: String
+    let project_id: String?
+
+    enum CodingKeys: String, CodingKey { case profile_id, session_id, project_id }
+
+    func encode(to encoder: Encoder) throws {
+        var into = encoder.container(keyedBy: CodingKeys.self)
+        try into.encode(profile_id, forKey: .profile_id)
+        try into.encode(session_id, forKey: .session_id)
+        try into.encode(project_id, forKey: .project_id)
+    }
+}
+struct ProjectTaskData: Codable {
+    let project_id: String
+    let board: String
+    let task_id: String
+    let on: Bool
+}
+
 // MARK: - Board (docs/kanban.md, protocol.md §20)
 
 /// A task on Hermes' board, as a card (with more filled in when opened).

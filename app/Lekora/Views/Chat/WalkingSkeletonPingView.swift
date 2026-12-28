@@ -35,6 +35,8 @@ public struct WalkingSkeletonPingView: View {
     @State private var startingGroup = false
     /// Opens another chat (a group just started from this one).
     private var openChat: (String) -> Void
+    /// Opens the project this chat is in (docs/projects.md).
+    private var openProject: ((String) -> Void)?
 
     /// In a group, the agent's name above its messages where the speaker changes.
     private var speakerLabels: Set<String> {
@@ -124,8 +126,10 @@ public struct WalkingSkeletonPingView: View {
     private let computerName: String?
 
     public init(gateway: GatewayClient, instanceName: String, profileName: String, unreadElsewhere: Int = 0,
-                computerName: String? = nil, openChat: @escaping (String) -> Void = { _ in }) {
+                computerName: String? = nil, openChat: @escaping (String) -> Void = { _ in },
+                openProject: ((String) -> Void)? = nil) {
         self.openChat = openChat
+        self.openProject = openProject
         self.gateway = gateway
         self.instanceName = instanceName
         self.fallbackProfileName = profileName
@@ -189,6 +193,12 @@ public struct WalkingSkeletonPingView: View {
 
     private var activity: AgentActivity? {
         gateway.agentActivity[gateway.activeProfileId]
+    }
+
+    /// The project the current chat is in; not said while offline (the header says that instead).
+    private var shownProject: ProjectSummary? {
+        guard group == nil, subtitle == nil else { return nil }
+        return gateway.project(for: gateway.activeProfileId, session: currentChat)
     }
 
     /// Hermes' status phrases start with the verb ("is using browser_exec…"): put the
@@ -340,12 +350,19 @@ public struct WalkingSkeletonPingView: View {
                         // other agents have unread replies (docs/agents-home.md). In here, not a bar item of
                         // its own: on a small iPhone that left the agent no room, and iOS hid it.
                         if unreadOthers > 0 { unreadBadge }
+                        // In a project, its name is under the agent's and opens it (docs/projects.md).
+                        if let project = shownProject, let openProject {
+                            ChatHeaderProject(gateway: gateway, profileName: profileName, project: project,
+                                              working: activity != nil, unread: unreadOthers,
+                                              settings: { showingSettings = true }, open: { openProject(project.id) })
+                        } else {
                         Button { if let group { editingGroup = group } else { showingSettings = true } } label: {
                             ChatHeaderTitle(gateway: gateway, profileName: profileName, computer: computerName, connection: subtitle,
                                             working: activity != nil, unread: unreadOthers)
                         }
                         .buttonStyle(.plain)
                         .accessibilityHint(group != nil ? "Opens the group's name and members" : "Opens chat settings")
+                        }
                     }
                     .dynamicTypeSize(...DynamicTypeSize.xxLarge)  // the bar's height is fixed
                 }

@@ -1,0 +1,516 @@
+import SwiftUI
+
+/// One project (docs/projects.md): what it is, who's on it, what waits for you, and its chats, tasks and files.
+struct ProjectPageView: View {
+    enum Tab: String, CaseIterable {
+        case chats = "Chats"
+        case tasks = "Tasks"
+        case files = "Files"
+    }
+
+    @ObservedObject var gateway: GatewayClient
+    @ObservedObject var hosts: HostsModel
+    let projectId: String
+    /// An agent's Lekora chat.
+    let openChat: (String) -> Void
+    /// Another chat, to read (and Continue Here).
+    let read: (ChatSessionInfo) -> Void
+
+    @State private var detail: ProjectDetail?
+    @State private var failure: String?
+    @State private var tab = Tab.chats
+    @State private var toast: LKToast?
+    @State private var editing: ProjectSummary?
+    @State private var addingTask = false
+    @State private var confirmingDelete = false
+    @State private var shownTask: TaskRef?
+    @State private var pickingAgent = false
+    @State private var startingWith: String?
+    /// The agent whose work a new chat would stop: asked about first.
+    @State private var workInTheWay: String?
+    @State private var trouble: String?
+    /// Send Project…
+    @State private var preparing = false
+    @State private var package: ProjectPackage?
+    @State private var partial: (package: ProjectPackage, missing: [String])?
+    @State private var pendingDelete: ChatSessionInfo?
+    @State private var pendingRename: ChatSessionInfo?
+    @State private var adding: ProjectChatTarget?
+    @State private var opened: FilesToView?
+    @State private var opening: String?
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+
+    private struct TaskRef: Hashable {
+        let board: String
+        let id: String
+    }
+
+    /// The list's word for it is the newer one; the page's own until then.
+    private var project: ProjectSummary? {
+        gateway.projects?.first { $0.id == projectId } ?? detail?.project
+    }
+
+    /// Deleted, here or on another phone.
+    private var gone: Bool { gateway.projects.map { all in !all.contains { $0.id == projectId } } ?? false }
+
+    private var connected: Bool { gateway.isOnline }
+
+    var body: some View {
+        page
+            .navigationTitle("")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                if let project {
+                    ToolbarItem(placement: .primaryAction) { menu(project) }
+                }
+            }
+            .lkBottomBar {
+                if project != nil {
+                    LKPrimaryButton("New Chat in This Project", systemImage: "square.and.pencil") { newChat() }
+                        .disabled(!connected || startingWith != nil || gateway.enabledProfiles.isEmpty)
+                }
+            }
+            // Again when the connection is back, and when the instance says something changed.
+            .task(id: "\(connected)|\(gateway.projectChanges)|\(gateway.kanbanChanges)") {
+                guard connected else { return }
+                if detail != nil {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    guard !Task.isCancelled else { return }
+                }
+                await load()
+            }
+            .onChange(of: gone, initial: true) { _, gone in if gone { dismiss() } }
+            .navigationDestination(item: $shownTask) { task in
+                TaskDetailView(gateway: gateway, boardSlug: task.board, taskId: task.id, board: nil)
+            }
+            .sheet(item: $editing) { ProjectEditorSheet(gateway: gateway, project: $0) }
+            .sheet(isPresented: $addingTask, onDismiss: { Task { await load() } }) {
+                ProjectTaskPickerSheet(gateway: gateway, projectId: projectId, tasks: detail?.tasks ?? [])
+            }
+            .sheet(isPresented: $pickingAgent) {
+                NewChatPicker(agents: hosts.agentsByRecency.filter { $0.client === gateway }, hosts: hosts) { key in
+                    pickingAgent = false
+                    start(key.profileId)
+                }
+            }
+            #if os(iOS)
+            .sheet(item: $package) { ProjectShareSheet(package: $0).presentationDetents([.medium, .large]) }
+            #endif
+            .addingToProjects($adding, gateway: { _ in gateway })
+            .onChange(of: adding) { old, now in if old != nil, now == nil { Task { await load() } } }
+            .renamingChats($pendingRename, gateway: { _ in gateway }) { _, _ in Task { await load() } }
+            .deletingChats($pendingDelete, gateway: { _ in gateway }) { _ in Task { await load() } }
+            .fileViewer($opened)
+            .letsGo(of: $opening, elsewhere: [editing != nil, addingTask, confirmingDelete, pickingAgent])
+            .lkToast($toast)
+            .confirmationDialog("Delete \(project?.name ?? "this project")?", isPresented: $confirmingDelete,
+                                titleVisibility: .visible) {
+                Button("Delete Project", role: .destructive) { delete() }
+            } message: {
+                Text("Only the project goes. Its chats, tasks and files stay.")
+            }
+            .alert("\(workInTheWay.map(gateway.agentName) ?? "The agent") is still working",
+                   isPresented: Binding(get: { workInTheWay != nil }, set: { if !$0 { workInTheWay = nil } }),
+                   presenting: workInTheWay) { profileId in
+                Button("Stop and Start New", role: .destructive) { start(profileId, stoppingWork: true) }
+                Button("Keep Working", role: .cancel) {}
+            } message: { _ in
+                Text("A new chat stops what it's doing. The chat stays in All Chats.")
+            }
+            .alert("That didn't work", isPresented: Binding(get: { trouble != nil }, set: { if !$0 { trouble = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(trouble ?? "")
+            }
+            .alert("Some files couldn't be fetched",
+                   isPresented: Binding(get: { partial != nil }, set: { if !$0 { partial = nil } }),
+                   presenting: partial) { held in
+                Button("Send Without Them") { package = held.package }
+                Button("Cancel", role: .cancel) {}
+            } message: { held in
+                Text(held.missing.joined(separator: ", "))
+            }
+            .overlay {
+                if let startingWith { LKBlockingProgress("Starting a new chat with \(startingWith)…") }
+                if preparing { LKBlockingProgress("Getting the files…") }
+            }
+    }
+
+    @ViewBuilder
+    private var page: some View {
+        if let project {
+            LKPage(spacing: LK.Spacing.md) {
+                header(project)
+                if let need = detail?.needs.first { needsCard(need, more: (detail?.needs.count ?? 1) - 1) }
+                if let detail {
+                    Picker("Show", selection: $tab) {
+                        ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    switch tab {
+                    case .chats: chats(detail)
+                    case .tasks: tasks(detail)
+                    case .files: files(detail)
+                    }
+                } else if !connected {
+                    LKEmpty.notConnected("This project is", gateway.savedHost?.instanceName)
+                } else if let failure {
+                    LKEmpty.failed("Couldn't Load This Project", failure) { Task { await load() } }
+                } else {
+                    LKLoading()
+                }
+            }
+            .refreshable { await load() }
+        } else {
+            LKPage {
+                if !connected {
+                    LKEmpty.notConnected("This project is", gateway.savedHost?.instanceName)
+                } else if let failure {
+                    LKEmpty.failed("Couldn't Load This Project", failure) { Task { await load() } }
+                } else {
+                    LKLoading()
+                }
+            }
+        }
+    }
+
+    // MARK: - The top
+
+    private func header(_ project: ProjectSummary) -> some View {
+        VStack(alignment: .leading, spacing: LK.Spacing.xs) {
+            Text(project.icon).font(.system(size: 44)).accessibilityHidden(true)
+            Text(project.name)
+                .font(LK.Typography.largeTitle)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            if !project.goal.isEmpty {
+                Text(project.goal).font(LK.Typography.callout).foregroundStyle(.secondary)
+            }
+            if hosts.hasSeveral {
+                Text("On \(gateway.savedHost?.instanceName ?? "Hermes")")
+                    .font(LK.Typography.caption).foregroundStyle(.secondary)
+            }
+            LKFlow(spacing: LK.Spacing.md, lineSpacing: LK.Spacing.sm) {
+                if !project.agents.isEmpty { faces(project.agents) }
+                if project.tasks_total > 0 {
+                    Text("\(project.tasks_done) of \(project.tasks_total) tasks done")
+                        .font(LK.Typography.captionStrong)
+                        .foregroundStyle(LK.Palette.accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(LK.Palette.accent.opacity(0.13), in: Capsule())
+                }
+            }
+            .padding(.top, LK.Spacing.sm)
+        }
+        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func faces(_ agents: [String]) -> some View {
+        HStack(spacing: LK.Spacing.sm) {
+            HStack(spacing: -10) {
+                ForEach(agents.prefix(5), id: \.self) { id in
+                    LKAgentAvatar(id: id, palette: gateway.avatarPalettes[id], size: 28)
+                        .padding(2)
+                        .background(LK.Canvas.page, in: Circle())
+                }
+            }
+            .accessibilityHidden(true)
+            Text(agents.count == 1 ? gateway.agentName(agents[0]) : "\(agents.count) agents")
+                .font(LK.Typography.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func needsCard(_ need: ProjectNeed, more: Int) -> some View {
+        VStack(alignment: .leading, spacing: LK.Spacing.sm) {
+            LKTag("Needs you", tint: LK.Palette.warning)
+            Text(need.title).font(LK.Typography.headline).fixedSize(horizontal: false, vertical: true)
+            if let words = need.detail, !words.isEmpty {
+                Text(words).font(LK.Typography.subheadline).foregroundStyle(.secondary).lineLimit(4)
+            }
+            Button { answer(need) } label: {
+                Text("Answer")
+                    .font(LK.Typography.subheadline.weight(.semibold))
+                    .foregroundStyle(LK.Palette.accent)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(LK.Palette.accent.opacity(0.13), in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.lkPressable)
+            if more > 0 {
+                Text("\(more) more waiting after this")
+                    .font(LK.Typography.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .lkSoftCard()
+        .overlay {
+            RoundedRectangle(cornerRadius: LK.Radius.card, style: .continuous)
+                .strokeBorder(LK.Palette.warning.opacity(0.5), lineWidth: 1)
+        }
+    }
+
+    // MARK: - Chats
+
+    private func isCurrent(_ chat: ChatSessionInfo) -> Bool {
+        guard let profileId = chat.profile_id, let now = gateway.currentChat[profileId] else { return chat.current }
+        return now == chat.session_id
+    }
+
+    @ViewBuilder
+    private func chats(_ detail: ProjectDetail) -> some View {
+        let shown = detail.chats.filter { !gateway.isDeleted($0) }
+        if shown.isEmpty {
+            LKEmpty("No Chats Yet", "Start one below, or press and hold any chat and choose Add to Project.",
+                    symbol: "bubble.left.and.bubble.right")
+        } else {
+            ForEach(shown) { chat in chatCard(chat) }
+        }
+    }
+
+    private func chatCard(_ chat: ChatSessionInfo) -> some View {
+        var content = HomeFeed.card(chat, agentName: chat.profile_id.map(gateway.agentName) ?? "Agent", on: gateway)
+        content.project = nil  // they're all in this one
+        return Button { open(chat) } label: {
+            LKFeedCard(content)
+        }
+        .buttonStyle(.lkPressable)
+        .contextMenu {
+            if isCurrent(chat) {
+                Button("Continue", systemImage: "arrow.right.circle") { open(chat) }
+            } else {
+                Button("Read", systemImage: "text.bubble") { open(chat) }
+            }
+            Button("Rename", systemImage: "pencil") { pendingRename = chat }
+            if let target = ProjectChatTarget(chat) {
+                Button("Add to Project", systemImage: "folder.badge.plus") { adding = target }
+            }
+            Button("Delete…", systemImage: "trash", role: .destructive) { pendingDelete = chat }
+        }
+    }
+
+    private func open(_ chat: ChatSessionInfo) {
+        if isCurrent(chat), let profileId = chat.profile_id { openChat(profileId) } else { read(chat) }
+    }
+
+    // MARK: - Tasks
+
+    @ViewBuilder
+    private func tasks(_ detail: ProjectDetail) -> some View {
+        if detail.tasks.isEmpty {
+            LKEmpty("No Tasks Yet", "Add one from the Board in the “…” menu. Work handed off in the project's chats shows by itself.",
+                    symbol: "checklist")
+        } else {
+            ForEach(detail.tasks) { task in taskRow(task) }
+        }
+    }
+
+    private func taskRow(_ task: ProjectTask) -> some View {
+        let status: String
+        let label: String
+        switch task.status {
+        case "done": (status, label) = ("done", "Done")
+        case "working": (status, label) = ("running", "Working")
+        case "blocked": (status, label) = ("blocked", "Needs You")
+        default: (status, label) = ("ready", "Up Next")
+        }
+        return Button { shownTask = TaskRef(board: task.board, id: task.task_id) } label: {
+            HStack(alignment: .top, spacing: LK.Spacing.md) {
+                TaskAgentAvatar(agent: TaskAgent(task.profile_id, on: gateway), working: task.status == "working")
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(task.title).font(LK.Typography.body.weight(.semibold)).lineLimit(3)
+                        .multilineTextAlignment(.leading)
+                    if let words = task.detail, !words.isEmpty {
+                        Text(LKChatText.preview(words)).font(LK.Typography.subheadline).foregroundStyle(.secondary)
+                            .lineLimit(2).multilineTextAlignment(.leading)
+                    }
+                    TaskStatusPill(status: status, label: label)
+                }
+                Spacer(minLength: 0)
+            }
+            .lkSoftCard()
+            .accessibilityElement(children: .combine)
+        }
+        .buttonStyle(.lkPressable)
+        .contextMenu {
+            if task.removable {
+                Button("Remove from Project", systemImage: "minus.circle") { remove(task) }
+                    .disabled(!connected)
+            }
+        }
+    }
+
+    private func remove(_ task: ProjectTask) {
+        Task {
+            do {
+                try await gateway.setProjectTask(projectId, board: task.board, taskId: task.task_id, on: false)
+                await load()
+            } catch {
+                trouble = reason(error)
+            }
+        }
+    }
+
+    // MARK: - Files
+
+    @ViewBuilder
+    private func files(_ detail: ProjectDetail) -> some View {
+        if detail.files.isEmpty {
+            LKEmpty("No Files Yet", "Files sent in the project's chats show here.", symbol: "doc")
+        } else {
+            ForEach(detail.files) { file in fileRow(file, among: detail.files) }
+        }
+    }
+
+    private func fileRow(_ file: ProjectFile, among all: [ProjectFile]) -> some View {
+        let shown = FileToView(file.file)
+        let who = file.profile_id.map(gateway.agentName)
+        let when = file.at.map { LKTime.listLabel(Date(timeIntervalSince1970: $0)) }
+        return Button { open(file, among: all) } label: {
+            LKFileRowLayout(spacing: LK.Spacing.md) {
+                FilePicture(file: shown, instance: gateway.savedHost?.instanceId, side: 40, tint: LK.Palette.accent,
+                            busy: opening == shown.id, ready: connected) { _ in await gateway.pictureFile(file.file) }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(file.name).font(LK.Typography.subheadline.weight(.semibold)).lineLimit(2).truncationMode(.middle)
+                    Text([shown.words(by: who), when].compactMap { $0 }.joined(separator: " · "))
+                        .font(LK.Typography.caption).foregroundStyle(.secondary)
+                }
+                .multilineTextAlignment(.leading)
+            }
+            .lkSoftCard(padding: 12)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel([shown.spoken(by: who), when].compactMap { $0 }.joined(separator: ", "))
+        }
+        .buttonStyle(.lkPressable)
+        .accessibilityHint("Opens it")
+    }
+
+    private func open(_ file: ProjectFile, among all: [ProjectFile]) {
+        let client = gateway
+        let views = FilesToView(files: all.map { FileToView($0.file) }, first: FileToView(file.file).id) { wanted in
+            guard let found = all.first(where: { FileToView($0.file).id == wanted.id }) else {
+                throw HostError(code: "UNKNOWN_FILE", reason: "This file isn't here any more.")
+            }
+            return try await client.fileURL(for: found.file)
+        }
+        views.open(in: $opened, waiting: $opening, here: gateway.cachedFileURL(file.file) != nil) { error in
+            toast = LKToast(text: "Couldn't open \(file.name): \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Actions
+
+    private func menu(_ project: ProjectSummary) -> some View {
+        Menu {
+            Button("Rename and Goal", systemImage: "pencil") { editing = project }.disabled(!connected)
+            Button("Add Task from Board", systemImage: "checklist") { addingTask = true }.disabled(!connected || detail == nil)
+            Button("Send Project…", systemImage: "square.and.arrow.up") { send() }.disabled(!connected || preparing)
+            Divider()
+            Button("Delete Project…", systemImage: "trash", role: .destructive) { confirmingDelete = true }.disabled(!connected)
+        } label: {
+            Label("More", systemImage: "ellipsis")
+        }
+        .menuOrder(.fixed)
+    }
+
+    private func reason(_ error: Error) -> String {
+        (error as? HostError)?.reason ?? error.localizedDescription
+    }
+
+    private func load() async {
+        do {
+            let fresh = try await gateway.projectDetail(projectId)
+            guard !Task.isCancelled else { return }
+            withAnimation(LK.Motion.respecting(reduceMotion, LK.Motion.appear)) { detail = fresh }
+            failure = nil
+        } catch {
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
+            if (error as? HostError)?.code == "UNKNOWN_PROJECT" { return dismiss() }
+            if detail == nil {
+                failure = reason(error)
+            } else {
+                toast = LKToast(text: "Couldn't refresh: \(reason(error))")
+            }
+        }
+    }
+
+    private func answer(_ need: ProjectNeed) {
+        if need.kind == "task" {
+            if let board = need.board, let id = need.task_id { shownTask = TaskRef(board: board, id: id) }
+            return
+        }
+        guard let profileId = need.profile_id else { return }
+        if let session = need.session_id,
+           let chat = detail?.chats.first(where: { $0.profile_id == profileId && $0.session_id == session }), !isCurrent(chat) {
+            read(chat)
+        } else {
+            openChat(profileId)
+        }
+    }
+
+    private func newChat() {
+        let agents = gateway.enabledProfiles
+        if agents.count == 1, let only = agents.first {
+            start(only.profile_id)
+        } else {
+            pickingAgent = true
+        }
+    }
+
+    private func start(_ profileId: String, stoppingWork: Bool = false) {
+        guard startingWith == nil else { return }
+        startingWith = gateway.agentName(profileId)
+        Task {
+            defer { startingWith = nil }
+            do {
+                try await gateway.startNewChat(in: profileId, project: projectId, stoppingWork: stoppingWork)
+                openChat(profileId)
+            } catch is NewChatWouldStopWork {
+                workInTheWay = profileId
+            } catch {
+                trouble = reason(error)
+            }
+        }
+    }
+
+    private func delete() {
+        Task {
+            do {
+                try await gateway.deleteProject(projectId)  // `gone` closes the page
+            } catch {
+                trouble = reason(error)
+            }
+        }
+    }
+
+    /// Fetches the files to the phone, then the share sheet.
+    private func send() {
+        preparing = true
+        Task {
+            defer { preparing = false }
+            do {
+                let fresh = try await gateway.projectDetail(projectId)
+                detail = fresh
+                var files: [URL] = []
+                var missing: [String] = []
+                for file in fresh.files {
+                    do { files.append(try await gateway.fileURL(for: file.file)) } catch { missing.append(file.name) }
+                }
+                let text = ProjectSharing.summary(of: fresh, agentName: gateway.agentName)
+                let made = ProjectPackage(name: fresh.project.name, text: text,
+                                          summaryFile: try ProjectSharing.summaryFile(text, named: fresh.project.name),
+                                          files: files)
+                if missing.isEmpty { package = made } else { partial = (made, missing) }
+            } catch {
+                trouble = reason(error)
+            }
+        }
+    }
+}
