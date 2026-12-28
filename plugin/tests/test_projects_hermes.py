@@ -5,6 +5,7 @@ fake model on this machine; no real model is ever called."""
 import asyncio
 import json
 import os
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -16,6 +17,7 @@ os.environ["HERMES_DISABLE_LAZY_INSTALLS"] = "1"
 
 from gateway.config import GatewayConfig, Platform, PlatformConfig  # noqa: E402
 from gateway.platform_registry import PlatformEntry, platform_registry  # noqa: E402
+from gateway.platforms.event import MessageEvent, MessageType  # noqa: E402
 from gateway.run import GatewayRunner, _multiplex_profile_homes, _profile_runtime_scope  # noqa: E402
 from gateway.runtime_ownership import process_ownership  # noqa: E402
 from hermes_state import SessionDB  # noqa: E402
@@ -61,6 +63,32 @@ def test_the_conversations_ids_across_compression(tmp_path):
     assert records.lineage("default", "helper") == ["helper"]
     assert records.lineage("default", "alone") == ["alone"]
     assert records.lineage("default", "not-there-yet") == ["not-there-yet"]
+    said = records.states("default", ["first", "third", "branch", "not-there-yet"])
+    assert {k: v["compressed"] for k, v in said.items()} == {"first": True, "third": False, "branch": False}
+    assert records.states("nobody", ["first"]) is not None  # one home for every agent here
+    db.close()
+
+
+def test_a_chat_deleted_in_another_app(tmp_path, store, clock):
+    home = tmp_path / "hermes-home"
+    home.mkdir()
+    db = SessionDB(db_path=home / "state.db")
+    for sid in ("kept", "deleted", "current"):
+        db.create_session(sid, source="lekora")
+        db.append_message(sid, "user", "hi")
+    records = HermesRecords(lambda pid: home)
+    chats = ChatSessions(store, lambda *a: {}, lambda pid: "current", records=records)
+    projects = Projects(store, chats, profiles=lambda: ["default"])
+    shed = projects.create({"name": "Garden Shed"})["project"]["project_id"]
+    for sid in ("kept", "deleted"):
+        projects.assign({"profile_id": "default", "session_id": sid, "project_id": shed})
+    db.delete_session("deleted")
+    got = projects.get(shed)
+    assert [c["session_id"] for c in got["chats"]] == ["kept"]
+    assert got["project"]["chats"] == [{"profile_id": "default", "session_id": "kept"}]
+    clock.advance(minutes=11)
+    projects.get(shed)
+    assert [r["session_id"] for r in store.project_chats()] == ["kept"]
     db.close()
 
 
@@ -179,7 +207,8 @@ async def world(tmp_path, monkeypatch, store, fake_hermes_root):
                          records=adapter._chat_records(), profiles=lambda: AGENTS)
     gateway.chats = chats
     store.session_tagger = chats.current
-    gateway.projects = Projects(store, chats, profiles=lambda: AGENTS, starts_fresh=adapter._starts_fresh)
+    gateway.projects = Projects(store, chats, profiles=lambda: AGENTS, starts_fresh=adapter._starts_fresh,
+                                repin=adapter._repin_project)
     adapter._service = SimpleNamespace(
         gateway=gateway, take_transcript=nothing,
         prompts=SimpleNamespace(silent_reply=lambda *a: False, turn_ended=nothing))
@@ -267,7 +296,7 @@ async def test_the_model_is_told_in_a_projects_chats_and_nowhere_else(world, age
     assert system.count(NOTE) == 1
 
     key = world.adapter._session_key_for(agent)
-    world.adapter.gateway_runner.session_store.suspend_session(key)  # what /stop does
+    world.adapter.gateway_runner.session_store.suspend_session(key)  # what Hermes does to a stuck chat
     assert world.adapter._starts_fresh(agent)
     system, _ = await chat.say("after stopping")
     assert chat.session != shortened and MARK not in system
@@ -282,3 +311,88 @@ async def test_the_model_is_told_in_a_projects_chats_and_nowhere_else(world, age
     projects.delete({"project_id": shed})
     system, _ = await chat.say("deleted")
     assert MARK not in system
+
+
+def system_of(world):
+    return "\n".join(str(m["content"]) for m in world.model.requests[-1]["messages"] if m["role"] == "system")
+
+
+@pytest.mark.parametrize("trial", range(3))
+async def test_a_message_right_behind_a_switch(world, trial):
+    """The phone's queued messages: nothing waits for Hermes between the command and the next message."""
+    chat, projects, gateway = Chat(world, "default"), world.projects, world.gateway
+    await chat.say("zero")
+    shed = projects.create({"name": "Garden Shed", "goal": "a cedar shed before spring"})["project"]["project_id"]
+    projects.assign({"profile_id": "default", "session_id": "current", "project_id": shed})
+    await chat.say("in the project")
+    inside = chat.session
+
+    async def both(command, text):
+        turn = len(world.model.requests) + 1
+        first = asyncio.create_task(gateway._run_dispatch(None, f"c{trial}{command}", "default", command))
+        second = asyncio.create_task(
+            gateway._run_dispatch(None, f"m{trial}{command}", "default", text, after=first))
+        await asyncio.gather(first, second)
+        await until(lambda: len(world.model.requests) >= turn and not chat.busy())
+        assert [m["content"] for m in world.model.requests[-1]["messages"] if m["role"] == "user"][-1].endswith(text)
+        return system_of(world)
+
+    system = await both("/new", "right behind a new chat")
+    assert chat.session != inside and MARK not in system
+    system = await both(f"/resume {inside}", "right behind going back")
+    assert chat.session == inside and system.count(NOTE) == 1
+    system = await both("/branch side", "right behind a branch")
+    assert chat.session != inside and MARK not in system, "a branch is its own chat"
+
+
+async def test_hermes_own_turns_get_the_project_as_it_is_now(world):
+    """A finished helper and the like reuse the last message's instruction."""
+    chat, projects = Chat(world, "default"), world.projects
+    adapter, runner = world.adapter, world.adapter.gateway_runner
+
+    async def its_own_turn():
+        source = adapter.build_source(chat_id="default", chat_name="default", chat_type="dm",
+                                      user_id="lekora-owner", user_name="Sam")
+        turn = len(world.model.requests) + 1
+        await adapter.handle_message(MessageEvent(text="[background task finished]", message_type=MessageType.TEXT,
+                                                  source=source, internal=True, timestamp=datetime.now()))
+        await until(lambda: len(world.model.requests) >= turn and not chat.busy())
+        return system_of(world)
+
+    def forget_in_memory():  # as after a restart: only what Hermes saved on the chat's route
+        conversation = runner._peek_session_state(adapter._session_key_for("default")).conversation
+        conversation.channel_pin = conversation.ephemeral_pin = None
+
+    await chat.say("zero")
+    shed = projects.create({"name": "Garden Shed", "goal": "a cedar shed before spring"})["project"]["project_id"]
+
+    def put(project=shed):
+        projects.assign({"profile_id": "default", "session_id": "current", "project_id": project})
+
+    put()
+    turn = len(world.model.requests) + 1
+    await adapter.deliver_to_agent("default", "said in a call", "k1", instructions=f"KEEP-THIS\n\n{NOTE}")
+    await until(lambda: len(world.model.requests) >= turn and not chat.busy())
+    system = await its_own_turn()
+    assert NOTE in system and "KEEP-THIS" in system
+
+    projects.update({"project_id": shed, "name": "Tool Shed", "goal": ""})
+    await projects.repin()
+    system = await its_own_turn()
+    assert 'project "Tool Shed".' in system and "Garden Shed" not in system and "KEEP-THIS" in system
+
+    put(None)
+    await projects.repin()
+    system = await its_own_turn()
+    assert MARK not in system and "KEEP-THIS" in system, "taken out; the other note stays"
+    forget_in_memory()
+    assert MARK not in await its_own_turn(), "and the old one doesn't come back after a restart"
+
+    put()
+    await projects.repin()
+    assert 'project "Tool Shed".' in await its_own_turn(), "put in"
+    forget_in_memory()  # restarted, then the project is deleted before anyone says anything
+    projects.delete({"project_id": shed})
+    await projects.repin()
+    system = await its_own_turn()
+    assert MARK not in system and "KEEP-THIS" in system

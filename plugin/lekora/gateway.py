@@ -1496,7 +1496,8 @@ class Gateway:
                     await self.chats.delete(profile_id, chat, name=name)
                 except ChatError as exc:
                     raise _Reject(exc.code, exc.reason, True, False, msg_id)
-                left = self.projects is not None and self.projects.forget_chat(profile_id, session_id)
+                left = self.projects is not None and await asyncio.to_thread(
+                    self.projects.forget_chat, profile_id, session_id)
                 result = {"session_id": session_id}
                 await self._send(conn, self._envelope(type_ + ".result", result, msg_id=msg_id, profile_id=profile_id))
                 # Every other phone drops it too.
@@ -1582,12 +1583,16 @@ class Gateway:
         if type_ not in ("projects.list", "projects.get"):
             await projects.changed()
 
-    async def _project_note(self, profile_id: str) -> Optional[str]:
+    async def _project_note(self, profile_id: str, text: Optional[str] = None) -> Optional[str]:
         """For a turn in a chat that's in a project: its name and goal, as Hermes' per-turn chat
-        instruction (AGENTS.md rule 7 exception; docs/projects.md). Never part of the message."""
+        instruction (AGENTS.md rule 7 exception; docs/projects.md). Never part of the message.
+        ``text``: what's being handed to Hermes; behind a /new it waits until Hermes has switched."""
         if self.projects is None:
             return None
         try:
+            known = await self.projects.switched(profile_id, text)
+            if self.projects.switching(profile_id, text) or not known:
+                return None  # a command that leaves this chat, or which chat it lands in isn't known
             if not self.projects.has_chats(profile_id):
                 return None
             return await asyncio.to_thread(self.projects.note, profile_id)
@@ -2183,7 +2188,7 @@ class Gateway:
                         extra["heard"] = heard  # cut off: what of the last reply was heard (docs/voice.md §3)
                 if instructions:
                     extra["instructions"] = instructions  # personality voice (docs/voice.md §2)
-            note = await self._project_note(profile_id)
+            note = await self._project_note(profile_id, text)
             if note:  # after any call or voice note, never instead of it
                 extra["instructions"] = "\n\n".join(filter(None, (extra.get("instructions"), note)))
             await self._dispatch(profile_id, text, msg_id or str(uuid.uuid4()), **extra)

@@ -6,13 +6,17 @@ Hermes' config, chats or board.
 
 A chat stays in its project when Hermes compresses it into a new conversation: the saved id is moved to
 the live one (Hermes' own compression lineage, ``records.lineage``) each time projects are read and every
-few seconds, and the earlier ids are kept, because older messages are tagged with them.
+few seconds, and the earlier ids are kept, because older messages are tagged with them. A chat deleted
+elsewhere leaves its project.
 
 The agent is told the project's name and goal on turns in a chat that's in a project (``note``; AGENTS.md
-rule 7 exception): Hermes' per-turn chat instruction, never part of the user's message.
+rule 7 exception): Hermes' per-turn chat instruction, never part of the user's message. A turn must not
+be told about the chat the agent is leaving (``switching``/``switched``), and the copy of the instruction
+Hermes keeps for turns it starts itself is put right when a project changes (``repin``).
 
 Nothing here imports Hermes. Every method blocks (run it in a thread), except ``typing``, ``has_chats``,
-``changed``, ``check`` and ``watch``.
+``switching``, ``switched``, ``changed``, ``check`` and ``watch``. ``_lock`` covers writes to Lekora's
+own store only: Hermes is never read while it's held.
 """
 
 from __future__ import annotations
@@ -37,6 +41,13 @@ DEFAULT_PROFILE = "default"
 CURRENT = "current"
 TYPING_SECONDS = 15.0     # Hermes says an agent is working every couple of seconds
 FOLLOW_SECONDS = 60.0     # with no phone connected, how often compressed chats are followed
+GONE_GRACE_SECONDS = 600  # a chat Hermes doesn't have (yet) is left out this long before it's taken out
+SWITCH_WAIT_SECONDS = 10.0
+# Commands that put the agent's chat on another conversation, and answers that must not wait for one
+# (a /new that asks "Confirm /new" switches only once it's answered).
+SWITCH_COMMANDS = ("new", "reset", "resume", "sessions", "branch", "fork")
+ANSWER_COMMANDS = ("approve", "always", "cancel", "deny", "stop")
+NOTE_START = 'This chat is part of the user\'s project "'
 TITLE_CHARS, DETAIL_CHARS = 200, 300
 
 # The cards that wait for the user (the model and choice pickers don't).
@@ -98,6 +109,34 @@ def _icon(value: Any) -> str:
     return icon
 
 
+def _command(text: Any) -> tuple[str, list[str]]:
+    """(``new``, its arguments) of a typed slash command; ("", []) for anything else."""
+    words = text.split() if isinstance(text, str) else []
+    if not words or not text.startswith("/"):
+        return "", []
+    return words[0][1:].lower(), words[1:]
+
+
+def _destination(command: str, args: list[str]) -> Optional[str]:
+    """For a command that lists chats unless one is named (/resume, /sessions): the one named."""
+    words = list(args)
+    if command == "sessions":  # Hermes' own words for listing and searching
+        while words and words[0].lower() in ("list", "ls", "browse", "all", "--all", "full", "--full"):
+            words.pop(0)
+        if words and words[0].lower() in ("search", "find"):
+            return None
+    return words[0] if words else None
+
+
+def renote(prompt: Optional[str], note: Optional[str]) -> Optional[str]:
+    """A per-turn chat instruction with its project note swapped for ``note`` (None: taken out); every
+    other part (call, voice) stays as it was."""
+    parts = [p for p in prompt.split("\n\n") if not p.startswith(NOTE_START)] if prompt else []
+    if note:
+        parts.append(note)
+    return "\n\n".join(parts) or None
+
+
 def _seconds(iso: Any) -> Optional[float]:
     try:
         parsed = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
@@ -119,11 +158,13 @@ class _Held:
 class Projects:
     """``chats``: ChatSessions. ``boards``: Hermes' board (kanban.HermesBoards' shape), None when there
     is none. ``changed``: tells every phone to ask again. ``starts_fresh(agent)``: whether Hermes will
-    answer the agent's next message in a new conversation."""
+    answer the agent's next message in a new conversation. ``repin(agent, conversation, note)``: puts
+    the note right in what Hermes keeps for its own turns (called on the event loop)."""
 
     def __init__(self, store: Store, chats: Any, profiles: Callable[[], list[str]], boards: Any = None,
                  changed: Optional[Callable[[], Awaitable[None]]] = None,
                  starts_fresh: Optional[Callable[[str], bool]] = None,
+                 repin: Optional[Callable[[str, str, Optional[str]], None]] = None,
                  clock: Callable[[], float] = time.time) -> None:
         self.store = store
         self.chats = chats
@@ -131,8 +172,11 @@ class Projects:
         self._profiles = profiles
         self._changed = changed
         self._starts_fresh = starts_fresh
+        self._repin = repin
         self._clock = clock
         self._lock = threading.RLock()         # one change to the memberships at a time
+        # agent -> (the conversation it's leaving, until when its next turn waits for the new one)
+        self._switching: dict[str, tuple[str, float]] = {}
         self._typing: dict[str, float] = {}    # agent -> when its chat last said it's working
         self._seen: Optional[str] = None       # what phones were last told about
 
@@ -150,20 +194,67 @@ class Projects:
             ids = []
         return ids if ids and session_id in ids else [session_id]
 
-    def follow(self, profile_id: Optional[str] = None) -> list[dict]:
-        """Every chat in a project (of one agent, or all), moved to the conversation Hermes has it on now."""
+    def _states(self, profile_id: str, ids: list[str]) -> Optional[dict[str, dict]]:
+        records = self.chats.records
+        if records is None or not hasattr(records, "states"):
+            return None
+        try:
+            return records.states(profile_id, ids)
+        except Exception:
+            log.warning("Lekora: couldn't check %s's chats", profile_id, exc_info=True)
+            return None
+
+    def _move(self, row: dict, ids: list[str]) -> None:
+        """Saves a chat under the conversation Hermes has it on now (``ids``: its lineage)."""
+        old, new = row["session_id"], ids[-1]
         with self._lock:
-            for row in self.store.project_chats(profile_id):
-                old = row["session_id"]
-                ids = self._lineage(row["profile_id"], old)
-                if ids[-1] == old:
-                    continue
-                earlier = [i for i in dict.fromkeys(row["earlier"] + ids) if i != ids[-1]]
-                self.store.put_project_chat(row["profile_id"], ids[-1], row["project_id"], earlier,
-                                            added_at=row["added_at"], replaces=old)
-                log.info("Lekora: Hermes shortened %s's chat %s into %s; it stays in its project",
-                         row["profile_id"], old, ids[-1])
-            return self.store.project_chats(profile_id)
+            now = next((r for r in self.store.project_chats(row["profile_id"]) if r["session_id"] == old), None)
+            if now is None:
+                return  # taken out meanwhile
+            earlier = [i for i in dict.fromkeys(now["earlier"] + ids) if i != new]
+            self.store.put_project_chat(row["profile_id"], new, now["project_id"], earlier,
+                                        added_at=now["added_at"], replaces=old)
+        log.info("Lekora: Hermes shortened %s's chat %s into %s; it stays in its project", row["profile_id"], old, new)
+
+    def follow(self, profile_id: Optional[str] = None) -> tuple[list[dict], dict[str, Optional[dict]]]:
+        """Every chat in a project (of one agent, or all) as it is now: compressed ones moved to their new
+        conversation, ones deleted elsewhere taken out. Returns the chats Hermes has (or may have) and,
+        per agent, what it said about them (None: its records can't be read)."""
+        by_agent: dict[str, list[dict]] = {}
+        for row in self.store.project_chats(profile_id):
+            by_agent.setdefault(row["profile_id"], []).append(row)
+        said: dict[str, Optional[dict]] = {}
+        here: list[dict] = []
+        for pid, rows in by_agent.items():
+            current = self.chats.current(pid)
+            ids = [r["session_id"] for r in rows] + ([current] if current else [])
+            states = self._states(pid, ids)
+            moved = False
+            for row in rows:
+                state = (states or {}).get(row["session_id"])
+                if state and state["compressed"]:  # only these have somewhere to be followed to
+                    lineage = self._lineage(pid, row["session_id"])
+                    if lineage[-1] != row["session_id"]:
+                        self._move(row, lineage)
+                        moved = True
+            if moved:
+                rows = self.store.project_chats(pid)
+                states = self._states(pid, [r["session_id"] for r in rows] + ([current] if current else []))
+            said[pid] = states
+            for row in rows:
+                if states is None or row["session_id"] in states or row["session_id"] == current:
+                    here.append(row)
+                elif states and self.store.now().timestamp() - row["added_at"] >= GONE_GRACE_SECONDS:
+                    # (Only when Hermes has others of them: an empty database takes nothing out.)
+                    self._take_out(row)
+        here.sort(key=lambda r: r["added_at"])
+        return here, said
+
+    def _take_out(self, row: dict) -> None:
+        with self._lock:
+            self.store.remove_project_chat(row["profile_id"], row["session_id"])
+            self.store.update_project(row["project_id"])
+        log.info("Lekora: %s's chat %s was deleted elsewhere; it left its project", row["profile_id"], row["session_id"])
 
     def has_chats(self, profile_id: str) -> bool:
         return bool(self.store.project_chats(profile_id))
@@ -171,7 +262,8 @@ class Projects:
     def note(self, profile_id: str) -> Optional[str]:
         """The chat instruction for this agent's next turn: its current chat's project, or None."""
         session = self.chats.current(profile_id)
-        if not session:
+        rows = self.store.project_chats(profile_id) if session else []
+        if not rows:
             return None
         if self._starts_fresh is not None:
             try:
@@ -179,14 +271,61 @@ class Projects:
                     return None  # the message opens a new conversation, which is in no project
             except Exception:
                 log.debug("Lekora: couldn't tell whether %s starts a new chat", profile_id, exc_info=True)
-        row = next((r for r in self.follow(profile_id) if session in (r["session_id"], *r["earlier"])), None)
+        row = next((r for r in rows if session in (r["session_id"], *r["earlier"])), None)
+        if row is None:  # compressed since last looked: only this chat's own history is read
+            ids = self._lineage(profile_id, session)
+            row = self._matching(rows, ids)
+            if row is not None and row["session_id"] in ids and ids[-1] != row["session_id"]:
+                self._move(row, ids)
         project = self.store.get_project(row["project_id"]) if row else None
         if project is None:
             return None
         # The user's words, one line each, quoted as what they are: a name and a goal.
         name = " ".join(project["name"].split()).replace('"', "'")
         goal = " ".join(project["goal"].split())
-        return f'This chat is part of the user\'s project "{name}".' + (f" Its goal: {goal}" if goal else "")
+        return f'{NOTE_START}{name}".' + (f" Its goal: {goal}" if goal else "")
+
+    # ---- a chat being left (/new, /resume, /branch) -----------------------------------------
+
+    def switching(self, profile_id: str, text: Any) -> bool:
+        """``text`` is about to be handed to Hermes. When it's a command that puts the agent's chat on
+        another conversation, the next turn waits for that (``switched``). Whether it is one."""
+        command, args = _command(text)
+        if command not in SWITCH_COMMANDS:
+            return False
+        lists = command in ("resume", "sessions")
+        named = _destination(command, args) if lists else None
+        if lists and named is None:
+            return False  # only listing them
+        before = self.chats.current(profile_id)
+        if before and named != before and self.has_chats(profile_id):
+            self._switching[profile_id] = (before, time.monotonic() + SWITCH_WAIT_SECONDS)
+        return True
+
+    async def switched(self, profile_id: str, text: Any = None) -> bool:
+        """Waits while a switch is under way. False: Hermes never moved, so what chat this turn lands in
+        isn't known and nothing may be said about one."""
+        pending = self._switching.get(profile_id)
+        if pending is None:
+            return True
+        before, until = pending
+        if time.monotonic() >= until:
+            del self._switching[profile_id]  # asked long ago and never done: nothing is under way
+            return True
+        if _command(text)[0] in ANSWER_COMMANDS:
+            return False
+        while self.chats.current(profile_id) == before and time.monotonic() < until:
+            await asyncio.sleep(0.05)
+        moved = self.chats.current(profile_id) != before
+        if self._switching.get(profile_id) is pending:
+            del self._switching[profile_id]
+        return moved
+
+    def _leaving(self, profile_id: str) -> bool:
+        pending = self._switching.get(profile_id)
+        return bool(pending and time.monotonic() < pending[1] and self.chats.current(profile_id) == pending[0])
+
+    # ---- chats in and out -------------------------------------------------------------------
 
     def _resolve_chat(self, profile_id: Any, session_id: Any) -> tuple[str, str]:
         """(agent, conversation id) from a request; "current" is the one the agent's chat is on."""
@@ -202,13 +341,19 @@ class Projects:
         if session_id != self.chats.current(profile_id) and self.chats.find(profile_id, session_id) is None:
             raise _unknown_chat()
 
+    @staticmethod
+    def _matching(rows: list[dict], ids: list[str]) -> Optional[dict]:
+        wanted = set(ids)
+        return next((r for r in rows if wanted.intersection([r["session_id"], *r["earlier"]])), None)
+
     def _rows_of(self, profile_id: str, ids: list[str]) -> list[dict]:
         wanted = set(ids)
-        return [r for r in self.follow(profile_id) if wanted.intersection([r["session_id"], *r["earlier"]])]
+        return [r for r in self.store.project_chats(profile_id)
+                if wanted.intersection([r["session_id"], *r["earlier"]])]
 
-    def _put(self, profile_id: str, session_id: str, project_id: Optional[str]) -> str:
-        """Puts a chat in a project (None: takes it out); returns its conversation id now."""
-        ids = self._lineage(profile_id, session_id)
+    def _put(self, profile_id: str, ids: list[str], project_id: Optional[str]) -> str:
+        """Puts a chat (``ids``: its lineage) in a project (None: takes it out); returns its conversation
+        id now. Call with ``_lock`` held."""
         earlier = dict.fromkeys(ids)
         for row in self._rows_of(profile_id, ids):
             earlier.update(dict.fromkeys([*row["earlier"], row["session_id"]]))
@@ -223,7 +368,7 @@ class Projects:
     def forget_chat(self, profile_id: str, session_id: str) -> bool:
         """A deleted chat leaves its project. Whether it was in one."""
         with self._lock:
-            rows = [r for r in self.store.project_chats(profile_id) if session_id in (r["session_id"], *r["earlier"])]
+            rows = self._rows_of(profile_id, [session_id])
             for row in rows:
                 self.store.remove_project_chat(profile_id, row["session_id"])
                 self.store.update_project(row["project_id"])
@@ -235,24 +380,17 @@ class Projects:
         else:
             self._typing.pop(profile_id, None)
 
-    def _busy(self, profile_id: str, session_id: str) -> bool:
+    def _busy(self, profile_id: str, session_id: str, states: Optional[dict]) -> bool:
         at = self._typing.get(profile_id)
         if at is not None and self._clock() - at < TYPING_SECONDS and self.chats.current(profile_id) == session_id:
             return True
-        if self.chats.records is None:
-            return False
-        try:
-            row = self.chats.records.get(profile_id, session_id)
-        except Exception:
-            log.debug("Lekora: couldn't read %s's chat %s", profile_id, session_id, exc_info=True)
-            return False
-        return bool(row and row.get("active"))
+        return bool(((states or {}).get(session_id) or {}).get("active"))
 
     # ---- what a project holds -----------------------------------------------------------
 
     def _gather(self) -> dict[str, _Held]:
         """Every project's chats, files, waiting cards and tasks, read once for all of them."""
-        rows = self.follow()
+        rows, states = self.follow()
         held: dict[str, _Held] = {p["project_id"]: _Held() for p in self.store.list_projects()}
         known = set(self._profiles())
         # agent -> {any id a chat has had: (project, its conversation now)}
@@ -262,7 +400,7 @@ class Projects:
             if project not in held or pid not in known:
                 continue
             held[project].chats.append((pid, sid))
-            held[project].busy += int(self._busy(pid, sid))
+            held[project].busy += int(self._busy(pid, sid, states.get(pid)))
             ids = where.setdefault(pid, {})
             for one in (*row["earlier"], sid):
                 ids[one] = (project, sid)
@@ -456,19 +594,20 @@ class Projects:
     def create(self, data: dict) -> dict:
         name, icon, goal = _name(data.get("name")), _icon(data.get("icon")), _goal(data.get("goal"))
         chat = data.get("chat")
+        profile_id, ids = DEFAULT_PROFILE, None
+        if chat is not None:
+            if not isinstance(chat, dict):
+                raise ProjectError("INVALID_REQUEST", "Which chat?")
+            profile_id, session_id = self._resolve_chat(chat.get("profile_id"), chat.get("session_id"))
+            self._check_chat(profile_id, session_id)
+            ids = self._lineage(profile_id, session_id)
         with self._lock:
-            profile_id, session_id = DEFAULT_PROFILE, None
-            if chat is not None:
-                if not isinstance(chat, dict):
-                    raise ProjectError("INVALID_REQUEST", "Which chat?")
-                profile_id, session_id = self._resolve_chat(chat.get("profile_id"), chat.get("session_id"))
-                self._check_chat(profile_id, session_id)
             if len(self.store.list_projects()) >= MAX_PROJECTS:
                 raise ProjectError("INVALID_REQUEST", f"There can be {MAX_PROJECTS} projects at most. Delete one first.")
             project_id = "p_" + uuid.uuid4().hex[:12]
             self.store.add_project(project_id, profile_id, name, icon, goal)
-            if session_id is not None:
-                self._put(profile_id, session_id, project_id)
+            if ids is not None:
+                self._put(profile_id, ids, project_id)
         return {"project": self._one(project_id)}
 
     def update(self, data: dict) -> dict:
@@ -490,43 +629,48 @@ class Projects:
 
     def assign(self, data: dict) -> dict:
         project_id = data.get("project_id")  # null (or left out): take the chat out
+        profile_id, session_id = self._resolve_chat(data.get("profile_id"), data.get("session_id"))
+        if project_id is not None:
+            self._project(project_id)
+            self._check_chat(profile_id, session_id)
+        ids = self._lineage(profile_id, session_id)
+        if project_id is None and not self._rows_of(profile_id, ids):
+            self._check_chat(profile_id, session_id)  # nothing to take out: still only this agent's chats
         with self._lock:
-            profile_id, session_id = self._resolve_chat(data.get("profile_id"), data.get("session_id"))
             if project_id is not None:
-                self._project(project_id)
-                self._check_chat(profile_id, session_id)
-            elif not self._rows_of(profile_id, self._lineage(profile_id, session_id)):
-                self._check_chat(profile_id, session_id)  # nothing to take out: still only this agent's chats
-            session_id = self._put(profile_id, session_id, project_id)
+                self._project(project_id)  # still there
+            session_id = self._put(profile_id, ids, project_id)
         return {"profile_id": profile_id, "session_id": session_id, "project_id": project_id}
 
     def task(self, data: dict) -> dict:
         task_id, board, on = data.get("task_id"), data.get("board"), data.get("on")
-        with self._lock:
-            project = self._project(data.get("project_id"))
-            project_id = project["project_id"]
-            if not isinstance(on, bool):
-                raise ProjectError("INVALID_REQUEST", "Add the task or remove it?")
-            if not isinstance(task_id, str) or not task_id:
+        project = self._project(data.get("project_id"))
+        project_id = project["project_id"]
+        if not isinstance(on, bool):
+            raise ProjectError("INVALID_REQUEST", "Add the task or remove it?")
+        if not isinstance(task_id, str) or not task_id:
+            raise _unknown_task()
+        if self.boards is None:
+            raise ProjectError("UNAVAILABLE", "The board isn't available on this Hermes instance")
+        try:
+            board = self.boards.resolve(board)
+        except Exception:
+            if on or not isinstance(board, str):  # removing from a board that's gone still tidies up
                 raise _unknown_task()
-            if self.boards is None:
-                raise ProjectError("UNAVAILABLE", "The board isn't available on this Hermes instance")
-            try:
-                board = self.boards.resolve(board)
-            except Exception:
-                if on or not isinstance(board, str):  # removing from a board that's gone still tidies up
-                    raise _unknown_task()
+        if on:
+            if not self._read_board(board, [task_id]):
+                raise _unknown_task()
+        else:
+            held = self._gather().get(project_id) or _Held()
+            if any(t["added"] == "handoff" and (t["board"], t["task_id"]) == (board, task_id) for t in held.tasks):
+                raise ProjectError("INVALID_REQUEST", "A hand-off from one of the project's chats can't be removed")
+        with self._lock:
+            self._project(project_id)  # still there
             if on:
-                if not self._read_board(board, [task_id]):
-                    raise _unknown_task()
                 self.store.add_project_task(project["profile_id"], project_id, board, task_id)
                 self.store.update_project(project_id)
-            else:
-                held = self._gather().get(project_id) or _Held()
-                if any(t["added"] == "handoff" and (t["board"], t["task_id"]) == (board, task_id) for t in held.tasks):
-                    raise ProjectError("INVALID_REQUEST", "A hand-off from one of the project's chats can't be removed")
-                if self.store.remove_project_task(project_id, board, task_id):
-                    self.store.update_project(project_id)
+            elif self.store.remove_project_task(project_id, board, task_id):
+                self.store.update_project(project_id)
         return {"project": self._one(project_id)}
 
     # ---- telling phones -----------------------------------------------------------------
@@ -539,9 +683,27 @@ class Projects:
             out.append([self._summary(project, one), one.tasks, one.needs, [f["file_id"] for f in one.files]])
         return json.dumps(out, sort_keys=True)
 
+    def _turn(self, profile_id: str) -> tuple[Optional[str], Optional[str]]:
+        return self.chats.current(profile_id), self.note(profile_id)
+
+    async def repin(self) -> None:
+        """Puts each agent's saved instruction right: its current chat joined or left a project, or the
+        project's name or goal changed."""
+        if self._repin is None:
+            return
+        for profile_id in self._profiles():
+            try:
+                session, note = await asyncio.to_thread(self._turn, profile_id)
+                # Not while it's being left: what Hermes keeps then is for another chat.
+                if session and not self._leaving(profile_id):
+                    self._repin(profile_id, session, note)
+            except Exception:
+                log.warning("Lekora: couldn't update what Hermes keeps of %s's project", profile_id, exc_info=True)
+
     async def changed(self) -> None:
         """A request changed something: every phone asks again."""
         self._seen = None
+        await self.repin()
         if self._changed is not None:
             await self._changed()
 

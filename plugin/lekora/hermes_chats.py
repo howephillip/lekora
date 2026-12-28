@@ -134,6 +134,13 @@ def last_time(row: dict, newest: Optional[float]) -> Optional[float]:
     return first(row.get("last_active")) or max(s for s in (beat, newest) if s is not None)
 
 
+def working(row: dict, now: float) -> bool:
+    """Whether a turn is running in a conversation, from what Hermes last said it was doing."""
+    label = str(row.get("last_activity_description") or "").strip()
+    beat = row.get("last_activity_at")
+    return bool(label) and isinstance(beat, (int, float)) and now - float(beat) < ACTIVE_SECONDS
+
+
 class HermesRecords:
     """``continuity.Records`` over Hermes' SessionDB (read-only)."""
 
@@ -244,9 +251,7 @@ class HermesRecords:
         sid = row["id"]
         count, last_words, newest = self._stats(db, sid)
         last_at = last_time(row, newest)
-        label = str(row.get("last_activity_description") or "").strip()
-        beat = row.get("last_activity_at")
-        active = bool(label) and isinstance(beat, (int, float)) and now - float(beat) < ACTIVE_SECONDS
+        active = working(row, now)
         return {"session_id": sid, "source": row.get("source") or "",
                 # Where it began: Hermes changes `source` when a chat is continued in another app
                 # ("" for a Lekora chat when Hermes doesn't say).
@@ -361,6 +366,24 @@ class HermesRecords:
             back = whole[:whole.index(session_id)] if session_id in whole else []
             return list(dict.fromkeys(back + ahead))
         return self._read(profile_id, work, [session_id])
+
+    def states(self, profile_id: str, ids: list[str]) -> Optional[dict[str, dict]]:
+        """``{id: {compressed, active}}`` for those of ``ids`` Hermes still has, in one query; an id that
+        isn't there is gone. None when Hermes' records can't be read."""
+        def work(db: Any) -> dict[str, dict]:
+            try:
+                rows: list = []
+                for start in range(0, len(ids), 500):
+                    some = ids[start:start + 500]
+                    rows += [dict(r) for r in db._read_all(
+                        "SELECT id, end_reason, last_activity_description, last_activity_at FROM sessions"
+                        f" WHERE id IN ({','.join('?' for _ in some)})", tuple(some))]
+            except AttributeError:  # an older SessionDB without this helper: its public read
+                rows = [row for row in (db.get_session(i) for i in ids) if row]
+            now = self._clock()
+            return {r["id"]: {"compressed": r.get("end_reason") == "compression", "active": working(r, now)}
+                    for r in rows}
+        return self._read(profile_id, work, None)
 
     # ---- other orders (most messages, highest cost) ----------------------------------------
 
