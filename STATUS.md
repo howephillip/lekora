@@ -48,7 +48,7 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 - **Saved choices** go in each agent's settings under Lekora's own section (`lekora.aimlapi_routing`), backed up first.
 - **Checked with your key in AIML's free test mode:** every company choice for a model that has several (a made-up one is refused), OpenTree's Cheapest with No Training, the reasoning level, and tool calls; and every agent sees the 298 models. Test mode calls no real model, so a real reply and real tool use are still your check.
 - **You tried it (2026-12-27):** a real AIML model worked, but it often fell back to the agent's backup models; why wasn't known then.
-- **Found (2026-12-28), not fixed yet:** AIML refuses a picture inside a tool's result (here a browser screenshot, on DeepSeek V4.1 Flash Uncensored), so Hermes switched that chat to the backup model. It also refuses the form Hermes uses to name a chat.
+- **Fixed (2026-12-28), waiting for your check:** AIML refused a picture inside a tool's result on every model (a browser screenshot, say), so the reply switched to the backup model; DeepSeek also refused the form Hermes uses to name a chat. Both are on your Hermes, and AIML's test mode accepts the new requests. To check: on an AIML model, ask an agent to look at a web page and see that the reply doesn't switch models.
 - **Still to check:** Model button › AIML API › All Models; open one; Use This Model; ask the agent to do something that needs a tool.
 - **Not offered by AIML:** "prefer these" or "only these" lists of companies.
 
