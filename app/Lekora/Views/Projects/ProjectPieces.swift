@@ -30,6 +30,8 @@ struct ProjectCardView: View {
     let project: ProjectSummary
     /// Said under it only when two projects have the same name on different instances.
     var instanceName: String?
+    /// The full width of the page, on the Projects page (Home's cards sit side by side).
+    var wide = false
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorScheme) private var colorScheme
     @ScaledMetric(relativeTo: .body) private var width: CGFloat = 164
@@ -48,7 +50,8 @@ struct ProjectCardView: View {
             ProjectProgressBar(value: project.progress).padding(.top, LK.Spacing.sm)
         }
         .padding(14)
-        .frame(width: min(width, 280), alignment: .leading)
+        .frame(width: wide ? nil : min(width, 280), alignment: .leading)
+        .frame(maxWidth: wide ? .infinity : nil, alignment: .leading)
         .background(LK.Canvas.card, in: shape)
         .overlay { shape.strokeBorder(LK.Palette.accent.opacity(0.5), lineWidth: project.needs_you > 0 ? 1 : 0) }
         .shadow(color: .black.opacity(colorScheme == .dark ? 0 : 0.06), radius: 10, y: 3)

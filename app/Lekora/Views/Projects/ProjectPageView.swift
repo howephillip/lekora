@@ -514,3 +514,50 @@ struct ProjectPageView: View {
         }
     }
 }
+
+/// The side menu's Projects page: every project on the instance, the one changed last first, and New Project.
+struct ProjectsView: View {
+    @ObservedObject var gateway: GatewayClient
+    let zoom: Namespace.ID
+    let instanceId: String
+    let open: (String) -> Void
+    let create: () -> Void
+
+    private var projects: [ProjectSummary] {
+        (gateway.projects ?? []).sorted { ($0.updated_at ?? 0) > ($1.updated_at ?? 0) }
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            LKPage(bottom: 96) {
+                if !projects.isEmpty {
+                    ForEach(projects) { project in
+                        Button { open(project.id) } label: { ProjectCardView(project: project, wide: true) }
+                            .buttonStyle(.lkPressable)
+                            .matchedTransitionSource(id: AgentsHomeView.projectZoomId(
+                                ProjectKey(instanceId: instanceId, projectId: project.id)), in: zoom)
+                    }
+                } else if gateway.projects != nil {
+                    LKEmpty("No Projects Yet", "A project keeps its chats, tasks and files together.", symbol: "folder",
+                            button: gateway.isOnline ? "New Project" : nil, action: create)
+                } else if !gateway.isOnline {
+                    LKEmpty.notConnected("Your projects are", gateway.savedHost?.instanceName)
+                } else {
+                    LKLoading()
+                }
+            }
+            if !projects.isEmpty {
+                LKComposeButton("New Project", symbol: "plus", action: create)
+                    .disabled(!gateway.isOnline)
+                    .padding(LK.Spacing.xl)
+            }
+        }
+        .background(LK.Canvas.page.ignoresSafeArea())
+        .navigationTitle("Projects")
+        .navigationSubtitle(gateway.savedHost?.instanceName ?? "")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .task(id: gateway.isOnline) { await gateway.loadProjects() }
+    }
+}

@@ -13,12 +13,14 @@ struct SideMenuView: View {
     var openSkills: (GatewayClient) -> Void = { _ in }
     var openMcp: (GatewayClient) -> Void = { _ in }
     var openVault: (GatewayClient) -> Void = { _ in }
+    var openProjects: (GatewayClient) -> Void = { _ in }
     /// The page on screen, marked in the menu.
     var current: Place = .home
 
     /// A page the menu opens (per Hermes instance, by its id).
     enum Place: Equatable {
         case home
+        case projects(String?)
         case board(String?)
         case schedules(String?)
         case analytics(String?)
@@ -32,7 +34,7 @@ struct SideMenuView: View {
         var instance: String? {
             switch self {
             case .home: return nil
-            case .board(let id), .schedules(let id), .analytics(let id), .skills(let id), .mcp(let id), .vault(let id): return id
+            case .projects(let id), .board(let id), .schedules(let id), .analytics(let id), .skills(let id), .mcp(let id), .vault(let id): return id
             }
         }
     }
@@ -195,6 +197,10 @@ struct SideMenuView: View {
     @ViewBuilder
     private func pages(of client: GatewayClient) -> some View {
         let id = client.savedHost?.instanceId
+        // Not with a plugin from before projects (docs/projects.md).
+        if client.projects != nil {
+            item("Projects", "folder.fill", LK.Palette.accent, selected: current == .projects(id)) { openProjects(client) }
+        }
         item("Board", "square.stack.3d.up.fill", KanbanBoard.ocean, selected: current == .board(id)) { openBoard(client) }
         item("Cron Jobs", "calendar.badge.clock", LK.Palette.warm, selected: current == .schedules(id)) { openSchedules(client) }
         item("Skills", "graduationcap.fill", KanbanBoard.plum, selected: current == .skills(id)) { openSkills(client) }

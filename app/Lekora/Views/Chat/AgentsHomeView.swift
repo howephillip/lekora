@@ -180,6 +180,7 @@ public struct AgentsHomeView: View {
                          openSkills: { show(.skills($0.savedHost?.instanceId)) },
                          openMcp: { show(.mcp($0.savedHost?.instanceId)) },
                          openVault: { show(.vault($0.savedHost?.instanceId)) },
+                         openProjects: { show(.projects($0.savedHost?.instanceId)) },
                          current: currentPage,
                          openYourName: { editingName = true },
                          openInstances: { showingComputers = true },
@@ -206,6 +207,7 @@ public struct AgentsHomeView: View {
                 case .skills: SkillsView(gateway: client)
                 case .mcp: McpView(gateway: client)
                 case .vault: VaultView(gateway: client)
+                case .projects: projectsPage(client)
                 case .home: EmptyView()  // (no instance)
                 }
             }
@@ -450,6 +452,14 @@ public struct AgentsHomeView: View {
                 return a != b ? a > b : $0.offset < $1.offset
             }
             .map(\.element)
+    }
+
+    /// The side menu's Projects page: one instance's projects, and where a new one starts.
+    private func projectsPage(_ client: GatewayClient) -> some View {
+        let instance = client.savedHost?.instanceId ?? ""
+        return ProjectsView(gateway: client, zoom: zoom, instanceId: instance,
+                            open: { path = [.project(ProjectKey(instanceId: instance, projectId: $0))] },
+                            create: { newProjectOn = OnInstance(client) })
     }
 
     @ViewBuilder

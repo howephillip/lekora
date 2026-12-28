@@ -52,6 +52,13 @@ final class ProjectsTests: XCTestCase {
         await waitUntil { gateway.projects != nil }
     }
 
+    /// The side menu's Projects page belongs to one instance, like the Board.
+    func testTheMenusProjectsPage() {
+        XCTAssertEqual(SideMenuView.Place.projects("i").instance, "i")
+        XCTAssertNotEqual(SideMenuView.Place.projects("i").id, SideMenuView.Place.board("i").id)
+        XCTAssertTrue(SideMenuView.isStranded(.projects("gone"), of: ["i"]))
+    }
+
     func testListAndWhatHomeSays() async throws {
         let host = try makeHost()
         host.projects = [project("pr_1", "Garden Shed", chats: [ref("s_now")], added: ["t_roof", "t_floor"]),

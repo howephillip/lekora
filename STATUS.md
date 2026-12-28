@@ -45,8 +45,9 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 ## Built, waiting for your phone check: Projects (your request, 2026-12-27; drawing approved 2026-12-28; spec: `docs/projects.md`)
 - **What it is:** press and hold a chat › **Add to Project**. Home then shows project cards; each project has its chats, tasks and files, a Needs You card, New Chat in This Project, and Send Project (Mail, Notes, Drive). For Notion or Google Sheets, ask an agent that has them connected.
 - **Your choice:** agents are told the project's name and goal in any chat that's in a project (only for messages sent from Lekora, not from other apps).
+- **Fixed (your report, 2026-12-28):** the side menu now has **Projects**, listing them all, with + to start an empty one. App only.
 - **Where it is:** on your iPhone and Hermes (2026-12-28).
-- **Checked:** plugin tests 1051 pass; app tests 805 pass; real-Hermes tests on your machine in a throwaway home; tapped through in the simulator against a pretend Hermes. Agents that didn't write it reviewed both halves and the nine problems they found are fixed.
+- **Checked:** plugin tests 1051 pass; app tests 806 pass; real-Hermes tests on your machine in a throwaway home; tapped through in the simulator against a pretend Hermes. Agents that didn't write it reviewed both halves and the nine problems they found are fixed.
 - **To check on your phone:** add a chat to a new project; open it from Home; New Chat in This Project and ask "what project is this?"; Send Project to Notes.
 
 ## Asked for, not started (2026-12-27)
