@@ -22,7 +22,7 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 **Weekly phone refresh (2026-12-25):** Lekora stops opening on your phone 7 days after it was signed. It's now signed again and installed by itself every Monday and Thursday at 8 PM (Claude's Scheduled list, "Refresh Lekora on my iPhone"; it runs `tools/refresh_phone.sh`, which builds what's on `main`). The Mac has to be awake with the Claude app open, and the iPhone near it. Twice a week, so one missed run doesn't lock you out. If it ever says there's no account while Xcode shows you signed in: quit Xcode, open it again, then sign out and back in (Xcode › Settings › Apple Accounts). That fixed it on 2026-12-27.
 
 ## Waiting for your phone check: private projects (your request, 2026-12-28; spec: `docs/private.md`)
-Your first try found problems; they're fixed and tested here, **not yet on your phone or Hermes** (those still have the first version).
+Your first try found problems; they're fixed and tested here, and **on your Hermes and your phone** (2026-12-29).
 
 **Changed after your feedback (2026-12-29):**
 - Switch to another app and back: it asks for your private PIN, then puts you where you were (it used to drop you on the main chat page).
