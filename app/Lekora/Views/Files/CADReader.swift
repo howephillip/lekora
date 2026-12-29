@@ -183,8 +183,8 @@ private final class CADPage: NSObject, WKNavigationDelegate {
       for (const mesh of result.meshes) triangles += mesh.index.array.length / 3;
       if (triangles > maxTriangles) return { trouble: 'detail' };
       const pack = (Numbers, values) => new Uint8Array(Numbers.from(values).buffer).toBase64();
-  // The reader hands colours back as light amounts; the file's own are what a screen is given.
-  const screen = (c) => c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+      // The reader hands colours back as light amounts; the file's own are what a screen is given.
+      const screen = (c) => c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
       return { meshes: result.meshes.map((mesh) => ({
         name: String(mesh.name || ''),
         color: mesh.color ? Array.from(mesh.color, screen) : [],
