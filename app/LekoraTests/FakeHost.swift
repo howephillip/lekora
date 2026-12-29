@@ -255,6 +255,7 @@ final class FakeHost: @unchecked Sendable {
     /// Hearing replies (docs/voice.md §2).
     var voiceSettings: [String: Any] = ["speak": "off", "engine": "iphone", "rate": 0.5]
     var hermesVoiceAvailable = true
+    var chatSpeak: [String: String] = [:]
 
     /// An agent's tools in Lekora chats (docs/agent-tools.md).
     var enabledTools: Set<String> = ["web", "file"]
@@ -2051,9 +2052,12 @@ final class FakeHost: @unchecked Sendable {
                  profileId: message["profile_id"] as? String, on: connection)
 
         case "voice.settings.get":
+            var settings = voiceSettings
+            let chat = message["chat_id"] as? String
+            if let chat { settings["speak"] = chatSpeak[chat] ?? "off" }  // each chat's own, like the plugin
             send(type: "voice.settings.get.result", id: id,
-                 data: ["settings": voiceSettings, "hermes_voice": ["available": hermesVoiceAvailable, "provider": "elevenlabs"]],
-                 profileId: message["profile_id"] as? String, on: connection)
+                 data: ["settings": settings, "hermes_voice": ["available": hermesVoiceAvailable, "provider": "elevenlabs"]],
+                 profileId: chat ?? message["profile_id"] as? String, on: connection)
 
         case "status_updates.set":
             let chat = message["profile_id"] as? String ?? ""
@@ -2067,9 +2071,19 @@ final class FakeHost: @unchecked Sendable {
             send(type: "status_updates.set.result", id: id, data: ["value": value], profileId: chat, on: connection)
 
         case "voice.settings.set":
-            voiceSettings = data["settings"] as? [String: Any] ?? voiceSettings
-            send(type: "voice.settings.set.result", id: id, data: ["settings": voiceSettings],
-                 profileId: message["profile_id"] as? String, on: connection)
+            var settings = data["settings"] as? [String: Any] ?? voiceSettings
+            let chat = message["chat_id"] as? String
+            if let chat {
+                chatSpeak[chat] = settings["speak"] as? String
+                var shared = settings
+                shared["speak"] = voiceSettings["speak"]
+                voiceSettings = shared
+            } else {
+                voiceSettings = settings
+            }
+            settings["speak"] = chat.flatMap { chatSpeak[$0] } ?? voiceSettings["speak"]
+            send(type: "voice.settings.set.result", id: id, data: ["settings": settings],
+                 profileId: chat ?? message["profile_id"] as? String, on: connection)
 
         case "chats.list":
             if refusesChatsList { return send(error: "UNAVAILABLE", reason: "No", id: id, on: connection, close: false) }

@@ -21,6 +21,11 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 
 **Weekly phone refresh (2026-12-25):** Lekora stops opening on your phone 7 days after it was signed. It's now signed again and installed by itself every Monday and Thursday at 8 PM (Claude's Scheduled list, "Refresh Lekora on my iPhone"; it runs `tools/refresh_phone.sh`, which builds what's on `main`). The Mac has to be awake with the Claude app open, and the iPhone near it. Twice a week, so one missed run doesn't lock you out. If it ever says there's no account while Xcode shows you signed in: quit Xcode, open it again, then sign out and back in (Xcode › Settings › Apple Accounts). That fixed it on 2026-12-27.
 
+## Waiting for your phone check: voice replies are per chat (your report, 2026-12-28)
+- **What was wrong:** turning voice on in one chat also made the agent's other chats answer out loud.
+- **Now:** each chat has its own voice switch and plain/personality style. A new chat starts with voice off; the agent's main chat keeps what it had. The voice itself is still the agent's.
+- **To check:** turn voice on in one chat, send a voice memo in another: the second answers in text.
+
 ## Done, confirmed on your phone 2026-12-28: several chats per agent (your request, 2026-12-28; spec: `docs/multiple-chats.md`)
 - **Where it is:** your Hermes and your phone both have it (2026-12-28).
 - **What it is:** each agent can have any number of chats, all live at once. One can work while you talk in another. **New Chat** is instant and stops nothing. A past chat you open again is its own live chat. Today's chat stays as the agent's main one.

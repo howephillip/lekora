@@ -284,6 +284,27 @@ final class MultipleChatsTests: XCTestCase {
         try? FileManager.default.removeItem(at: cacheDir)
     }
 
+    /// The owner's report: voice turned on in one chat also answered aloud in the agent's other chats.
+    func testVoiceRepliesAreSwitchedOnPerChat() async throws {
+        let gateway = await connected(try savedStore())
+        await gateway.loadVoiceSettings(for: "default")
+        await gateway.loadVoiceSettings(for: other)
+
+        var settings = try XCTUnwrap(gateway.voiceSettings[other])
+        settings.speak = "always"
+        settings.rate = 0.8
+        try await gateway.setVoiceSettings(settings, for: other)
+
+        XCTAssertEqual(gateway.voiceSettings[other]?.speak, "always")
+        XCTAssertEqual(gateway.voiceSettings["default"]?.speak, "off", "the main chat keeps its own switch")
+        XCTAssertEqual(gateway.voiceSettings["default"]?.rate, 0.8, "the voice itself is the agent's")
+        XCTAssertEqual(host.chatSpeak[other], "always", "the request says which chat")
+
+        await gateway.loadVoiceSettings(for: "default")
+        XCTAssertEqual(gateway.voiceSettings[other]?.speak, "always", "reading one chat doesn't switch another")
+        gateway.shutDown()
+    }
+
     private var cacheStore: ChatCacheStore { ChatCacheStore(directory: cacheDir) }
 
     private func savedStore() throws -> InMemoryCredentialStore {

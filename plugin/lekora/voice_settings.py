@@ -14,6 +14,8 @@ import logging
 import re
 from typing import Any, Callable, Optional
 
+from .threads import agent_of, is_extra
+
 log = logging.getLogger(__name__)
 
 SPEAK = ("off", "voice_notes", "always")
@@ -83,6 +85,8 @@ personality_instructions = voice_turn_instructions
 
 
 KEY = "voice"
+CHAT_KEY = "voice_chat"            # an extra chat's own choices, stored under the chat's key
+PER_CHAT_FIELDS = ("speak", "style")
 
 
 class VoiceError(Exception):
@@ -157,17 +161,33 @@ class VoiceSettings:
         self._voice_cache: dict[str, tuple[float, dict]] = {}
 
     def get_settings(self, profile_id: str) -> dict:
-        saved = self.store.get_app_setting(profile_id, KEY) or {}
-        return dict(DEFAULTS, **{k: v for k, v in saved.items() if k in DEFAULTS})
+        """``profile_id``: an agent, or one of its chats' keys (docs/multiple-chats.md). Whose voice and how it
+        sounds is the agent's; whether replies are spoken, and in which style, is each chat's own. The main chat's
+        is the agent's saved one; another chat starts with replies off."""
+        agent = agent_of(profile_id) if is_extra(profile_id) else profile_id
+        saved = self.store.get_app_setting(agent, KEY) or {}
+        settings = dict(DEFAULTS, **{k: v for k, v in saved.items() if k in DEFAULTS})
+        if agent != profile_id:
+            own = self.store.get_app_setting(profile_id, CHAT_KEY) or {}
+            settings["speak"] = own.get("speak", DEFAULTS["speak"])
+            settings["style"] = own.get("style", settings["style"])
+        return settings
 
     def get(self, profile_id: str) -> dict:
         settings = self.get_settings(profile_id)
-        return {"settings": settings, "hermes_voice": self.hermes_voice(profile_id, fresh=True),
+        agent = agent_of(profile_id) if is_extra(profile_id) else profile_id
+        return {"settings": settings, "hermes_voice": self.hermes_voice(agent, fresh=True),
                 "default_style_instructions": DEFAULT_STYLE_INSTRUCTIONS}
 
     def set(self, profile_id: str, value: Any) -> dict:
         settings = clean(value)
-        self.store.set_app_setting(profile_id, KEY, settings)
+        if not is_extra(profile_id):
+            self.store.set_app_setting(profile_id, KEY, settings)
+            return settings
+        agent = agent_of(profile_id)
+        self.store.set_app_setting(profile_id, CHAT_KEY, {k: settings[k] for k in PER_CHAT_FIELDS})
+        main = self.get_settings(agent)  # the main chat's own choices stay as they were
+        self.store.set_app_setting(agent, KEY, dict(settings, **{k: main[k] for k in PER_CHAT_FIELDS}))
         return settings
 
     def hermes_voice(self, profile_id: str, fresh: bool = False) -> dict:

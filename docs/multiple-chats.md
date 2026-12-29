@@ -6,7 +6,7 @@ Owner's request (approved 2026-12-28). Protocol: `protocol.md` §37. Plan: `desi
 - Each agent has any number of chats, all live at once: one can work while you talk in another.
 - **New Chat** is instant: no `/new`, nothing stops. Today's chat stays as the agent's main chat.
 - A past chat opened again becomes a live chat of its own; nothing else moves aside.
-- Each chat has its own messages, unread mark, working and needs-you state, model and Status Updates. Voice, files, documents and memory stay the agent's.
+- Each chat has its own messages, unread mark, working and needs-you state, model and Status Updates. Whether replies are spoken, and in which style, is each chat's own too (a new chat starts with them off; the main chat keeps the agent's saved choice). The voice itself, files, documents and memory stay the agent's.
 - An older app sees the main chat only. A newer app with an older plugin behaves as before.
 
 ## Chat keys

@@ -73,11 +73,11 @@ PAGE_LIMIT = 100           # history.fetch page size cap
 PER_CHAT = ("chat.send", "history.fetch", "chat.read", "prompt.respond", "delegation.stop", "settings.get",
             "settings.set", "settings.action", "model.picker", "status_updates.set", "call.state", "voice.log",
             "voice.timing", "live.audio", "live.engine.get", "live.engine.set", "live.start", "live.stop",
-            "live.ask", "live.mute")
+            "live.ask", "live.mute", "voice.settings.get", "voice.settings.set")
 # ...of those, the ones taken for a chat that doesn't exist (yet): its first message, what a phone only tells
 # us, and what's about the agent's calls.
 MAY_BE_NEW = ("chat.send", "call.state", "voice.log", "voice.timing", "live.audio", "live.engine.get",
-              "live.engine.set", "live.stop", "live.mute")
+              "live.engine.set", "live.stop", "live.mute", "voice.settings.get", "voice.settings.set")
 NEEDS_YOU = ("approval", "question", "confirm", "login")  # cards a chat waits on
 TITLE_WAIT = 10.0          # Hermes may name a chat a moment after its first turn
 

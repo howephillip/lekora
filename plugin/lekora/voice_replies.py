@@ -392,7 +392,7 @@ class VoiceReplies:
         if self.synthesize is None or self.gateway.files is None or profile_id in self.quiet:
             return None  # quiet: a live call's own voice speaks (docs/live-calls.md)
         agent = agent_of(profile_id)
-        settings = self.settings.get_settings(agent)
+        settings = self.settings.get_settings(profile_id)  # this chat's own on/off and style
         mode = settings.get("speak", "off")
         if self._hands_free.get(profile_id):
             mode = "always"

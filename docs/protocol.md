@@ -463,7 +463,7 @@ A file: `{file_id, name, mime, size, kind: image|video|audio|document}`.
 ## 13. Hearing replies (Phase 4; spec: `voice.md` §2)
 Requests with `profile_id` set, answered with `<type>.result`:
 - `voice.settings.get` `{}` → `{settings: {speak: off|voice_notes|always, engine: iphone|hermes, voice: <iPhone voice id>|null, rate: 0…1}, hermes_voice: {available, provider}}`.
-- `voice.settings.set` `{settings}` → `{settings}`; other phones get `voice.settings.changed` `{settings}`.
+- `voice.settings.set` `{settings}` → `{settings}`; other phones get `voice.settings.changed` `{settings}`. With a `chat_id` (§37), `speak` and `style` are that chat's own (off until switched on; without one, the main chat's) and the rest is the agent's. Both are accepted for a chat before its first message.
 - `voice.speak` `{seq}` (an agent reply) → `{seq, file, files}`: the reply in the agent's Hermes voice (all parts, in order), read with `file.read`.
 - Settings also carry `style: tts|personality`, `style_source: hermes|preset|custom`, `style_preset` (a Hermes personality name), `style_instructions` (the user's own, text or null) and `fillers`, `pauses`, `pace` (0–2 each); `voice.settings.get` also returns `default_style_instructions` (the built-in speech rules).
 - Voice mode (`speak` not off, with a Hermes voice): `voice.reply` (Host -> Client) `{message_id, style, problem?}` as soon as a reply is going to be a voice note (and again with `problem` if its audio can't be played on iPhone); `voice.segment` `{message_id, index, file}` for each spoken part as it's made. `message_id` is the live draft id, or the saved message's `voice_key`. The saved `chat.message` carries `voicing` (style) from the start, then `spoken: [file…]` (and `voice_problem`) when done. (`spoken_text` / `script` appear only on replies from the first personality-voice version, which rewrote replies.)
@@ -851,7 +851,7 @@ Each agent has its existing ("main") chat and any number of others, all live at 
 ### `chat_id` on messages
 | Carry it (absent: main) | Don't: per agent |
 |---|---|
-| `chat.send`, `chat.message`, `chat.received`, `chat.draft`, `chat.typing`, `chat.read`, `history.fetch`, `history.page`, `prompt.respond`, `delegation.stop`, `settings.*`, `model.picker`, `status_updates.*`, `voice.reply`, `voice.segment`, `voice.stream`, `call.state`, `voice.log`, `voice.timing`, `live.*` | `profile.*`, `commands.list`, `models.*`, `voice.settings.*`, `voice.direct.*`, `voice.call_model.*`, `voice.speak`, `agent.tools.*`, `artifact*`, `file.*`, `schedule*`, `kanban.*`, `skill*`, `mcp.*`, `keys.*`, `vault.*`, `chats.*`, `chat.history`, `chat.delete`, `chat.rename`, `analytics.get` |
+| `chat.send`, `chat.message`, `chat.received`, `chat.draft`, `chat.typing`, `chat.read`, `history.fetch`, `history.page`, `prompt.respond`, `delegation.stop`, `settings.*`, `model.picker`, `status_updates.*`, `voice.reply`, `voice.segment`, `voice.stream`, `call.state`, `voice.log`, `voice.timing`, `live.*`, `voice.settings.*` | `profile.*`, `commands.list`, `models.*`, `voice.direct.*`, `voice.call_model.*`, `voice.speak`, `agent.tools.*`, `artifact*`, `file.*`, `schedule*`, `kanban.*`, `skill*`, `mcp.*`, `keys.*`, `vault.*`, `chats.*`, `chat.history`, `chat.delete`, `chat.rename`, `analytics.get` |
 
 A reply carries its request's `chat_id`. A call belongs to the chat it was started in.
 

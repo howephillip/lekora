@@ -963,18 +963,21 @@ public final class GatewayClient: ObservableObject {
     /// The envelope of a message about a chat: whose it is, and which of the agent's chats.
     private func addressed<T: Codable>(_ type: String, for key: String?, instanceId: String, data: T) -> Envelope<T> {
         let chat = key.map(ChatKey.init)
-        // A chat that isn't made yet can't be named.
+        // A chat that isn't made yet can't be named, except for its voice switch (kept until it is).
         let chatId = hasMultipleChats && Self.saysWhichChat(type) ? chat?.chatId : nil
         return Envelope(type: type, instance_id: instanceId, profile_id: chat?.profileId,
-                        chat_id: chatId.flatMap { newChats[$0] == nil ? $0 : nil }, data: data)
+                        chat_id: Self.beforeFirstMessage(type) ? chatId
+                            : chatId.flatMap { newChats[$0] == nil ? $0 : nil }, data: data)
     }
 
     /// The messages that say which of the agent's chats they're about; the others only say whose (protocol.md §37).
     private nonisolated static func saysWhichChat(_ type: String) -> Bool {
         ["chat.read", "history.fetch", "prompt.respond", "delegation.stop", "model.picker",
          "voice.log", "voice.timing", "call.state"].contains(type)
-            || ["settings.", "status_updates.", "live."].contains { type.hasPrefix($0) }
+            || ["settings.", "status_updates.", "live.", "voice.settings."].contains { type.hasPrefix($0) }
     }
+
+    private nonisolated static func beforeFirstMessage(_ type: String) -> Bool { type.hasPrefix("voice.settings.") }
 
     private static func preview(_ text: String) -> String { String(text.prefix(140)) }
 
@@ -2644,7 +2647,8 @@ public final class GatewayClient: ObservableObject {
             throw HostError(code: "DISCONNECTED", reason: "Not connected to the Hermes instance.")
         }
         // A chat not made yet has nothing to ask about. (The call engine is the agent's, so that goes without it.)
-        if let profileId, Self.saysWhichChat(type), newChats[profileId] != nil, !type.hasPrefix("live.engine.") {
+        if let profileId, Self.saysWhichChat(type), newChats[profileId] != nil,
+           !type.hasPrefix("live.engine."), !Self.beforeFirstMessage(type) {
             throw HostError(code: "UNKNOWN_CHAT", reason: "Send a message in this chat first.")
         }
         let envelope = addressed(type, for: profileId, instanceId: instanceId, data: data)
@@ -2977,7 +2981,9 @@ public final class GatewayClient: ObservableObject {
     // MARK: - Hearing replies (docs/voice.md §2)
 
     /// Each agent's voice settings, as last read from the instance.
-    @Published public private(set) var voiceSettings = ByAgent<AgentVoiceSettings>()
+    /// By chat (docs/multiple-chats.md): whether replies are spoken, and in which style, is each chat's own;
+    /// the voice itself is the agent's, so `keep` gives it to all of that agent's chats.
+    @Published public private(set) var voiceSettings: [String: AgentVoiceSettings] = [:]
     /// Each agent's Hermes voice, if it has a cloud one.
     @Published public private(set) var hermesVoice = ByAgent<HermesVoiceInfo>()
 
@@ -2987,7 +2993,7 @@ public final class GatewayClient: ObservableObject {
     public func loadVoiceSettings(for profileId: String) async {
         guard let got = try? await request(type: "voice.settings.get", profileId: profileId, data: EmptyData(),
                                            reply: VoiceSettingsGetResult.self, timeout: 20) else { return }
-        voiceSettings[profileId] = got.settings
+        keep(got.settings, for: profileId)
         hermesVoice[profileId] = got.hermes_voice
         if let text = got.default_style_instructions { defaultStyleInstructions = text }
     }
@@ -3847,7 +3853,17 @@ public final class GatewayClient: ObservableObject {
                           reply: AgentToolsData.self, timeout: 60)
     }
 
-    /// Saves an agent's voice settings on the instance (shown here straight away).
+    private func keep(_ settings: AgentVoiceSettings, for chat: String) {
+        for (key, own) in voiceSettings where key != chat && ChatKey.agent(of: key) == ChatKey.agent(of: chat) {
+            var shared = settings
+            shared.speak = own.speak
+            shared.style = own.style
+            voiceSettings[key] = shared
+        }
+        voiceSettings[chat] = settings
+    }
+
+    /// Saves a chat's voice settings on the instance (shown here straight away).
     public func setVoiceSettings(_ settings: AgentVoiceSettings, for profileId: String) async throws {
         let before = voiceSettings[profileId]
         voiceSettings[profileId] = settings
@@ -3855,7 +3871,7 @@ public final class GatewayClient: ObservableObject {
             let saved = try await request(type: "voice.settings.set", profileId: profileId,
                                           data: VoiceSettingsData(settings: settings),
                                           reply: VoiceSettingsData.self, timeout: 15)
-            voiceSettings[profileId] = saved.settings
+            keep(saved.settings, for: profileId)
         } catch {
             voiceSettings[profileId] = before
             throw error
@@ -3964,8 +3980,8 @@ public final class GatewayClient: ObservableObject {
         case "voice.settings.changed":
             // Changed on another phone.
             guard let envelope = try? decoder.decode(Envelope<VoiceSettingsData>.self, from: data),
-                  let profileId = envelope.profile_id else { return }
-            voiceSettings[profileId] = envelope.data.settings
+                  let chat = Self.chatKey(envelope.profile_id, envelope.chat_id) else { return }
+            keep(envelope.data.settings, for: chat)
         case "status_updates.changed":
             // A chat's Status Updates setting, changed on another phone (docs/status-updates.md).
             guard let envelope = try? decoder.decode(Envelope<StatusUpdatesData>.self, from: data),

@@ -579,12 +579,13 @@ async def test_voice_replies_in_two_chats(world, tmp_path):
         return [out]
     settings = VoiceSettings(world.store, world.gw.files, hermes_voice=lambda p: {"available": p == "ted"},
                              speak=synthesize)
-    settings.set("ted", {"speak": "voice_notes"})
     world.gw.voice = settings
     world.gw.voice_replies = VoiceReplies(world.gw, settings, synthesize)
     new, old = await phone(world), await phone(world, multi=False)
     await world.registry.ready(A)
     await world.registry.ready(B)
+    settings.set(A, {"speak": "voice_notes"})
+    settings.set(B, {"speak": "voice_notes"})
     # A was spoken to with a voice note, B with typed words.
     world.gw.voice_replies.user_message(A, True)
     world.gw.voice_replies.user_message(B, False)
@@ -663,3 +664,39 @@ async def test_a_chat_that_cannot_be_reopened_is_not_delivered_over(world):
     said = [piece async for piece in world.gw.live_agent_turn("ted", "hello")]
     assert said == ["That chat is busy. Try again in a moment."]
     assert world.given == [] and world.store.events_for_chat("ted") == []
+
+
+async def test_turning_voice_on_in_one_chat_leaves_the_others_alone(world, tmp_path):
+    def synthesize(agent, script):
+        out = tmp_path / "s.mp3"
+        out.write_bytes(b"ID3 " + script.encode())
+        return [out]
+    settings = VoiceSettings(world.store, world.gw.files, hermes_voice=lambda p: {"available": p == "ted"},
+                             speak=synthesize)
+    world.gw.voice = settings
+    world.gw.voice_replies = VoiceReplies(world.gw, settings, synthesize)
+    new = await phone(world)
+    await world.registry.ready(A)
+    await world.registry.ready(B)
+
+    await new.send("voice.settings.set", {"settings": {"speak": "always", "style": "personality"}}, "ted", A)
+    done = await new.next("voice.settings.set.result")
+    assert done["chat_id"] == A and done["data"]["settings"]["speak"] == "always"
+    assert settings.get_settings(A)["speak"] == "always"
+    assert settings.get_settings(B)["speak"] == "off" and settings.get_settings("ted")["speak"] == "off"
+    assert settings.get_settings("ted")["style"] == "tts" and settings.get_settings(B)["style"] == "tts"
+
+    # The main chat's switch doesn't reach the others, and the agent's voice is shared by all of them.
+    await new.send("voice.settings.set", {"settings": {"speak": "voice_notes", "rate": 0.8}}, "ted")
+    await new.next("voice.settings.set.result")
+    assert settings.get_settings(A)["speak"] == "always" and settings.get_settings(B)["speak"] == "off"
+    assert settings.get_settings(B)["rate"] == 0.8
+    await new.send("voice.settings.set", {"settings": {"speak": "off", "rate": 0.2}}, "ted", B)
+    await new.next("voice.settings.set.result")
+    assert settings.get_settings("ted")["speak"] == "voice_notes" and settings.get_settings("ted")["rate"] == 0.2
+
+    # A voice note in a chat with voice off is answered in text.
+    world.gw.voice_replies.user_message(B, True)
+    await world.gw.publish_message(B, "Typed answer for B, long enough to be spoken if voice were on.")
+    await asyncio.sleep(0.2)
+    assert not [f for f in await new.frames() if f["type"] == "voice.reply"]
