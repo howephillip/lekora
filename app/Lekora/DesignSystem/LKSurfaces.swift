@@ -165,22 +165,28 @@ public struct LKNotice: View {
 /// Covers the screen while something must finish before the user continues.
 public struct LKBlockingProgress: View {
     private let title: String
+    private let cancel: (() -> Void)?
 
-    public init(_ title: String) {
+    /// `cancel`: for a wait that can be given up.
+    public init(_ title: String, cancel: (() -> Void)? = nil) {
         self.title = title
+        self.cancel = cancel
     }
 
     public var body: some View {
         ZStack {
             Color.black.opacity(0.2).ignoresSafeArea()
             VStack(spacing: LK.Spacing.md) {
-                ProgressView()
-                Text(title)
-                    .font(LK.Typography.callout)
+                VStack(spacing: LK.Spacing.md) {
+                    ProgressView()
+                    Text(title)
+                        .font(LK.Typography.callout)
+                }
+                .accessibilityElement(children: .combine)
+                if let cancel { LKPillButton("Cancel", action: cancel) }
             }
             .padding(LK.Spacing.xl)
             .glassEffect(LK.Glass.bar, in: RoundedRectangle(cornerRadius: LK.Radius.card, style: .continuous))
-            .accessibilityElement(children: .combine)
         }
         // VoiceOver stays here too, and says what it's waiting for.
         .accessibilityElement(children: .contain)

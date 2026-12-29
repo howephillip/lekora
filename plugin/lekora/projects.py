@@ -1,16 +1,18 @@
 """Projects (spec: docs/projects.md, protocol §33): a name over things the user already has.
 
 A project holds chats (put in by the user), Board tasks (added by the user, plus the hand-offs made in
-those chats) and the files sent in those chats. Only Lekora's own store is written; nothing goes to
-Hermes' config, chats or board.
+those chats), files (added by the user, plus the ones sent in those chats) and documents (the artifacts
+whose cards are in those chats). Only Lekora's own store is written; nothing goes to Hermes' config,
+chats or board.
 
 A chat stays in its project when Hermes compresses it into a new conversation: the saved id is moved to
 the live one (Hermes' own compression lineage, ``records.lineage``) each time projects are read and every
 few seconds, and the earlier ids are kept, because older messages are tagged with them. A chat deleted
 elsewhere leaves its project.
 
-The agent is told the project's name and goal on turns in a chat that's in a project (``note``; AGENTS.md
-rule 7 exception): Hermes' per-turn chat instruction, never part of the user's message. A turn must not
+The agent is told the project's name and goal, and the names of the added files and documents, on turns
+in a chat that's in a project (``note``; AGENTS.md rule 7 exception): Hermes' per-turn chat instruction,
+never part of the user's message. A turn must not
 be told about the chat the agent is leaving (``switching``/``switched``), and the copy of the instruction
 Hermes keeps for turns it starts itself is put right when a project changes (``repin``).
 
@@ -29,13 +31,19 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
+from .artifacts import card, excerpt
+from .files import FileStore
 from .store import Store
 
 log = logging.getLogger(__name__)
 
 NAME_LIMIT, GOAL_LIMIT, MAX_PROJECTS = 60, 200, 100
+MAX_ADDED_FILES = 200     # files the user adds to one project
+NOTE_NAMES = 20           # files and documents named in the note
+NOTE_NAME_CHARS = 60      # and how much of each name
 DEFAULT_ICON = "\U0001F4C1"  # a folder
 DEFAULT_PROFILE = "default"
 CURRENT = "current"
@@ -150,7 +158,8 @@ class _Held:
     """What one project holds right now."""
     chats: list[tuple[str, str]] = field(default_factory=list)   # (agent, the conversation now)
     tasks: list[dict] = field(default_factory=list)
-    files: list[dict] = field(default_factory=list)
+    files: list[dict] = field(default_factory=list)              # added ones and the chats', newest first
+    documents: list[dict] = field(default_factory=list)          # artifacts, the one changed last first
     needs: list[dict] = field(default_factory=list)              # waiting cards, newest first
     busy: int = 0                                                # chats with a turn running
 
@@ -159,14 +168,17 @@ class Projects:
     """``chats``: ChatSessions. ``boards``: Hermes' board (kanban.HermesBoards' shape), None when there
     is none. ``changed``: tells every phone to ask again. ``starts_fresh(agent)``: whether Hermes will
     answer the agent's next message in a new conversation. ``repin(agent, conversation, note)``: puts
-    the note right in what Hermes keeps for its own turns (called on the event loop)."""
+    the note right in what Hermes keeps for its own turns (called on the event loop). ``path_of(row)``:
+    where a stored file is on this machine (FileStore.path_of)."""
 
     def __init__(self, store: Store, chats: Any, profiles: Callable[[], list[str]], boards: Any = None,
                  changed: Optional[Callable[[], Awaitable[None]]] = None,
                  starts_fresh: Optional[Callable[[str], bool]] = None,
                  repin: Optional[Callable[[str, str, Optional[str]], None]] = None,
-                 clock: Callable[[], float] = time.time) -> None:
+                 clock: Callable[[], float] = time.time,
+                 path_of: Optional[Callable[[dict], Path]] = None) -> None:
         self.store = store
+        self._path_of = path_of
         self.chats = chats
         self.boards = boards
         self._profiles = profiles
@@ -271,19 +283,48 @@ class Projects:
                     return None  # the message opens a new conversation, which is in no project
             except Exception:
                 log.debug("Lekora: couldn't tell whether %s starts a new chat", profile_id, exc_info=True)
+        project = self._project_of(profile_id, session, rows)
+        if project is None:
+            return None
+        # The user's words, one line each, quoted as what they are: a name, a goal and names of files.
+        name = " ".join(project["name"].split()).replace('"', "'")
+        goal = " ".join(project["goal"].split())
+        note = f'{NOTE_START}{name}".' + (f" Its goal: {goal}" if goal else "")
+        try:
+            listed = self._listed(project["project_id"])
+        except Exception:
+            log.warning("Lekora: couldn't list a project's files for the agent", exc_info=True)
+            listed = ""
+        if listed and goal and not goal.endswith((".", "!", "?")):
+            note += "."
+        return note + listed  # one paragraph: renote() tells the parts apart by blank lines
+
+    def _project_of(self, profile_id: str, session: str, rows: list[dict]) -> Optional[dict]:
+        """The project of the conversation this agent's chat is on; ``rows``: its chats in projects."""
         row = next((r for r in rows if session in (r["session_id"], *r["earlier"])), None)
         if row is None:  # compressed since last looked: only this chat's own history is read
             ids = self._lineage(profile_id, session)
             row = self._matching(rows, ids)
             if row is not None and row["session_id"] in ids and ids[-1] != row["session_id"]:
                 self._move(row, ids)
-        project = self.store.get_project(row["project_id"]) if row else None
-        if project is None:
-            return None
-        # The user's words, one line each, quoted as what they are: a name and a goal.
-        name = " ".join(project["name"].split()).replace('"', "'")
-        goal = " ".join(project["goal"].split())
-        return f'{NOTE_START}{name}".' + (f" Its goal: {goal}" if goal else "")
+        return self.store.get_project(row["project_id"]) if row else None
+
+    def _listed(self, project_id: str) -> str:
+        """The note's last part: the names of the added files and the documents; "" when there are none.
+        Read on every turn, so only the store (no boards, no look at the chats' state)."""
+        names = [file["name"] for file, _ in self._added(self.store.project_files(project_id))]
+        # Newest made first, not newest changed: an edit mustn't reorder the agent's instruction.
+        documents = self._documents(self._where(self.store.project_chats(), project_id)).get(project_id, [])
+        made = {d["artifact_id"]: str((self.store.get_artifact(d["artifact_id"]) or {}).get("created_at") or "")
+                for d in documents}
+        names += [d["title"] for d in sorted(documents, key=lambda d: made[d["artifact_id"]], reverse=True)]
+        if not names:
+            return ""
+        quoted = ", ".join('"' + _line(n, NOTE_NAME_CHARS).replace('"', "'") + '"' for n in names[:NOTE_NAMES])
+        if len(names) > NOTE_NAMES:
+            quoted += f" and {len(names) - NOTE_NAMES} more"
+        return (f" Files and documents in it: {quoted}. Read them with the lekora_project_files tool, "
+                "or `lekora project-files`.")
 
     # ---- a chat being left (/new, /resume, /branch) -----------------------------------------
 
@@ -388,22 +429,87 @@ class Projects:
 
     # ---- what a project holds -----------------------------------------------------------
 
-    def _gather(self) -> dict[str, _Held]:
-        """Every project's chats, files, waiting cards and tasks, read once for all of them."""
-        rows, states = self.follow()
-        held: dict[str, _Held] = {p["project_id"]: _Held() for p in self.store.list_projects()}
+    def _where(self, rows: list[dict], project_id: Optional[str] = None) -> dict[str, dict[str, tuple[str, str]]]:
+        """{agent: {any id a chat in a project has had: (project, its conversation now)}}, from the
+        saved ``rows``, of one project or all."""
         known = set(self._profiles())
-        # agent -> {any id a chat has had: (project, its conversation now)}
         where: dict[str, dict[str, tuple[str, str]]] = {}
         for row in rows:
-            project, pid, sid = row["project_id"], row["profile_id"], row["session_id"]
-            if project not in held or pid not in known:
+            if row["profile_id"] in known and project_id in (None, row["project_id"]):
+                ids = where.setdefault(row["profile_id"], {})
+                for one in (*row["earlier"], row["session_id"]):
+                    ids[one] = (row["project_id"], row["session_id"])
+        return where
+
+    def lists_file(self, file_id: str) -> bool:
+        """Whether some project lists this file (added to it, or sent in one of its chats), so it may
+        go with a message to any agent. Only the store is searched, but for a message saved without
+        its conversation."""
+        if self.store.is_project_file(file_id):
+            return True
+        where = self._where(self.store.project_chats())
+        removed = self.store.removed_project_files()
+        for sent in self.store.file_messages(file_id):
+            ids = where.get(sent["profile_id"])
+            if not ids:
                 continue
+            found = ids.get(sent["session"] or self.chats.session_of(sent["profile_id"], {}, sent["created_at"]))
+            if found and (found[0], file_id) not in removed:
+                return True
+        return False
+
+    def _added(self, rows: list[dict]) -> list[tuple[dict, dict]]:
+        """(stored file, its project_files row) for each added file that's here."""
+        out = []
+        for row in rows:
+            file = self.store.get_file(row["file_id"])
+            if file is not None and file["status"] == "ready":
+                out.append((file, row))
+        return out
+
+    @staticmethod
+    def _added_entry(file: dict, added_at: float) -> dict:
+        return {**FileStore.describe(file), "added": True, "at": int(added_at)}
+
+    def _documents(self, where: dict[str, dict[str, tuple[str, str]]]) -> dict[str, list[dict]]:
+        """Each project's documents: the artifacts whose cards are in its chats, one each, as they are
+        now, the one changed last first. ``where``: {agent: {any id a chat has had: (project, its
+        conversation now)}}."""
+        cards: dict[str, dict[str, tuple[int, str, str]]] = {}  # project -> {artifact: (seq, agent, chat)}
+        for profile_id, ids in where.items():
+            for found in self.store.project_artifact_cards(profile_id, list(ids)):
+                session = found["session"] or self.chats.session_of(profile_id, {}, found["created_at"])
+                if session not in ids:
+                    continue
+                project, sid = ids[session]
+                mine = cards.setdefault(project, {})
+                artifact_id = str(found["artifact_id"])
+                if artifact_id not in mine or found["seq"] > mine[artifact_id][0]:
+                    mine[artifact_id] = (found["seq"], profile_id, sid)
+        out: dict[str, list[dict]] = {}
+        for project, found_cards in cards.items():
+            documents = []
+            for artifact_id, (seq, profile_id, sid) in found_cards.items():
+                row = self.store.get_artifact(artifact_id)
+                if row is None or row["profile_id"] != profile_id:
+                    continue  # gone, or not this agent's: it couldn't be opened under it
+                documents.append((str(row.get("updated_at") or ""), seq,
+                                  {**card(row), "profile_id": profile_id, "session_id": sid}))
+            out[project] = [d for _, _, d in sorted(documents, key=lambda d: d[:2], reverse=True)]
+        return out
+
+    def _gather(self) -> dict[str, _Held]:
+        """Every project's chats, files, documents, waiting cards and tasks, read once for all of them."""
+        rows, states = self.follow()
+        held: dict[str, _Held] = {p["project_id"]: _Held() for p in self.store.list_projects()}
+        rows = [r for r in rows if r["project_id"] in held]
+        where = self._where(rows)
+        for row in rows:
+            project, pid, sid = row["project_id"], row["profile_id"], row["session_id"]
+            if pid not in where:
+                continue  # an agent that isn't offered
             held[project].chats.append((pid, sid))
             held[project].busy += int(self._busy(pid, sid, states.get(pid)))
-            ids = where.setdefault(pid, {})
-            for one in (*row["earlier"], sid):
-                ids[one] = (project, sid)
 
         added: dict[str, dict[tuple[str, str], dict]] = {p: {} for p in held}   # project -> {(board, task): how}
         for row in self.store.project_tasks():
@@ -411,6 +517,8 @@ class Projects:
                 added[row["project_id"]][(row["board"], row["task_id"])] = {"added": "board", "at": row["added_at"]}
 
         files: dict[str, dict[str, tuple[int, dict]]] = {p: {} for p in held}   # project -> {file: (seq, file)}
+        documents = self._documents(where)
+        listed = {p: {d["artifact_id"] for d in found} for p, found in documents.items()}
         needs: dict[str, list[tuple[int, dict]]] = {p: [] for p in held}
         for pid, ids in where.items():
             for event in self.store.project_events(pid, list(ids)):
@@ -420,7 +528,7 @@ class Projects:
                     continue
                 project, sid = ids[session]
                 at = _seconds(event.created_at) or 0
-                self._files_of(files[project], event, pid, sid, at)
+                self._files_of(files[project], event, pid, sid, at, listed.get(project, set()))
                 need = self._need_of(payload, pid, sid)
                 if need is not None:
                     needs[project].append((event.seq, need))
@@ -428,22 +536,35 @@ class Projects:
                     if helper.get("task"):  # a Board hand-off (a sub-agent's work has no task)
                         key = (str(helper.get("board") or ""), str(helper["task"]))
                         added[project][key] = {"added": "handoff", "at": at}
-        for project, found in files.items():  # both newest first
-            held[project].files = [f for _, f in sorted(found.values(), key=lambda f: f[0], reverse=True)]
+        mine: dict[str, list[dict]] = {}
+        for file, row in self._added(self.store.project_files()):
+            mine.setdefault(row["project_id"], []).append(self._added_entry(file, row["added_at"]))
+        removed = self.store.removed_project_files()
+        for project, found in files.items():  # all newest first; one per file, an added one wins
+            own = mine.get(project, [])
+            left_out = {f["file_id"] for f in own} | {file_id for p, file_id in removed if p == project}
+            sent = [{**f, "added": False} for _, f in sorted(found.values(), key=lambda f: f[0], reverse=True)
+                    if f["file_id"] not in left_out]
+            held[project].files = sorted(own + sent, key=lambda f: f["at"], reverse=True)
+            held[project].documents = documents.get(project, [])
             held[project].needs = [n for _, n in sorted(needs[project], key=lambda n: n[0], reverse=True)]
         self._tasks_of(held, added)
         return held
 
-    def _files_of(self, found: dict, event: Any, profile_id: str, session_id: str, at: float) -> None:
+    def _files_of(self, found: dict, event: Any, profile_id: str, session_id: str, at: float,
+                  documents: set[str]) -> None:
+        """``documents``: the project's; a file that is a copy of one (From Project) isn't listed again."""
         payload = event.payload
         if payload.get("voice"):
             return  # a voice note is something said, not a file sent
         for file in payload.get("files") or []:
             row = self.store.get_file(str(file.get("file_id") or ""))
-            if row is None or row["status"] != "ready":
+            if row is None or row["status"] != "ready" or row["origin"].removeprefix("copy:") in documents:
                 continue
-            found[row["file_id"]] = (event.seq, {**file, "profile_id": profile_id, "session_id": session_id,
-                                                 "at": int(at)})
+            entry = {**file, "profile_id": profile_id, "session_id": session_id, "at": int(at)}
+            if payload.get("role") == "user" or row["origin"] != "agent":
+                entry["by_user"] = True  # the agent whose chat it is didn't make it
+            found[row["file_id"]] = (event.seq, entry)
 
     def _need_of(self, payload: dict, profile_id: str, session_id: str) -> Optional[dict]:
         card = payload.get("card") or {}
@@ -589,7 +710,13 @@ class Projects:
                     "task_id": t["task_id"], "title": t["title"], **({"detail": t["detail"]} if t.get("detail") else {})}
                    for t in held.tasks if t["status"] == "blocked"]
         return {"project": self._summary(project, held), "chats": chats, "tasks": held.tasks, "files": held.files,
-                "needs": held.needs + blocked}
+                "documents": [self._with_excerpt(d) for d in held.documents], "needs": held.needs + blocked,
+                "can_add_files": True}
+
+    def _with_excerpt(self, document: dict) -> dict:
+        latest = self.store.artifact_version(document["artifact_id"])
+        start = excerpt(document["kind"], latest["content"]) if latest else None
+        return {**document, "excerpt": start} if start else document
 
     def create(self, data: dict) -> dict:
         name, icon, goal = _name(data.get("name")), _icon(data.get("icon")), _goal(data.get("goal"))
@@ -673,6 +800,85 @@ class Projects:
                 self.store.update_project(project_id)
         return {"project": self._one(project_id)}
 
+    # ---- files the user adds ------------------------------------------------------------
+
+    def files_add(self, data: dict) -> dict:
+        file_id, replaces = data.get("file_id"), data.get("replaces")
+        with self._lock:
+            project = self._project(data.get("project_id"))
+            project_id = project["project_id"]
+            file = self.store.get_file(file_id) if isinstance(file_id, str) else None
+            if file is None or file["status"] != "ready":
+                raise ProjectError("UNKNOWN_FILE", "That file didn't arrive; send it again")
+            have = {r["file_id"]: r["added_at"] for r in self.store.project_files(project_id)}
+            if file_id not in have and (file["profile_id"] != DEFAULT_PROFILE or file["origin"] == "agent"):
+                raise ProjectError("INVALID_REQUEST", "Upload the file to the default agent to add it to a project")
+            if replaces is not None and not (isinstance(replaces, str) and replaces in have):
+                if file_id not in have:  # else: asked again after it was done
+                    raise ProjectError("UNKNOWN_FILE", "The file it replaces isn't in this project any more")
+                replaces = None
+            swapping = replaces is not None and replaces != file_id
+            if file_id not in have and not swapping and len(have) >= MAX_ADDED_FILES:
+                raise ProjectError("INVALID_REQUEST",
+                                   f"A project can have {MAX_ADDED_FILES} added files. Remove one first.")
+            if file_id not in have:
+                self.store.add_project_file(project["profile_id"], project_id, file_id)
+            if swapping:
+                self.store.remove_project_file(project_id, replaces)
+            if file_id not in have or swapping:
+                self.store.update_project(project_id)
+            added_at = next(r["added_at"] for r in self.store.project_files(project_id) if r["file_id"] == file_id)
+        return {"project_id": project_id, "file": self._added_entry(file, added_at)}
+
+    def files_remove(self, data: dict) -> dict:
+        file_id = data.get("file_id")
+        with self._lock:
+            project_id = self._project(data.get("project_id"))["project_id"]
+            if not isinstance(file_id, str) or not self.store.remove_project_file(project_id, file_id):
+                raise ProjectError("UNKNOWN_FILE", "That file wasn't added to this project")
+            self.store.update_project(project_id)
+        return {"project_id": project_id, "file_id": file_id}
+
+    # ---- for the agent's tool -----------------------------------------------------------
+
+    def _current(self, profile_id: str) -> Optional[tuple[dict, _Held]]:
+        """(the project, what it holds) for the chat this agent is on now; None when it's in none."""
+        session = self.chats.current(profile_id)
+        rows = self.store.project_chats(profile_id) if session else []
+        project = self._project_of(profile_id, session, rows) if rows else None
+        if project is None:
+            return None
+        return project, self._gather().get(project["project_id"]) or _Held()
+
+    def chat_files(self, profile_id: str) -> Optional[dict]:
+        """The files and documents of the project this agent's current chat is in (None: in none). Each
+        file has its ``path`` on this machine; added files come first, then newest first."""
+        found = self._current(profile_id)
+        if found is None:
+            return None
+        project, held = found
+        files = []
+        for entry in sorted(held.files, key=lambda f: not f["added"]):
+            row = self.store.get_file(entry["file_id"])
+            if row is None:
+                continue
+            path = str(Path(self._path_of(row)).absolute()) if self._path_of is not None else ""
+            files.append({"file_id": row["file_id"], "name": row["name"], "mime": row["mime"],
+                          "size": int(row["size"]), "added": entry["added"], "path": path})
+        documents = [{k: d[k] for k in ("artifact_id", "title", "kind", "profile_id")} for d in held.documents]
+        return {"project": project["name"], "files": files, "documents": documents}
+
+    def chat_document(self, profile_id: str, artifact_id: str) -> Optional[dict]:
+        """A document's latest version, only when it's one of the documents of the project this agent's
+        current chat is in (else None)."""
+        found = self._current(profile_id)
+        if found is None or not any(d["artifact_id"] == artifact_id for d in found[1].documents):
+            return None
+        row, latest = self.store.get_artifact(artifact_id), self.store.artifact_version(artifact_id)
+        if row is None or latest is None:
+            return None
+        return {"title": row["title"], "kind": row["kind"], "version": latest["version"], "content": latest["content"]}
+
     # ---- telling phones -----------------------------------------------------------------
 
     def _signature(self, held: dict[str, _Held]) -> str:
@@ -680,7 +886,8 @@ class Projects:
         out = []
         for project in self.store.list_projects():
             one = held.get(project["project_id"]) or _Held()
-            out.append([self._summary(project, one), one.tasks, one.needs, [f["file_id"] for f in one.files]])
+            out.append([self._summary(project, one), one.tasks, one.needs,
+                        [(f["file_id"], f["added"]) for f in one.files], one.documents])
         return json.dumps(out, sort_keys=True)
 
     def _turn(self, profile_id: str) -> tuple[Optional[str], Optional[str]]:
@@ -708,13 +915,17 @@ class Projects:
             await self._changed()
 
     async def check(self) -> None:
-        """One look: phones hear if anything they show is different (a card, a task, a file, a chat)."""
+        """One look: phones hear if anything they show is different (a card, a task, a file, a document,
+        a chat), and what Hermes keeps of the note is put right (it names files and documents)."""
         if not self.store.list_projects():
             self._seen = None
             return
         signature = await asyncio.to_thread(lambda: self._signature(self._gather()))
         before, self._seen = self._seen, signature
-        if before is not None and before != signature and self._changed is not None:
+        if before is None or before == signature:
+            return
+        await self.repin()
+        if self._changed is not None:
             await self._changed()
 
     async def watch(self, active: Callable[[], bool] = lambda: True, every: float = 3.0) -> None:

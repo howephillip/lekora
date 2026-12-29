@@ -16,6 +16,7 @@
 		1363F40BBFF1057B9703C171 /* CodeHighlighterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4182371F7933EBE6B3490F5 /* CodeHighlighterTests.swift */; };
 		16307F0DD8C9961B1F4A7800 /* ArtifactPreviews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 089F035A5C7B5E79511BE77A /* ArtifactPreviews.swift */; };
 		19CD1FCE42A84FF380DADE3B /* ComputersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4DC314EDE9FA37E9DEAB8B6B /* ComputersView.swift */; };
+		LKRST0000000000000000002 /* HermesRestart.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKRST0000000000000000001 /* HermesRestart.swift */; };
 		1B51B78C457850705F4DEAFD /* ChatTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD0CDF9E6E70F592D7D26D0F /* ChatTimeline.swift */; };
 		21EA61180ECA274F34F6B62C /* LKPrompts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08407DF491E075BA09148236 /* LKPrompts.swift */; };
 		22BE641970CDB938F9E67B27 /* LKPreviews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73562A915817188C789BD926 /* LKPreviews.swift */; };
@@ -45,6 +46,10 @@
 		726BCBF72EAC1F8FBF6F3AC5 /* LKPasteTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32E7354C4C9FDAD2E5FD7EA5 /* LKPasteTextView.swift */; };
 		79BFDCAE870C5AD61A964A3C /* RouteProberTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7B15F6543F52B84ACE021C2 /* RouteProberTests.swift */; };
 		LKPROJ000000000000000002 /* ProjectsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKPROJ000000000000000003 /* ProjectsTests.swift */; };
+		LKPROJ000000000000000008 /* KeysTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKPROJ000000000000000009 /* KeysTests.swift */; };
+		LKRST0000000000000000004 /* HermesRestartTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKRST0000000000000000003 /* HermesRestartTests.swift */; };
+		LKPROJ000000000000000006 /* ProjectNoteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKPROJ000000000000000007 /* ProjectNoteTests.swift */; };
+		LKPROJ000000000000000004 /* ProjectFilesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKPROJ000000000000000005 /* ProjectFilesTests.swift */; };
 		7C5B76CBB81E02B33C7258F1 /* KanbanBoard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F4320D1D080E13AD40487E6 /* KanbanBoard.swift */; };
 		81CE4A4DF2691A77386D4538 /* AttachmentPicking.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38A76BD582961EF84C909245 /* AttachmentPicking.swift */; };
 		85721F1A389C4C7C54E14060 /* SetupWizardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC7604CB5DE0481A3398ADD8 /* SetupWizardView.swift */; };
@@ -155,6 +160,7 @@
 		45AC25602609D1AD17992E2C /* VoicePickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoicePickerView.swift; sourceTree = "<group>"; };
 		49B6E0044C418EC57F5AD720 /* CopyPasteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CopyPasteTests.swift; sourceTree = "<group>"; };
 		4DC314EDE9FA37E9DEAB8B6B /* ComputersView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComputersView.swift; sourceTree = "<group>"; };
+		LKRST0000000000000000001 /* HermesRestart.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HermesRestart.swift; sourceTree = "<group>"; };
 		502254A09EB9FDC9617F7E6F /* KanbanTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KanbanTests.swift; sourceTree = "<group>"; };
 		50C53B755498A3C7DE2ABEA0 /* ReplySpeaker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReplySpeaker.swift; sourceTree = "<group>"; };
 		5206328E9A5394AD7CDB4C77 /* ChatTimelineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatTimelineTests.swift; sourceTree = "<group>"; };
@@ -222,6 +228,10 @@
 		F3C0252903486B4E2D6FB60B /* SlashCommandTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SlashCommandTests.swift; sourceTree = "<group>"; };
 		F7B15F6543F52B84ACE021C2 /* RouteProberTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouteProberTests.swift; sourceTree = "<group>"; };
 		LKPROJ000000000000000003 /* ProjectsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectsTests.swift; sourceTree = "<group>"; };
+		LKPROJ000000000000000009 /* KeysTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeysTests.swift; sourceTree = "<group>"; };
+		LKRST0000000000000000003 /* HermesRestartTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HermesRestartTests.swift; sourceTree = "<group>"; };
+		LKPROJ000000000000000007 /* ProjectNoteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectNoteTests.swift; sourceTree = "<group>"; };
+		LKPROJ000000000000000005 /* ProjectFilesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectFilesTests.swift; sourceTree = "<group>"; };
 		F81AE5FED6A36A665705C55D /* HostsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostsModel.swift; sourceTree = "<group>"; };
 		FD0CDF9E6E70F592D7D26D0F /* ChatTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatTimeline.swift; sourceTree = "<group>"; };
 		LKAP00000000000000000001 /* AgentPageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPageView.swift; sourceTree = "<group>"; };
@@ -232,6 +242,11 @@
 		LKVAULT00000000000000001 /* Vault */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = Vault;
+			sourceTree = "<group>";
+		};
+		LKKEYS000000000000000001 /* Keys */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Keys;
 			sourceTree = "<group>";
 		};
 		CD269D6B30B1BAD50012AFBC /* Analytics */ = {
@@ -293,6 +308,7 @@
 			children = (
 				9D794BC3C71E3D5ABE524AFB /* ChooseProfilesView.swift */,
 				4DC314EDE9FA37E9DEAB8B6B /* ComputersView.swift */,
+				LKRST0000000000000000001 /* HermesRestart.swift */,
 				DF0E885CE9A25F39DDC4B3BB /* QRScannerView.swift */,
 				00F0CED43AE9F169638D5D29 /* ReconnectingView.swift */,
 				DC7604CB5DE0481A3398ADD8 /* SetupWizardView.swift */,
@@ -414,6 +430,10 @@
 				8CE2788B2A413807EA360DA7 /* ProtocolMessagesTests.swift */,
 				F7B15F6543F52B84ACE021C2 /* RouteProberTests.swift */,
 				LKPROJ000000000000000003 /* ProjectsTests.swift */,
+				LKPROJ000000000000000009 /* KeysTests.swift */,
+				LKRST0000000000000000003 /* HermesRestartTests.swift */,
+				LKPROJ000000000000000007 /* ProjectNoteTests.swift */,
+				LKPROJ000000000000000005 /* ProjectFilesTests.swift */,
 				86A88AB63D9FC6E36DE17ED8 /* ScheduleTests.swift */,
 				F3C0252903486B4E2D6FB60B /* SlashCommandTests.swift */,
 				84C49F382533B2B608146FCD /* StreamingTests.swift */,
@@ -490,6 +510,7 @@
 				CD269D7E30B40D590012AFBC /* Calls */,
 				LKFILES00000000000000001 /* Files */,
 				LKVAULT00000000000000001 /* Vault */,
+				LKKEYS000000000000000001 /* Keys */,
 				LKPROJ000000000000000001 /* Projects */,
 			);
 			path = Views;
@@ -539,6 +560,7 @@
 				LKFILES00000000000000001 /* Files */,
 				LKRES0000000000000000001 /* Resources */,
 				LKVAULT00000000000000001 /* Vault */,
+				LKKEYS000000000000000001 /* Keys */,
 				LKPROJ000000000000000001 /* Projects */,
 			);
 			name = Lekora;
@@ -622,6 +644,7 @@
 				0D80E130B87CA3BFFB2FEF5C /* CodeHighlighter.swift in Sources */,
 				CD269D6830B00ECA0012AFBC /* GroupViews.swift in Sources */,
 				19CD1FCE42A84FF380DADE3B /* ComputersView.swift in Sources */,
+				LKRST0000000000000000002 /* HermesRestart.swift in Sources */,
 				3E26C6FC055625CF828F3902 /* DeviceName.swift in Sources */,
 				00B16B742ADD4928CD95DC71 /* DirectVoiceView.swift in Sources */,
 				E62118D1C3DF78A322957E74 /* GatewayClient.swift in Sources */,
@@ -705,6 +728,10 @@
 				8D76C2F339D7D312B7F16C11 /* ProtocolMessagesTests.swift in Sources */,
 				79BFDCAE870C5AD61A964A3C /* RouteProberTests.swift in Sources */,
 				LKPROJ000000000000000002 /* ProjectsTests.swift in Sources */,
+				LKPROJ000000000000000008 /* KeysTests.swift in Sources */,
+				LKRST0000000000000000004 /* HermesRestartTests.swift in Sources */,
+				LKPROJ000000000000000006 /* ProjectNoteTests.swift in Sources */,
+				LKPROJ000000000000000004 /* ProjectFilesTests.swift in Sources */,
 				CD269D6630AF36010012AFBC /* HelpersTests.swift in Sources */,
 				682067A437368480771B32B3 /* ScheduleTests.swift in Sources */,
 				DA6AC93C150CEF3A3051FD74 /* SlashCommandTests.swift in Sources */,

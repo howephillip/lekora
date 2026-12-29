@@ -134,9 +134,12 @@ class Artifacts:
             raise ArtifactError("UNKNOWN_ARTIFACT", "There's no artifact with that id in this chat.")
         return row
 
-    async def _announce(self, profile_id: str, row: dict, role: str, action: str, text: str = "") -> int:
+    async def _announce(self, profile_id: str, row: dict, role: str, action: str, text: str = "",
+                        outside: bool = False) -> int:
         latest = self.store.artifact_version(row["artifact_id"])
         shown = {**card(row, latest["content"] if latest else None), "action": action}
+        if outside:  # posted wherever the chat is now: not that chat's doing (docs/projects.md)
+            shown["outside"] = True
         self.store.set_announced(row["artifact_id"], row["version"])
         seq = await self._publish(profile_id, {"role": role, "text": text, "artifact": shown})
         if self._changed is not None:
@@ -224,7 +227,7 @@ class Artifacts:
             if row.get("announced") is None:
                 self.store.set_announced(row["artifact_id"], row["version"])  # existed before this check
                 continue
-            await self._announce(row["profile_id"], row, "assistant", "updated")
+            await self._announce(row["profile_id"], row, "assistant", "updated", outside=True)
             count += 1
         return count
 

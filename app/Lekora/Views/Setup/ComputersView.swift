@@ -293,7 +293,8 @@ private struct ComputerDetailView: View {
     var body: some View {
         LKPage {
             header
-            if !isConnected { troubleCard }
+            // While a restart is under way, its own part below says where it stands.
+            if !isConnected, gateway.restartingFrom == nil || gateway.restartOverdue { troubleCard }
             LKRowsCard {
                 LKFactRow("Name", "pencil", value: name) {
                     newName = name
@@ -306,6 +307,7 @@ private struct ComputerDetailView: View {
             LKSectionNote((isConnected ? "The name is saved on the Hermes instance, so all your phones show it."
                                        : "Connect to this instance to rename it.")
                           + "\nFiles are the photos and files from your chats, kept on this instance like the chats themselves.")
+            HermesRestartSection(gateway: gateway)
             addresses
             LKSecondaryButton("Forget This Instance…", systemImage: "trash", role: .destructive) { confirmingForget = true }
                 .dynamicTypeSize(...DynamicTypeSize.accessibility1)  // stays a button

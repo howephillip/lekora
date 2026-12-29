@@ -13,6 +13,7 @@ struct SideMenuView: View {
     var openSkills: (GatewayClient) -> Void = { _ in }
     var openMcp: (GatewayClient) -> Void = { _ in }
     var openVault: (GatewayClient) -> Void = { _ in }
+    var openKeys: (GatewayClient) -> Void = { _ in }
     var openProjects: (GatewayClient) -> Void = { _ in }
     /// The page on screen, marked in the menu.
     var current: Place = .home
@@ -27,6 +28,7 @@ struct SideMenuView: View {
         case skills(String?)
         case mcp(String?)
         case vault(String?)
+        case keys(String?)
 
         var id: String { "\(self)" }
 
@@ -34,7 +36,7 @@ struct SideMenuView: View {
         var instance: String? {
             switch self {
             case .home: return nil
-            case .projects(let id), .board(let id), .schedules(let id), .analytics(let id), .skills(let id), .mcp(let id), .vault(let id): return id
+            case .projects(let id), .board(let id), .schedules(let id), .analytics(let id), .skills(let id), .mcp(let id), .vault(let id), .keys(let id): return id
             }
         }
     }
@@ -207,6 +209,9 @@ struct SideMenuView: View {
         item("MCP Servers", "puzzlepiece.extension.fill", KanbanBoard.slate, selected: current == .mcp(id)) { openMcp(client) }
         if client.hasVault {
             item("Vault", "lock.fill", LK.Palette.success, selected: current == .vault(id)) { openVault(client) }
+        }
+        if client.hasKeys {
+            item("Keys", "key.fill", LK.Palette.success, selected: current == .keys(id)) { openKeys(client) }
         }
         item("Analytics", "chart.bar.xaxis", KanbanBoard.sand, selected: current == .analytics(id)) { openAnalytics(client) }
     }

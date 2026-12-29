@@ -136,9 +136,12 @@ struct LKAgentAccessRow<Trailing: View>: View {
 struct LKAgentPicker: View {
     @ObservedObject var gateway: GatewayClient
     @Binding var chosen: Set<String>
+    /// Only these agents are offered; nil for every one.
+    var among: [String]? = nil
 
     var body: some View {
-        let ids = Set(gateway.profiles.map(\.profile_id))
+        let profiles = gateway.profiles.filter { among?.contains($0.profile_id) ?? true }
+        let ids = Set(profiles.map(\.profile_id))
         LKRowsCard {
             if ids.count > 2 {
                 let all = chosen.isSuperset(of: ids)
@@ -150,7 +153,7 @@ struct LKAgentPicker: View {
                 }
                 .buttonStyle(.plain)
             }
-            ForEach(gateway.profiles) { profile in
+            ForEach(profiles) { profile in
                 let id = profile.profile_id
                 let on = chosen.contains(id)
                 Button {

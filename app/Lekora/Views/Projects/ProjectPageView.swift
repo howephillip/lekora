@@ -31,6 +31,7 @@ struct ProjectPageView: View {
     @State private var trouble: String?
     /// Send Project…
     @State private var preparing = false
+    @State private var sendingProject: Task<Void, Never>?
     @State private var package: ProjectPackage?
     @State private var partial: (package: ProjectPackage, missing: [String])?
     @State private var pendingDelete: ChatSessionInfo?
@@ -38,9 +39,16 @@ struct ProjectPageView: View {
     @State private var adding: ProjectChatTarget?
     @State private var opened: FilesToView?
     @State private var opening: String?
+    /// Adding your own files (ProjectAdding.swift).
+    @ObservedObject private var uploads = ProjectUploads.shared
+    @State private var fileRequest = ProjectAddRequest()
+    /// The project turned out to be gone when asked for.
+    @State private var missing = false
+    @State private var openedDocument: ProjectDocument?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private struct TaskRef: Hashable {
         let board: String
@@ -53,12 +61,43 @@ struct ProjectPageView: View {
     }
 
     /// Deleted, here or on another phone.
-    private var gone: Bool { gateway.projects.map { all in !all.contains { $0.id == projectId } } ?? false }
+    private var gone: Bool {
+        missing || gateway.projects.map { all in !all.contains { $0.id == projectId } } ?? false
+    }
+
+    /// The page closes only once the text editor has: what's typed in it isn't pulled away.
+    private var leaving: Bool { gone && fileRequest.note == nil }
 
     private var connected: Bool { gateway.isOnline }
 
-    var body: some View {
+    private var uploadKey: ProjectKey {
+        ProjectKey(instanceId: gateway.savedHost?.instanceId ?? "", projectId: projectId)
+    }
+
+    /// The page with what the Files tab needs.
+    private var filesPage: some View {
         page
+            .addingProjectFiles($fileRequest, to: uploadKey, gateway: gateway,
+                                changed: { Task { await load() } }, failed: { trouble = $0 })
+            .onChange(of: uploads.finished(in: uploadKey)) { _, done in if !done.isEmpty { Task { await load() } } }
+            // Also on the way back to the page: what went wrong meanwhile is said, not lost.
+            .onChange(of: uploads.failures(in: uploadKey), initial: true) { old, now in
+                guard now > 0, now >= old, tab != .files else { return }
+                toast = LKToast(text: now == 1 ? "A file wasn't added. See Files." : "\(now) files weren't added. See Files.")
+            }
+            // A document changed (its agent, another phone): its row says so.
+            .onChange(of: gateway.artifactVersions) { _, _ in Task { await load() } }
+            #if os(iOS)
+            .fullScreenCover(item: $openedDocument, onDismiss: { Task { await load() } }) { document in
+                ArtifactViewer(gateway: gateway, profileId: document.profile_id, artifactId: document.artifact_id,
+                               agentName: gateway.agentName(document.profile_id), title: document.title,
+                               sent: { toast = LKToast(text: "\(gateway.agentName(document.profile_id)) answers in its Lekora chat") })
+            }
+            #endif
+    }
+
+    var body: some View {
+        filesPage
             .navigationTitle("")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -83,7 +122,12 @@ struct ProjectPageView: View {
                 }
                 await load()
             }
-            .onChange(of: gone, initial: true) { _, gone in if gone { dismiss() } }
+            .onChange(of: gone, initial: true) { _, gone in if gone { uploads.forget(uploadKey) } }
+            .onChange(of: leaving, initial: true) { _, leaving in
+                guard leaving else { return }
+                ProjectPending.standard.forgetNotes(instanceId: uploadKey.instanceId, projectId: projectId)
+                dismiss()
+            }
             .navigationDestination(item: $shownTask) { task in
                 TaskDetailView(gateway: gateway, boardSlug: task.board, taskId: task.id, board: nil)
             }
@@ -105,13 +149,16 @@ struct ProjectPageView: View {
             .renamingChats($pendingRename, gateway: { _ in gateway }) { _, _ in Task { await load() } }
             .deletingChats($pendingDelete, gateway: { _ in gateway }) { _ in Task { await load() } }
             .fileViewer($opened)
-            .letsGo(of: $opening, elsewhere: [editing != nil, addingTask, confirmingDelete, pickingAgent])
+            .letsGo(of: $opening, elsewhere: [editing != nil, addingTask, confirmingDelete, pickingAgent,
+                                              fileRequest.isShowing, openedDocument != nil])
             .lkToast($toast)
             .confirmationDialog("Delete \(project?.name ?? "this project")?", isPresented: $confirmingDelete,
                                 titleVisibility: .visible) {
                 Button("Delete Project", role: .destructive) { delete() }
             } message: {
-                Text("Only the project goes. Its chats, tasks and files stay.")
+                Text(detail?.files.contains(where: \.isAdded) == true
+                     ? "Only the project goes. Its chats, tasks and files stay. Files you added to it will no longer show in the app."
+                     : "Only the project goes. Its chats, tasks and files stay.")
             }
             .alert("\(workInTheWay.map(gateway.agentName) ?? "The agent") is still working",
                    isPresented: Binding(get: { workInTheWay != nil }, set: { if !$0 { workInTheWay = nil } }),
@@ -136,7 +183,7 @@ struct ProjectPageView: View {
             }
             .overlay {
                 if let startingWith { LKBlockingProgress("Starting a new chat with \(startingWith)…") }
-                if preparing { LKBlockingProgress("Getting the files…") }
+                if preparing { LKBlockingProgress("Getting the files…", cancel: cancelSending) }
             }
     }
 
@@ -362,23 +409,52 @@ struct ProjectPageView: View {
 
     @ViewBuilder
     private func files(_ detail: ProjectDetail) -> some View {
-        if detail.files.isEmpty {
-            LKEmpty("No Files Yet", "Files sent in the project's chats show here.", symbol: "doc")
-        } else {
-            ForEach(detail.files) { file in fileRow(file, among: detail.files) }
+        let documents = detail.documents ?? []
+        let coming = uploads.rows(in: uploadKey, listed: detail.files)
+        if detail.can_add_files == true {
+            ProjectAddMenu(request: $fileRequest).disabled(!connected)
         }
+        ForEach(coming) { item in
+            ProjectUploadRow(item: item, connected: connected, asksFirst: uploads.asksBeforeRemoving(item),
+                             retry: connected && uploads.canRetry(item) ? { uploads.retry(item, through: gateway) } : nil,
+                             remove: { uploads.clear([item.id]) })
+        }
+        if !documents.isEmpty {
+            // Headings only when there are both kinds to tell apart.
+            if !detail.files.isEmpty { LKSectionTitle("Documents").accessibilityAddTraits(.isHeader) }
+            ForEach(documents) { document in
+                ProjectDocumentRow(document: document, agent: gateway.agentName(document.profile_id)) {
+                    openedDocument = document
+                }
+            }
+        }
+        if !detail.files.isEmpty {
+            if !documents.isEmpty { LKSectionTitle("Files").accessibilityAddTraits(.isHeader) }
+            ForEach(detail.files) { file in fileRow(file, among: detail.files) }
+        } else if documents.isEmpty, coming.isEmpty {
+            LKEmpty("No Files Yet", emptyFilesWords(canAdd: detail.can_add_files == true), symbol: "doc")
+        }
+    }
+
+    private func emptyFilesWords(canAdd: Bool) -> String {
+        guard canAdd else { return "Files sent in the project's chats show here." }
+        return "Tap Add for a file, a photo or a new text file. Google Drive, Dropbox and Box show under Choose Files "
+            + "once their apps are on your iPhone and switched on in Files. Documents and files from the project's "
+            + "chats show here by themselves."
     }
 
     private func fileRow(_ file: ProjectFile, among all: [ProjectFile]) -> some View {
         let shown = FileToView(file.file)
-        let who = file.profile_id.map(gateway.agentName)
+        let who = file.isAdded ? "Added by you" : file.by_user == true ? "You" : file.profile_id.map(gateway.agentName)
         let when = file.at.map { LKTime.listLabel(Date(timeIntervalSince1970: $0)) }
+        let spoken: [String?] = file.isAdded ? [shown.spoken(), "added by you", when] : [shown.spoken(by: who), when]
         return Button { open(file, among: all) } label: {
             LKFileRowLayout(spacing: LK.Spacing.md) {
                 FilePicture(file: shown, instance: gateway.savedHost?.instanceId, side: 40, tint: LK.Palette.accent,
                             busy: opening == shown.id, ready: connected) { _ in await gateway.pictureFile(file.file) }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(file.name).font(LK.Typography.subheadline.weight(.semibold)).lineLimit(2).truncationMode(.middle)
+                    Text(file.name).font(LK.Typography.subheadline.weight(.semibold))
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 2).truncationMode(.middle)
                     Text([shown.words(by: who), when].compactMap { $0 }.joined(separator: " · "))
                         .font(LK.Typography.caption).foregroundStyle(.secondary)
                 }
@@ -386,10 +462,21 @@ struct ProjectPageView: View {
             }
             .lkSoftCard(padding: 12)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel([shown.spoken(by: who), when].compactMap { $0 }.joined(separator: ", "))
+            .accessibilityLabel(spoken.compactMap { $0 }.joined(separator: ", "))
         }
         .buttonStyle(.lkPressable)
         .accessibilityHint("Opens it")
+        .contextMenu {
+            // Files sent in chats are part of their chat: only your own can be changed or taken off.
+            if file.isAdded {
+                if file.isEditableText {
+                    Button("Edit", systemImage: "square.and.pencil") { fileRequest.note = ProjectNoteTarget(file: file) }
+                        .disabled(!connected)
+                }
+                Button("Remove from Project", systemImage: "minus.circle", role: .destructive) { fileRequest.removing = file }
+                    .disabled(!connected)
+            }
+        }
     }
 
     private func open(_ file: ProjectFile, among all: [ProjectFile]) {
@@ -425,14 +512,19 @@ struct ProjectPageView: View {
     }
 
     private func load() async {
+        // Finished before asking, so the answer lists them: their rows can go.
+        let finished = uploads.finished(in: uploadKey)
         do {
             let fresh = try await gateway.projectDetail(projectId)
             guard !Task.isCancelled else { return }
-            withAnimation(LK.Motion.respecting(reduceMotion, LK.Motion.appear)) { detail = fresh }
+            withAnimation(LK.Motion.respecting(reduceMotion, LK.Motion.appear)) {
+                detail = fresh
+                uploads.clear(finished.union(uploads.landed(in: uploadKey, listed: fresh.files)))
+            }
             failure = nil
         } catch {
             guard !Task.isCancelled, !(error is CancellationError) else { return }
-            if (error as? HostError)?.code == "UNKNOWN_PROJECT" { return dismiss() }
+            if (error as? HostError)?.code == "UNKNOWN_PROJECT" { return missing = true }
             if detail == nil {
                 failure = reason(error)
             } else {
@@ -490,28 +582,51 @@ struct ProjectPageView: View {
         }
     }
 
-    /// Fetches the files to the phone, then the share sheet.
+    /// Fetches the files and documents to the phone, then the share sheet.
     private func send() {
         preparing = true
-        Task {
-            defer { preparing = false }
+        sendingProject = Task {
+            // Cancelled: the overlay is gone already, and another send may have begun.
+            defer { if !Task.isCancelled { preparing = false } }
             do {
                 let fresh = try await gateway.projectDetail(projectId)
+                try Task.checkCancellation()
                 detail = fresh
                 var files: [URL] = []
-                var missing: [ProjectFile] = []
+                var missing: [(id: String, name: String)] = []
                 for file in fresh.files {
-                    do { files.append(try await gateway.fileURL(for: file.file)) } catch { missing.append(file) }
+                    do {
+                        files.append(try await gateway.fileURL(for: file.file))
+                    } catch {
+                        missing.append((file.file_id, file.name))
+                    }
+                    try Task.checkCancellation()
                 }
-                let text = ProjectSharing.summary(of: fresh, without: Set(missing.map(\.file_id)), agentName: gateway.agentName)
+                let folder = try ProjectSharing.documentsFolder()
+                for document in fresh.documents ?? [] {
+                    do {
+                        let latest = try await gateway.artifact(document.artifact_id, in: document.profile_id)
+                        try Task.checkCancellation()
+                        files.append(try ProjectSharing.documentFile(latest, in: folder))
+                    } catch {
+                        missing.append((document.id, document.title))
+                    }
+                    try Task.checkCancellation()
+                }
+                let text = ProjectSharing.summary(of: fresh, without: Set(missing.map { $0.id }), agentName: gateway.agentName)
                 let made = ProjectPackage(name: fresh.project.name, text: text,
                                           summaryFile: try ProjectSharing.summaryFile(text, named: fresh.project.name),
                                           files: files)
-                if missing.isEmpty { package = made } else { partial = (made, missing.map(\.name)) }
+                if missing.isEmpty { package = made } else { partial = (made, missing.map { $0.name }) }
             } catch {
-                trouble = reason(error)
+                if !Task.isCancelled { trouble = reason(error) }
             }
         }
+    }
+
+    private func cancelSending() {
+        sendingProject?.cancel()
+        preparing = false
     }
 }
 

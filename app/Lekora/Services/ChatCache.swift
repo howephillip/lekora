@@ -101,6 +101,8 @@ public struct OutgoingFile: Codable, Equatable, Sendable {
     public var stored: String?
     /// Set once the instance has the file.
     public var uploaded: ChatFile?
+    /// The document it's a copy of, said when it's uploaded.
+    public var copyOf: String?
 
     static let localPrefix = "local-"
 
@@ -120,6 +122,7 @@ public struct OutgoingFile: Codable, Equatable, Sendable {
         size = try saved.decodeIfPresent(Int.self, forKey: .size) ?? 0
         stored = try saved.decodeIfPresent(String.self, forKey: .stored)
         uploaded = try saved.decodeIfPresent(ChatFile.self, forKey: .uploaded)
+        copyOf = try saved.decodeIfPresent(String.self, forKey: .copyOf)
     }
 
     public init(uploaded: ChatFile) {

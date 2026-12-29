@@ -183,8 +183,10 @@ class _Conn:
 MCP_REQUESTS = ("mcp.all", "mcp.catalog", "mcp.registry.search", "mcp.add", "mcp.copy", "mcp.enable", "mcp.remove",
                 "mcp.test", "mcp.signin.start", "mcp.signin.finish", "mcp.signin.cancel")
 VAULT_REQUESTS = ("vault.list", "vault.reveal", "vault.save", "vault.remove", "vault.check.dismiss")
+KEYS_REQUESTS = ("keys.list", "keys.check", "keys.set", "keys.share", "keys.remove")
+RESTART_REQUESTS = ("hermes.restart", "hermes.restart.status")
 PROJECT_REQUESTS = ("projects.list", "projects.get", "projects.create", "projects.update", "projects.delete",
-                    "projects.assign", "projects.task")
+                    "projects.assign", "projects.task", "projects.files.add", "projects.files.remove")
 
 
 class _Reject(Exception):
@@ -226,6 +228,8 @@ class Gateway:
         self.mcp: Optional[Any] = None          # MCP servers for every agent (docs/mcp.md)
         self.vault: Optional[Any] = None        # each agent's saved logins (docs/vault.md)
         self.vault_checks: Optional[Any] = None  # looks up each saved login's sign-in page (vault_checks.py)
+        self.keys: Optional[Any] = None         # each agent's API keys (docs/keys.md)
+        self.restart: Optional[Any] = None      # restarting Hermes from the app (docs/restart.md)
         self.call_model: Optional[Any] = None   # an agent's call model (docs/voice.md §3)
         self.backup_models: Optional[Any] = None   # an agent's backup models (docs/backup-models.md)
         self.live: Optional[Any] = None         # live voice engines for calls (docs/live-calls.md)
@@ -848,6 +852,13 @@ class Gateway:
             await self._mcp_request(conn, msg_id, type_, env.get("profile_id"), data)
         elif type_ in VAULT_REQUESTS:
             await self._vault_request(conn, msg_id, type_, data)
+        elif type_ == "keys.check":
+            # May ask the model: in the background, so this phone's other messages keep flowing.
+            self._spawn(self._keys_check(conn, msg_id, data))
+        elif type_ in KEYS_REQUESTS:
+            await self._keys_request(conn, msg_id, type_, data)
+        elif type_ in RESTART_REQUESTS:
+            self._restart_request(conn, msg_id, type_, data)
         elif type_ == "analytics.get":
             await self._analytics_request(conn, msg_id, data)
         elif type_ == "delegation.stop":
@@ -972,6 +983,10 @@ class Gateway:
         }
         if self.vault is not None:
             ack["vault"] = True  # this Hermes has a credential vault (docs/vault.md)
+        if self.keys is not None:
+            ack["keys"] = True   # this Hermes has a key writer Lekora can use (docs/keys.md)
+        if self.restart is not None:
+            ack.update(self.restart.hello())  # it can be restarted from here, and which run this is (docs/restart.md)
         # No await between reading the store and choosing what to send, so nothing saved
         # meanwhile can slip between the replay and the live messages.
         rev_now = self.store.current_rev()
@@ -1045,7 +1060,11 @@ class Gateway:
             if not isinstance(text, str) or (not text.strip() and not file_ids and not review):
                 raise _Reject("INVALID_MESSAGE", "chat.send needs non-empty text",
                               True, False, msg_id)
-            files = self._message_files(profile_id, file_ids, msg_id)
+            files: list[dict] = []
+            if file_ids:  # may look through the projects' chats: off the event loop
+                files = await asyncio.to_thread(self._message_files, profile_id, file_ids, msg_id)
+                if await self._already_received(conn, msg_id):
+                    return  # sent again on a new connection meanwhile
             voice = self._voice_details(data.get("voice"), files, msg_id)
             payload: dict[str, Any] = {"role": "user", "text": text}
             if files:
@@ -1399,7 +1418,8 @@ class Gateway:
         return True
 
     def _message_files(self, profile_id: str, file_ids: Any, msg_id: Optional[str]) -> list[dict]:
-        """The uploaded files a chat.send refers to (docs/files.md)."""
+        """The uploaded files a chat.send refers to (docs/files.md): this chat's own, or any a project
+        lists, which go to whichever agent the message is for (docs/projects.md)."""
         from .files import MAX_FILES_PER_MESSAGE, FileError
         if not file_ids:
             return []
@@ -1408,9 +1428,19 @@ class Gateway:
         if not isinstance(file_ids, list) or len(file_ids) > MAX_FILES_PER_MESSAGE:
             raise _Reject("INVALID_FILE", f"Up to {MAX_FILES_PER_MESSAGE} files per message", True, False, msg_id)
         try:
-            return [self.files.ready(str(f), profile_id) for f in file_ids]
+            return [self._message_file(str(f), profile_id) for f in file_ids]
         except FileError as exc:
             raise _Reject(exc.code, exc.reason, True, False, msg_id)
+
+    def _message_file(self, file_id: str, profile_id: str) -> dict:
+        from .files import FileError
+        try:
+            return self.files.ready(file_id, profile_id)  # type: ignore[union-attr]
+        except FileError:
+            # Not this agent's own (only then are the projects looked through).
+            if self.projects is None or not self.projects.lists_file(file_id):
+                raise
+            return self.files.ready(file_id)  # type: ignore[union-attr]
 
     async def _file_request(self, conn: _Conn, msg_id: Optional[str], type_: str,
                             profile_id: Any, data: dict) -> None:
@@ -1426,10 +1456,11 @@ class Gateway:
             elif type_ == "file.read":
                 result = await asyncio.to_thread(files.read_chunk, data.get("file_id"), data.get("offset"))
             else:
-                profile_id = self._known_profile(profile_id, msg_id)
+                if profile_id != "default":  # project files are kept there, listed or not
+                    profile_id = self._known_profile(profile_id, msg_id)
                 if type_ == "file.upload.begin":
                     result = await asyncio.to_thread(files.begin_upload, profile_id, str(data.get("name") or ""),
-                                                     data.get("mime"), data.get("size"))
+                                                     data.get("mime"), data.get("size"), data.get("copy_of"))
                 elif type_ == "file.upload.chunk":
                     received = await asyncio.to_thread(files.write_chunk, profile_id, data.get("file_id"),
                                                        data.get("offset"), data.get("data"))
@@ -1572,7 +1603,8 @@ class Gateway:
             else:
                 change = {"projects.create": projects.create, "projects.update": projects.update,
                           "projects.delete": projects.delete, "projects.assign": projects.assign,
-                          "projects.task": projects.task}[type_]
+                          "projects.task": projects.task, "projects.files.add": projects.files_add,
+                          "projects.files.remove": projects.files_remove}[type_]
                 result = await asyncio.to_thread(change, data)
         except ProjectError as exc:
             raise _Reject(exc.code, exc.reason, True, False, msg_id)
@@ -1755,6 +1787,62 @@ class Gateway:
         await self._send(conn, self._envelope(type_ + ".result", result, msg_id=msg_id))
         if type_ == "vault.check.dismiss":
             await self.publish_vault_changed()
+
+    # ---- keys (docs/keys.md) ---------------------------------------------------
+
+    def _restart_request(self, conn: _Conn, msg_id: Optional[str], type_: str, data: dict) -> None:
+        """On the event loop, never a thread: Hermes starts its restart as a task there."""
+        from .restart import RestartProblem
+        if self.restart is None:
+            raise _Reject("RESTART_UNAVAILABLE", "Hermes can't be restarted from the app on this instance",
+                          True, False, msg_id)
+        try:
+            result = self.restart.answer(type_, data, conn.device_id)
+        except RestartProblem as exc:
+            raise _Reject(exc.code, exc.reason, True, False, msg_id) from None
+        conn.push(self._envelope(type_ + ".result", result, msg_id=msg_id))
+
+    async def _keys_request(self, conn: _Conn, msg_id: Optional[str], type_: str, data: dict) -> None:
+        """``keys.set`` carries a key: nothing of ``data`` is logged, stored or put in an error."""
+        from .keys import KeyProblem
+        keys = self.keys
+        if keys is None:
+            raise _Reject("KEYS_UNAVAILABLE", "Keys aren't available on this Hermes instance", True, False, msg_id)
+        try:
+            if type_ == "keys.list":
+                result: dict[str, Any] = await asyncio.to_thread(keys.list)
+            elif type_ == "keys.set":
+                result = await asyncio.to_thread(keys.set, data.get("name"), data.get("value"), data.get("agents"),
+                                                 data.get("label"), data.get("group"))
+            elif type_ == "keys.share":
+                result = await asyncio.to_thread(keys.share, data.get("name"), data.get("agents"))
+            else:
+                result = await asyncio.to_thread(keys.remove, data.get("name"), data.get("agents"))
+        except KeyProblem as exc:
+            raise _Reject(exc.code, exc.reason, True, False, msg_id)
+        except Exception as exc:  # no traceback and none of its words: they could quote a key
+            log.error("Lekora: %s failed: %s", type_, _what_failed(exc))
+            raise _Reject("KEYS_FAILED", "Hermes couldn't do that with the keys", True, False, msg_id) from None
+        if type_ != "keys.list":  # told first, so a phone that drops here doesn't leave the others behind
+            self._tell_phones(self._envelope("keys.changed", {}), but=conn)
+        await self._send(conn, self._envelope(type_ + ".result", result, msg_id=msg_id))
+
+    async def _keys_check(self, conn: _Conn, msg_id: Optional[str], data: dict) -> None:
+        """What a key of your own is for. The words typed may be a key: never logged."""
+        from .keys import KeyProblem
+        try:
+            if self.keys is None:
+                raise KeyProblem("KEYS_UNAVAILABLE", "Keys aren't available on this Hermes instance")
+            reply = self._envelope("keys.check.result", await self.keys.check(data.get("label")), msg_id=msg_id)
+        except KeyProblem as exc:
+            reply = self._envelope("error", {"code": exc.code, "reason": exc.reason, "recoverable": True},
+                                   msg_id=msg_id)
+        except Exception as exc:
+            log.error("Lekora: keys.check failed: %s", _what_failed(exc))
+            reply = self._envelope("error", {"code": "KEYS_FAILED", "reason": "Couldn't check that name",
+                                             "recoverable": True}, msg_id=msg_id)
+        with contextlib.suppress(ConnectionClosed):
+            await self._send(conn, reply)
 
     async def publish_vault_changed(self) -> None:
         """A login's check moved on (docs/vault.md): phones read the Vault again. Carries nothing."""

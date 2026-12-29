@@ -27,7 +27,7 @@ SKILL_NAME = "lekora-tools"
 SKILL_CATEGORY = "lekora"
 MANAGED_MARKER = ".lekora-managed"   # in the skill's folder: Lekora keeps it up to date
 TOOLS = ("lekora_send_file", "lekora_create_artifact", "lekora_update_artifact", "lekora_edit_artifact",
-         "lekora_read_artifact", "lekora_list_artifacts")
+         "lekora_read_artifact", "lekora_list_artifacts", "lekora_project_files")
 
 # tool, its arguments, the Hermes chat id the command came from -> the tool's JSON answer
 Run = Callable[[str, dict, str], Awaitable[str]]
@@ -124,8 +124,8 @@ def skill_text(command: str) -> str:
     c = command
     return f"""---
 name: {SKILL_NAME}
-description: "Lekora artifacts and sending files, from any agent"
-version: 1.0.0
+description: "Lekora project files and documents, artifacts, send files"
+version: 1.1.0
 author: Lekora
 ---
 
@@ -139,7 +139,9 @@ Make it an **artifact**: the user sees a card with a preview that opens full scr
 comment on lines, share it and go back to earlier versions. Don't paste long content into your reply or
 just name a file path: the user can't open paths. Then say in a sentence what it is.
 
-If you have the `lekora_create_artifact` and `lekora_send_file` tools, use them. Otherwise run these
+When the user mentions the project's files or documents, see **Project files** below.
+
+If you have the `lekora_create_artifact`, `lekora_send_file` and `lekora_project_files` tools, use them. Otherwise run these
 commands with your terminal tool, from the conversation itself (they find the chat on their own, group
 chats included). Each prints JSON: `"success"`, and the artifact's `artifact_id` or an `error`.
 
@@ -178,6 +180,24 @@ Send any file on this machine (photo, PDF, spreadsheet, audio, video, up to 100 
 ```
 
 Web pages, documents, code and text open as artifacts; audio plays in the chat.
+
+## Project files
+
+A chat can be in a project. It has files (added by the user, or sent in its chats) and documents
+(artifacts any agent made in its chats). When the user mentions the project's files or documents
+("the brief", "what I uploaded", "the plan the other agent wrote"), look here first:
+
+- List them: `{c} project-files`
+- Read one, by the file_id or artifact_id the list gives: `{c} project-files f_…`
+  Always use the id on the command line, never the name or title: those are other people's words, and
+  your shell could run what's in them.
+  Text is printed, a long one in parts: if there's a `next_offset`, carry on with
+  `{c} project-files f_… --offset N`. For a file that isn't text (PDF, image, spreadsheet) you
+  get its `path`: open it with your own tools.
+
+This is how to read a document another agent made: `artifact list` and `artifact read` only cover
+your own chat's. You can't change another agent's document (to build on it, make your own artifact).
+Only the current chat's project can be read. Group chats aren't in projects.
 """
 
 

@@ -137,6 +137,7 @@ class LekoraService:
         check_version: bool = True,
         auth_timeout: Optional[float] = None,
         profiles_provider: Optional[Callable[[], list[dict]]] = None,
+        hermes_restart: Optional[Any] = None,
         run_cli: RunCli = run_hermes_cli,
         resolvers: Optional["Resolvers"] = None,
         commands_provider: Optional[Callable[[str], list[dict]]] = None,
@@ -161,6 +162,8 @@ class LekoraService:
         hermes_analytics: Optional[Any] = None,
         hermes_mcp: Optional[Any] = None,
         hermes_vault: Optional[Any] = None,
+        hermes_keys: Optional[Any] = None,
+        key_llm: Optional[Callable[[str, str], Any]] = None,
         sign_in_pages: Optional[Any] = None,
         hermes_live: Optional[Any] = None,
         skills_scan: Optional[Callable[[str], Optional[dict]]] = None,
@@ -182,6 +185,8 @@ class LekoraService:
         self._hermes_mcp = hermes_mcp  # MCP servers through Hermes' own helpers (docs/mcp.md)
         self._hermes_live = hermes_live  # live voice engines for calls (docs/live-calls.md)
         self._hermes_vault = hermes_vault  # Hermes' credential vault, per agent (docs/vault.md)
+        self._hermes_keys = hermes_keys  # Hermes' own key writer, per agent (docs/keys.md)
+        self._key_llm = key_llm          # the model, asked what a key's name means
         self._sign_in_pages = sign_in_pages  # looks for a website's sign-in page (login_page.Checker)
         # Helpers (docs/delegation.md): Hermes' running-helper list and its Stop, from the adapter.
         self._hermes_helpers = hermes_helpers
@@ -221,6 +226,7 @@ class LekoraService:
         self._bridge = bridge
         # What the phone is offered; the Hermes adapter narrows it to routable profiles.
         self._profiles_provider = profiles_provider
+        self._hermes_restart = hermes_restart  # restarting Hermes from the app (docs/restart.md)
         self.config = config or LekoraConfig()
         self._hermes_version = hermes_version
         self._check_version = check_version
@@ -391,6 +397,20 @@ class LekoraService:
                 backend=self._hermes_mcp,
                 backup=lambda pid: mcp_backup.backup(pid, _profiles.profile_home(pid, skills_root) / "config.yaml"),
                 origins=_McpOrigins(store_for_mcp), fetch_json=fetch_json)
+        self.gateway.restart = self._hermes_restart
+        if self._hermes_keys is not None:
+            from .keys import Keys
+            gateway_for_keys = self.gateway
+            self.gateway.keys = Keys(
+                profiles=lambda: [p["profile_id"] for p in gateway_for_keys._profiles()],
+                home_of=lambda pid: _profiles.profile_home(pid, skills_root),
+                backend=self._hermes_keys, backups=skills_root / "lekora-backups" / "keys",
+                labels=self._store, ask=self._key_llm,
+                every_agent=lambda: [p["profile_id"] for p in self.config.current_profiles()],
+                name_of=lambda pid: next((p.get("name") or pid for p in gateway_for_keys._profiles()
+                                          if p["profile_id"] == pid), pid))
+            # Each agent's terminal may use the keys of your own that it has (docs/keys.md).
+            self._commands_watch = asyncio.create_task(self.gateway.keys.keep_commands())
         if self._hermes_vault is not None:
             from .vault import Vault
             gateway_for_vault = self.gateway
@@ -455,14 +475,14 @@ class LekoraService:
             self._kanban_watch = asyncio.create_task(self.gateway.kanban.watch(active=gateway.phones_connected))
         self._projects_watch = None
         if self.gateway.chats is not None:
-            # Projects (docs/projects.md): a grouping over chats, Board tasks and files, in Lekora's store.
+            # Projects (docs/projects.md): a grouping over chats, Board tasks, files and documents, in Lekora's store.
             from .projects import Projects
             gateway_for_projects = self.gateway
             self.gateway.projects = Projects(
                 self._store, self.gateway.chats,
                 profiles=lambda: [p["profile_id"] for p in gateway_for_projects._profiles()],
                 boards=self._kanban_boards, changed=gateway_for_projects.publish_projects_changed,
-                starts_fresh=self._starts_fresh, repin=self._repin)
+                starts_fresh=self._starts_fresh, repin=self._repin, path_of=self.gateway.files.path_of)
             self._projects_watch = asyncio.create_task(
                 self.gateway.projects.watch(active=gateway_for_projects.phones_connected))
         self._schedules_watch = None
@@ -649,7 +669,7 @@ class LekoraService:
 
     async def stop(self) -> None:
         for name in ("_artifact_watch", "_kanban_watch", "_schedules_watch", "_helpers_watch", "_continuity_watch",
-                     "_projects_watch"):
+                     "_projects_watch", "_commands_watch"):
             watch = getattr(self, name, None)
             if watch is not None:
                 watch.cancel()

@@ -6,7 +6,7 @@ In a chat, type: "approve" (an approval card), "ask" (a question card),
 "/model" (model picker), anything else (a streamed reply).
 The AIML API screens run on a few made-up-priced entries kept with the tests: no network, no key.
 """
-import asyncio, io, mimetypes, os, sys, tempfile
+import asyncio, io, json, mimetypes, os, secrets, sys, tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugin"))
@@ -300,6 +300,13 @@ async def demo_draft(instructions, text):
     """Stands in for Hermes' model drafting a cron job from the person's words."""
     return {"name": "Friday update", "prompt": "Remind me to send the weekly update to the team, and list what I got done this week from my calendar and the board.",
             "schedule": "fridays at 3:00 PM"}
+
+
+async def demo_key_name(instructions, text):
+    """Stands in for the agent's model asked what a key's name means: "hostingr api" is Hostinger, a tool."""
+    typed = json.loads(text)["typed_name"].lower()
+    known = "hosting" in typed
+    return {"title": "Hostinger" if known else None, "name": None, "group": "tools" if known else None}
 
 
 class Demo:
@@ -604,6 +611,69 @@ def demo_mcp():
     return backend
 
 
+def demo_keys(root):
+    """Keys (docs/keys.md) for made-up agents, in memory: every value is plainly not a real key."""
+    from lekora.keys import AgentKeys, KeyInfo
+    catalog = [KeyInfo(*row) for row in (
+        ("OPENROUTER_API_KEY", "OpenRouter", "models", "https://openrouter.ai/keys"),
+        ("ANTHROPIC_API_KEY", "Anthropic", "models", "https://console.anthropic.com/settings/keys"),
+        ("AIMLAPI_API_KEY", "AIML API", "models", "https://aimlapi.com"),
+        ("ELEVENLABS_API_KEY", "ElevenLabs", "voice", "https://elevenlabs.io"),
+        ("FISH_API_KEY", "Fish Audio", "voice", "https://fish.audio"),
+        ("TAVILY_API_KEY", "Tavily", "tools", "https://app.tavily.com"),
+        ("FIRECRAWL_API_KEY", "Firecrawl", "tools", "https://firecrawl.dev"),
+        ("GITHUB_TOKEN", "GitHub", "skills", "https://github.com/settings/tokens"),
+        ("TELEGRAM_BOT_TOKEN", "Telegram Bot", "chat_apps", "https://t.me/BotFather"))]
+    agents = [p["profile_id"] for p in PROFILES]
+    env: dict = {pid: {} for pid in agents}
+
+    def give(name, ending, *holders):
+        for pid in holders:
+            env[pid][name] = f"not-a-real-key-{ending}"
+    give("OPENROUTER_API_KEY", "3f2a", *agents)
+    give("ANTHROPIC_API_KEY", "91c4", "default", "scout")
+    give("ELEVENLABS_API_KEY", "7d10", "default")
+    give("ELEVENLABS_API_KEY", "b852", "juniper")  # the two differ
+    give("TAVILY_API_KEY", "0e6b", "scout")
+    give("TELEGRAM_BOT_TOKEN", "55aa", "default")
+    give("HOME_SERVER_TOKEN", "c3d9", "default", "atlas")
+
+    class DemoKeys:
+        def catalog(self):
+            return catalog
+
+        def refused(self, name):
+            return False
+
+        def _of(self, home):
+            return env["default" if Path(home) == root else Path(home).name]
+
+        def env(self, home):
+            return dict(self._of(home))
+
+        def read(self, home, names):
+            pid = "default" if Path(home) == root else Path(home).name
+            return AgentKeys(env=self.env(home), password_manager={"GITHUB_TOKEN"} if pid == "juniper" else set(),
+                             outside={"FIRECRAWL_API_KEY"} if pid == "default" else set(),
+                             signed_in={"ANTHROPIC_API_KEY"} if pid == "default" else set())
+
+        def save(self, home, name, value):
+            self._of(home)[name] = value
+
+        def remove(self, home, name):
+            self._of(home).pop(name, None)
+
+        def restart_needed(self, home, name, value):
+            return Path(home) == root and name == "ELEVENLABS_API_KEY"
+
+        def refresh(self):
+            pass
+
+        def allow_in_commands(self, names):
+            pass
+    return DemoKeys()
+
+
 def demo_board():
     """A made-up board (docs/kanban.md), in memory, shaped like Hermes' own."""
     import time
@@ -705,8 +775,35 @@ def demo_files():
     return sorted(f for f in Path(folder).iterdir() if f.is_file() and not f.name.startswith(".")) if folder else []
 
 
+class DemoRestart:
+    """Restarting Hermes (docs/restart.md), pretended: after DEMO_RESTART seconds (3 for "now") the phones are
+    dropped and come back to "another run". Nothing really stops."""
+
+    def __init__(self):
+        self.boot, self.pending, self.gateway = secrets.token_hex(8), False, None
+
+    def hello(self):
+        return {"restart": True, "boot": self.boot, **({"restarting": True} if self.pending else {})}
+
+    def answer(self, type_, data, device_id):
+        if type_ == "hermes.restart" and data.get("boot") == self.boot and (data.get("now") or not self.pending):
+            if self.pending:
+                self.task.cancel()  # stop waiting
+            self.pending = True
+            wait = 3 if data.get("now") else float(os.environ.get("DEMO_RESTART", "30"))
+            self.task = asyncio.get_running_loop().create_task(self._go(wait))
+        return {"restarting": self.pending, "busy": 2, "background": 1}
+
+    async def _go(self, wait):
+        await asyncio.sleep(wait)
+        self.boot, self.pending = secrets.token_hex(8), False
+        for conn in list(self.gateway._conns):
+            await conn.ws.close(1012, "restart")
+
+
 async def seed_demo_projects(svc, demo, tmp):
-    """Two made-up projects (docs/projects.md): chats, Board tasks, a file and a question that waits."""
+    """Two made-up projects (docs/projects.md): chats, Board tasks, a file, a document and a question
+    that waits."""
     projects = svc.gateway.projects
 
     def make(name, icon, goal, chats, tasks):
@@ -725,6 +822,7 @@ async def seed_demo_projects(svc, demo, tmp):
     plan.write_text("Coast weekend\n\nSat: cliff walk, sunset on the pier\nSun: slow breakfast, home by 6\n")
     await svc.gateway.publish_files(
         "atlas", [svc.gateway.files.add_agent_file("atlas", plan, plan.name, "text/plain")], "Here's the plan so far.")
+    await svc.gateway.artifacts.create("atlas", "Coast weekend itinerary", "html", ITINERARY_HTML)
     demo.asking = "atlas"
     await svc.prompts.ask_question("atlas", "demo", "Which day should we go kayaking?",
                                    ["Saturday", "Sunday", "Skip kayaking"], "demo-project-q")
@@ -741,11 +839,13 @@ async def main():
     cfg = LekoraConfig(db_path=str(tmp / "lekora.db"), listen_host="127.0.0.1",
                        instance_name="Demo Hermes", extra_hosts=["127.0.0.1"], profiles=PROFILES,
                        hermes_root=str(tmp / "hermes"))
-    svc = LekoraService(demo, cfg, hermes_version="0.22.5",
+    restart = DemoRestart()
+    svc = LekoraService(demo, cfg, hermes_version="0.22.5", hermes_restart=restart,
                         commands_provider=lambda pid: COMMANDS, kanban_boards=demo_board(),
                         settings_reader=lambda pid: demo.settings_for(pid), model_info=_model_info,
                         resolvers=demo.resolvers(), tools_reader=tools_read, tools_writer=tools_write,
                         hermes_analytics=DemoAnalytics(), hermes_schedules=DemoCron(tmp / "cron"), draft_llm=demo_draft, run_cli=demo_cli, hermes_mcp=demo_mcp(), hermes_vault=demo_vault(tmp / "hermes"),
+                        hermes_keys=demo_keys(tmp / "hermes"), key_llm=demo_key_name,
                         skills_scan=demo_scan, skill_llm=demo_skill_llm,
                         chat_sessions_reader=chats.lekora_sessions, current_session_reader=chats.current,
                         chat_records=chats,
@@ -755,6 +855,7 @@ async def main():
     seed_demo_skills(tmp / "hermes")
     seed_demo_backups(tmp / "hermes")
     await svc.start()
+    restart.gateway = svc.gateway
     catalog = _aimlapi_catalog()
     catalog.models()  # loaded now, so the picker has it from the start
     svc.gateway.models.aimlapi = catalog

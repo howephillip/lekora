@@ -30,6 +30,7 @@ from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 
 from . import hermes_logins, hermes_streaming
+from . import project_files_tool
 from .agent_bridge import SKILL_CATEGORY, SKILL_NAME, AgentBridge, ensure_skill, install_command
 from .heard import unheard_note
 from .hermes_files import TOOL_NAME, TOOL_SCHEMA, TOOLSET, inbound_media, send_file_async, send_file_tool
@@ -198,6 +199,16 @@ def _artifact_handler(name: str):
     return handler
 
 
+def _project_files_handler(args: dict, **_kwargs) -> str:
+    """lekora_project_files (docs/projects.md), run in Hermes' tool thread."""
+    from gateway.session_context import get_session_env
+    active = _ACTIVE
+    service = active[0]._service if active else None
+    return project_files_tool.run_tool(
+        args or {}, platform=get_session_env("HERMES_SESSION_PLATFORM"),
+        chat_id=get_session_env("HERMES_SESSION_CHAT_ID"), gateway=service.gateway if service else None)
+
+
 def _hermes_boards():
     """Hermes' own board (docs/kanban.md); None on a Hermes without one."""
     try:
@@ -315,6 +326,20 @@ class LekoraAdapter(BasePlatformAdapter):
             logger.info("Lekora: this Hermes can't manage MCP servers from Lekora")
             return None
 
+    def _hermes_restart(self):
+        """Restarting Hermes as its own /restart does (docs/restart.md); None where it can't be."""
+        from .restart import Restart
+        return Restart.from_hermes(lambda: self.gateway_runner)
+
+    def _hermes_keys(self):
+        """Hermes' own key writer (docs/keys.md); None on a Hermes without it."""
+        try:
+            from .hermes_keys import HermesKeys
+            return HermesKeys()
+        except Exception:
+            logger.info("Lekora: this Hermes has no key writer Lekora can use; the Keys screen is unavailable")
+            return None
+
     def _hermes_vault(self):
         """Hermes' credential vault (docs/vault.md); None on a Hermes without it."""
         try:
@@ -364,6 +389,9 @@ class LekoraAdapter(BasePlatformAdapter):
             return json.dumps({"success": False, "error": "Lekora isn't running"})
         if tool == TOOL_NAME:
             return await send_file_async(args, chat_id, self._tool_deliver, BasePlatformAdapter.validate_media_delivery_path)
+        if tool == project_files_tool.TOOL_NAME:
+            return await asyncio.to_thread(project_files_tool.project_files, args, chat_id,
+                                           getattr(self._service.gateway, "projects", None))
         from .artifacts import call_tool
         return await call_tool(tool, args, chat_id, self._service.gateway.artifacts)
 
@@ -887,6 +915,8 @@ class LekoraAdapter(BasePlatformAdapter):
             hermes_helpers=_hermes_helpers(), hermes_analytics=self._hermes_analytics(),
             hermes_mcp=self._hermes_mcp(),
             hermes_vault=self._hermes_vault(),
+            hermes_keys=self._hermes_keys(), key_llm=_key_name_llm,
+            hermes_restart=self._hermes_restart(),
             sign_in_pages=self._sign_in_pages(),
             hermes_live=self._hermes_live(),
             skills_scan=_skills_scan, skill_llm=_draft_skill_llm)
@@ -1188,6 +1218,16 @@ async def _draft_skill_llm(instructions: str, text: str) -> Any:
     return result.parsed
 
 
+async def _key_name_llm(instructions: str, text: str) -> Any:
+    """What a key's name means (docs/keys.md): the typed words and Hermes' list, never a key."""
+    if _PLUGIN_CTX is None or not hasattr(_PLUGIN_CTX, "llm"):
+        return None
+    result = await _PLUGIN_CTX.llm.acomplete_structured(
+        instructions=instructions, input=[{"type": "text", "text": text}], json_mode=True,
+        max_tokens=200, timeout=10, purpose="lekora: check a key's name")
+    return result.parsed
+
+
 def check_requirements() -> bool:
     return True  # standard library only; nothing to install
 
@@ -1257,6 +1297,10 @@ def register(ctx) -> None:
         _register_tool(ctx, name=schema["name"], toolset=TOOLSET, schema=schema,
                        handler=_artifact_handler(schema["name"]), check_fn=check,
                        description=schema["description"], emoji="🧩")
+    # The files and documents of the project the chat is in (docs/projects.md).
+    schema = project_files_tool.SCHEMA
+    _register_tool(ctx, name=schema["name"], toolset=TOOLSET, schema=schema, handler=_project_files_handler,
+                   check_fn=check, description=schema["description"], emoji="📁")
     # Delegation shown as a live tree in the chat (docs/delegation.md): watching only.
     from . import hermes_delegation
     hermes_delegation.register(ctx, _helpers_target)

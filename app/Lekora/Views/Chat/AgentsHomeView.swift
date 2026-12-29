@@ -84,6 +84,10 @@ public struct AgentsHomeView: View {
     @State private var deletedChats = 0
     /// The top-level page on screen (nil while something is open on top of it).
     @State private var shownPage: String? = SideMenuView.Place.home.id
+    /// "Restart Hermes?", after leaving Keys with a change that waits for one (docs/restart.md).
+    @State private var restartQuestion: RestartQuestion?
+    @State private var restartProblem: String?
+    @State private var restartToast: LKToast?
     /// The left menu (docs/kanban.md), and the page opened from it.
     @State private var menuOpen = false
     @State private var currentPage = SideMenuView.Place.home
@@ -123,6 +127,11 @@ public struct AgentsHomeView: View {
 
     /// Only while something isn't connected: what's happening ("Connecting…").
     private var subtitle: String {
+        if let client = hosts.clients.first(where: { $0.restartingFrom != nil }) {
+            let which = hosts.hasSeveral ? name(of: client) : "Hermes"
+            if client.restartOverdue { return "\(which) isn't back. Check its computer." }
+            return client.restartWaiting && isConnected(client) ? "Waiting to restart \(which)" : "Restarting \(which)…"
+        }
         let offline = hosts.clients.filter { !isConnected($0) }
         guard let first = offline.first else { return "" }
         if !hosts.hasSeveral { return isDown(first) ? "Not connected" : "Connecting…" }
@@ -150,7 +159,7 @@ public struct AgentsHomeView: View {
         }
         // A fresh title bar for each page: Home's tall one stayed, unseen, over the next page's top and took its taps.
         .id(currentPage.id)
-        // On a top-level page (Home, Board, Cron Jobs, Analytics, Skills, MCP, Vault), a swipe in from the
+        // On a top-level page (Home, Board, Cron Jobs, Analytics, Skills, MCP, Vault, Keys), a swipe in from the
         // left edge opens the menu (owner, 2026-12-23). Inside a chat the same swipe stays Back.
         .overlay(alignment: .leading) {
             if path.isEmpty && !menuOpen && shownPage != nil {
@@ -180,6 +189,7 @@ public struct AgentsHomeView: View {
                          openSkills: { show(.skills($0.savedHost?.instanceId)) },
                          openMcp: { show(.mcp($0.savedHost?.instanceId)) },
                          openVault: { show(.vault($0.savedHost?.instanceId)) },
+                         openKeys: openKeys,
                          openProjects: { show(.projects($0.savedHost?.instanceId)) },
                          current: currentPage,
                          openYourName: { editingName = true },
@@ -189,6 +199,45 @@ public struct AgentsHomeView: View {
         .sensoryFeedback(.success, trigger: newChats)
         .sensoryFeedback(.impact(weight: .medium), trigger: deletedChats)
         return keepingConnected(home)
+            .onChange(of: currentPage) { old, new in leftPage(old, for: new) }
+            .alert(RestartWords.title, isPresented: Binding(get: { restartQuestion != nil },
+                                                            set: { if !$0 { restartQuestion = nil } }),
+                   presenting: restartQuestion) { question in
+                Button(RestartWords.now, role: RestartWords.isIdle(question.status) ? nil : .destructive) {
+                    restart(question.client, now: !RestartWords.isIdle(question.status))
+                }
+                if RestartWords.canWait(question.status), !RestartWords.isIdle(question.status) {
+                    Button(RestartWords.wait) { restart(question.client, now: false) }
+                }
+                Button("Not Now", role: .cancel) {}
+            } message: { question in
+                Text(RestartWords.afterKeys(question.status))
+            }
+            .alert("Couldn't restart Hermes", isPresented: Binding(get: { restartProblem != nil },
+                                                                   set: { if !$0 { restartProblem = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(restartProblem ?? "")
+            }
+            .lkToast($restartToast)
+    }
+
+    private struct RestartQuestion { let client: GatewayClient; let status: HermesRestartReply? }
+
+    private func leftPage(_ old: SideMenuView.Place, for new: SideMenuView.Place) {
+        guard case .keys(let id) = old, new != old, let client = id.flatMap({ hosts.client(for: $0) }),
+              client.takeRestartQuestion() else { return }
+        Task { restartQuestion = RestartQuestion(client: client, status: await client.restartStatus()) }
+    }
+
+    private func restart(_ client: GatewayClient, now: Bool) {
+        restartToast = LKToast(text: now ? RestartWords.restarting : RestartWords.waiting + "…")
+        Task {
+            do { try await client.restartHermes(now: now) } catch {
+                restartToast = nil
+                restartProblem = RestartWords.problem(error)
+            }
+        }
     }
 
     // MARK: - Pages (owner, 2026-11-22): Home, Board, Cron Jobs and Analytics are siblings, switched
@@ -207,6 +256,7 @@ public struct AgentsHomeView: View {
                 case .skills: SkillsView(gateway: client)
                 case .mcp: McpView(gateway: client)
                 case .vault: VaultView(gateway: client)
+                case .keys: KeysView(gateway: client)
                 case .projects: projectsPage(client)
                 case .home: EmptyView()  // (no instance)
                 }
@@ -222,6 +272,8 @@ public struct AgentsHomeView: View {
         path = []
         currentPage = place
     }
+
+    private func openKeys(_ client: GatewayClient) { show(.keys(client.savedHost?.instanceId)) }
 
     @ToolbarContentBuilder
     private var menuToolbar: some ToolbarContent {
@@ -339,6 +391,7 @@ public struct AgentsHomeView: View {
                 if !searchQuery.isEmpty {
                     searchList
                 } else {
+                    restartWaitingCards
                     circles(agents)
                     projectsRow
                     feed(items)
@@ -389,6 +442,24 @@ public struct AgentsHomeView: View {
         }
         .onChange(of: path.isEmpty) { _, isHome in
             if isHome { Task { await hosts.loadOverviews() } }
+        }
+    }
+
+    /// While a restart waits for what's running (docs/restart.md): the way to stop waiting.
+    @ViewBuilder
+    private var restartWaitingCards: some View {
+        ForEach(hosts.clients.filter { $0.restartWaiting && isConnected($0) }, id: \.id) { client in
+            VStack(alignment: .leading, spacing: LK.Spacing.md) {
+                Text(hosts.hasSeveral ? "Waiting to restart " + name(of: client) : RestartWords.waiting)
+                    .font(LK.Typography.body.weight(.semibold))
+                Text(RestartWords.waitingNote).font(LK.Typography.footnote).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                LKPillButton(RestartWords.now, systemImage: "arrow.clockwise", tint: LK.Palette.danger) {
+                    restart(client, now: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .lkSoftCard(padding: 16)
         }
     }
 

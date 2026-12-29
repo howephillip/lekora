@@ -40,6 +40,7 @@ One persistent WebSocket between app and plugin. Messages are JSON envelopes.
 | `mcp.*` | 26 |
 | `live.*` | 28 |
 | `status_updates.*` | 29 |
+| `keys.*` | 34 |
 
 A new family gets its section here before any code is written for it.
 
@@ -445,7 +446,7 @@ A file: `{file_id, name, mime, size, kind: image|video|audio|document}`.
 - `chat.message` may carry `files: [file…]` (text may then be empty).
 - `chat.send` accepts `files: [file_id…]` (max 10, uploaded to the same agent; `text` may be empty when files are given).
 - Upload (Client -> Host, `profile_id` set), each answered with `<type>.result`:
-  - `file.upload.begin` `{name, mime, size}` → `{file_id, chunk_size}`.
+  - `file.upload.begin` `{name, mime, size, copy_of?}` → `{file_id, chunk_size}`. `copy_of`: the `artifact_id` of the document this upload is a copy of (From Project, §33); a project that lists that document doesn't list the file too.
   - `file.upload.chunk` `{file_id, offset, data}` (base64, at most `chunk_size` bytes, in order) → `{file_id, received}`.
   - `file.upload.end` `{file_id}` → `{file}`.
 - `file.read` `{file_id, offset}` → `{file_id, offset, data, size, done}` (up to 384 KB per answer).
@@ -493,7 +494,7 @@ Requests with `profile_id` set, answered with `<type>.result`:
 - All three: `UNKNOWN_PROFILE`, `UNAVAILABLE`.
 
 ## 18. Artifacts (spec: `artifacts.md`)
-- `chat.message` may carry `artifact` `{artifact_id, title, kind (html|markdown|code|svg|text|mermaid|react), language?, version, updated_at, excerpt?, action (created|updated|edited)}`: a card. `excerpt`: the first lines of code, markdown or text (up to 14 lines, 900 characters), for the card's preview; only here, not in the lists below. A user message may carry `about` (same fields, no action): "ask to change" this artifact.
+- `chat.message` may carry `artifact` `{artifact_id, title, kind (html|markdown|code|svg|text|mermaid|react), language?, version, updated_at, excerpt?, action (created|updated|edited), outside?}`: a card (`outside: true`: changed some other way than the agent's tools, so it doesn't count for projects, §33). `excerpt`: the first lines of code, markdown or text (up to 14 lines, 900 characters), for the card's preview; only here, not in the lists below. A user message may carry `about` (same fields, no action): "ask to change" this artifact.
 - `chat.send` may carry `about` `{artifact_id}` and, with it, `review` `[{line_start, line_end, quote, comment}]` (up to 100; text may be empty): a review. The saved message carries `review`; the agent receives every comment in line order with its lines quoted. Otherwise the plugin adds the artifact's title, id and version to what the agent receives (the saved message stays as typed).
 - `artifacts.list` → `artifacts.list.result` `{artifacts: [{artifact_id, title, kind, language?, version, updated_at}]}` (newest change first).
 - `artifact.get` `{artifact_id, version?}` → `artifact.get.result` `{artifact_id, title, kind, language?, version, shown_version, content, versions: [{version, author (agent|user), note?, created_at, size}], page_state?: {key: value}}` (`page_state`: what the page keeps in localStorage, saved between openings).
@@ -733,7 +734,7 @@ A **project summary** is `{instance_id, profile_id, project_id, name, icon, goal
 - `projects.get` `{project_id}` → `projects.get.result` `{project: summary, chats: [chat], tasks: [task], files: [file], needs: [need]}`.
   - `chat`: a chat summary as in §30, newest first.
   - `task`: `{board, task_id, title, profile_id?, status, detail?, added: "board"|"handoff"}`; `status` is `waiting`, `working`, `blocked` or `done`. A task that no longer exists is left out.
-  - `file`: a file descriptor as in §11 (`file_id, name, mime, size`), plus `profile_id`, `session_id`, `at`; newest first.
+  - `file`: a file descriptor as in §11 (`file_id, name, mime, size`), plus `profile_id`, `session_id`, `at`; newest first. `by_user: true` (else left out): the user sent it, so it isn't the agent's work.
   - `need`: `{kind: "card"|"task", profile_id, session_id?, board?, task_id?, title, detail?}`.
 - `projects.create` `{name, icon?, goal?, chat?: {profile_id, session_id}}` → `{project: summary}`.
 - `projects.update` `{project_id, name?, icon?, goal?}` → `{project: summary}`.
@@ -741,4 +742,94 @@ A **project summary** is `{instance_id, profile_id, project_id, name, icon, goal
 - `projects.assign` `{profile_id, session_id, project_id}` → `{profile_id, session_id, project_id}`. `project_id: null` takes the chat out. `session_id: "current"` means the chat that agent's Lekora chat is on now (New Chat in This Project: start the new chat the usual way, then this). A chat in a project has the project's name and goal passed to its agent (`projects.md`). A chat already in another project moves.
 - `projects.task` `{project_id, board, task_id, on}` → `{project: summary}`: add (`on: true`) or remove a Board task. A hand-off can't be removed.
 - `projects.changed` `{}` (no `id` of a request): something about the projects changed; ask again. Sent to every connected phone.
+- **Files added by the user** (`projects.md`). `projects.get.result` also carries `can_add_files: true` (an older plugin leaves it out), and each of its `files` has `added` (bool). An added file is `{file_id, name, mime, size, kind, added: true, at}` with no `profile_id` or `session_id`; a chat's file has `added: false`. All newest first, one entry per `file_id` (an added one wins).
+  - `projects.get.result` also carries `documents`: the artifacts (§18) an agent made or changed with its tools in the project's chats (the user's own edits and changes made outside the tools don't move a document into a project), `[{artifact_id, title, kind, language?, version, updated_at, excerpt?, profile_id, session_id}]` (`updated_at` as in §18), one per artifact, the one changed last first, always the latest version. `profile_id` is the agent that made it: open it with §18's messages under that id.
+  - `projects.files.add` `{project_id, file_id, replaces?}` → `{project_id, file}`. The file was uploaded (§11) to the agent `default`, which can't be deleted. `replaces`: a file added to this project, swapped out for this one (an edited text file). Adding one already there answers the same.
+  - `projects.files.remove` `{project_id, file_id}` → `{project_id, file_id}`: only an added one; the file itself stays on the Hermes machine. It's off the project's list even if it was sent in one of its chats, until added again (the same for a file swapped out with `replaces`).
+  - `chat.send` `files` may also name any file a project lists (added to it, or sent in one of its chats), so nothing is uploaded again; it goes to whichever agent the message is for.
+  - Errors: `UNKNOWN_PROJECT`, `UNKNOWN_FILE` (not a finished upload, or not added to this project), `INVALID_REQUEST` (more than 200 files, or not uploaded to `default`).
 - Errors: `UNKNOWN_PROJECT`, `UNKNOWN_CHAT` (not this agent's conversation), `UNKNOWN_PROFILE`, `UNKNOWN_TASK`, `INVALID_REQUEST` (name empty or over 60 characters, goal over 200, more than 100 projects), `UNAVAILABLE`. An older plugin doesn't know these messages; the app then shows nothing about projects.
+
+## 34. Keys (spec: `keys.md`)
+The API keys in each agent's Hermes `.env`. Requests carry no `profile_id` in the envelope; the data names the agents
+(as the Vault, §31). Replies reuse the request's `id`. `hello.ack` adds `keys: true`; an older plugin leaves it out and
+the app shows no Keys.
+
+A **key** (never its value):
+```json
+{ "name": "OPENROUTER_API_KEY", "label": "OpenRouter", "group": "models", "url": "https://openrouter.ai/keys",
+  "one_agent": false, "same": true,
+  "agents": [ { "profile_id": "default", "last4": "0000" },
+              { "profile_id": "scout", "from": "outside" },
+              { "profile_id": "bruce", "signed_in": true, "set": false } ] }
+```
+- `group`: `models`, `voice`, `tools`, `skills`, `chat_apps` or `own`: where it is listed. `url`: optional.
+- `own: true`: a key of the user's own (a name Hermes doesn't list), whatever `group` it is listed under (left out
+  otherwise). Its `label` is what the user calls it (the name itself when none was given).
+- `one_agent`: may only be saved for one agent at a time (chat app tokens).
+- `agents`: only agents with something to say; one left out has no key. Each: `profile_id`; `set` (left out = true);
+  `last4` (only for a key in `.env` of 12 characters or more); `from`: `outside` (in the running Hermes' surroundings,
+  not in `.env`), `password_manager` or `administrator` (can't be changed); `signed_in: true` (Hermes also has another
+  way in for this service).
+- `same: false`: the agents that have it hold different keys. No other comparison or fingerprint is sent.
+
+Messages:
+- `keys.list` `{}` → `keys.list.result` `{keys: [key], unreadable: [profile_id]}`. Every listed name, set or not, plus
+  secret-looking names found in an agent's `.env`. Creates nothing.
+- `keys.check` `{label}` → `keys.check.result` `{label, title, name, group, match?: {name, label}}`: what a key the
+  user calls `label` (1–60 printable characters, any words) is for, before saving it. `title`: the service's proper
+  name, or the words themselves when unsure; `name`: the variable to save it under; `group`: `models`, `voice`,
+  `tools` or `own`; `match`: the listed service it is, only when sure (then `name` and `title` are the listed ones).
+  Words that look like a key are refused and are neither logged nor sent to the model (`keys.md`, "A key of your
+  own"). May take 10 seconds; other messages are answered meanwhile. Nothing is written.
+- `keys.set` `{name, value, agents: [profile_id], label?, group?}` → `keys.set.result` `{key, changed: [profile_id], failed: [{profile_id,
+  reason}], restart: [profile_id]}`. Adds or replaces; a new own name is added the same way. `label` (as for
+  `keys.check`) and `group` (`models`, `voice`, `tools`, `own`) are for own keys only, kept by Lekora and ignored for
+  listed ones; left out, the ones already kept stay. `reason` is a fixed
+  sentence. `restart`: agents for which Hermes must be restarted before the change holds (`keys.md`, "When a change
+  takes effect").
+- `keys.share` `{name, agents: [profile_id]}` → `keys.share.result`, as `keys.set.result`: copies the key some agent
+  has in its `.env` to the named agents; the value never leaves the computer. Own, `models`, `voice` and `tools` keys.
+  Agents that already have it are left alone (`changed` is empty when they all do). Refused when the agents that have
+  it hold different values, or none has it.
+- `keys.remove` `{name, agents: [profile_id]}` → `keys.remove.result` `{key, removed: [profile_id], failed, restart}`.
+  Removes the `.env` line and, as Hermes does, its copies in `config.yaml` and `auth.json`. The app asks first. `key` is
+  what is left (an own name no agent has any more comes back with no agents).
+- Event `keys.changed` `{}`: to the other connected phones after a change (`set`, `share`, `remove`); they read
+  `keys.list` again.
+
+Limits:
+- `name`: 3–64 characters, `A–Z`, `0–9`, `_`, starting with a letter. A name Hermes doesn't list must end in `_KEY`,
+  `_KEY_ID`, `_TOKEN`, `_SECRET` or `_PASSWORD` (a number may follow: `_KEY_2`), and is refused for the prefixes in
+  `keys.md`.
+- `value`: trimmed, 1–4096 printable ASCII characters. Spaces inside only for names ending `_PASSWORD`. No `${`.
+  Refused before Hermes sees it (Hermes would silently drop other characters and print them).
+- `agents`: at least one, each known; exactly one for a `one_agent` name.
+
+Errors:
+| Code | When |
+|---|---|
+| `KEYS_UNAVAILABLE` | This Hermes has no key writer Lekora can use |
+| `INVALID_REQUEST` | A missing or malformed name, value, agent list, `label` or `group`; a `label` that looks like a key; `keys.share` of a chat app or skill key, or when the agents hold different keys (plain reason) |
+| `KEY_REFUSED` | A name Lekora never writes |
+| `KEY_LOCKED` | Every agent asked for has it from a password manager or an administrator, or Hermes is read-only there |
+| `UNKNOWN_PROFILE` | An agent that doesn't exist (a group too) |
+| `NOT_FOUND` | Removing a key none of the named agents has in `.env`; sharing one no agent has |
+| `KEYS_FAILED` | Nothing was changed (backup or write failed), or Hermes didn't keep it: read the list again |
+
+- When some agents succeed and others don't, the answer is the result with `failed`, not an error.
+- No error, reason or log line ever contains a value, or a name that failed the checks.
+
+## 35. Restarting Hermes (spec: `restart.md`)
+
+- `hello.ack`: `restart: true` and `boot: "<id>"` when this Hermes can be restarted from the app, with
+  `restarting: true` while a restart is waiting. Without `restart`, the app shows no button and no question.
+- `hermes.restart.status` `{}` → `hermes.restart.status.result` `{busy, background, restarting}`. `busy`: agents and
+  scheduled jobs working now. `background`: helpers and commands running in the background (0 when Hermes can't say).
+  `restarting`: a restart is waiting.
+- `hermes.restart` `{boot, now?: true}` → `hermes.restart.result` `{restarting, busy}`. Without `now`, Hermes waits
+  for `busy` work; with it, it doesn't, also when a restart is already waiting. Asking the same again changes nothing.
+  `boot` is required, the one from `hello.ack`: if Hermes has restarted since, the answer is `restarting: false`,
+  so a request sent again after a reconnect can't restart it twice.
+- Errors: `RESTART_UNAVAILABLE`, `INVALID_REQUEST` (no `boot`), `HERMES_STOPPING` (it is already shutting down),
+  `RESTART_FAILED`.

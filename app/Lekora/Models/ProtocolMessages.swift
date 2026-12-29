@@ -157,6 +157,13 @@ public struct HelloAckData: Codable, Equatable {
     public var resend_safe: Bool? = nil
     /// This Hermes has a credential vault (docs/vault.md); absent from older plugins.
     public var vault: Bool? = nil
+    /// The plugin can manage API keys (docs/keys.md); absent from older plugins.
+    public var keys: Bool? = nil
+    /// Hermes can be restarted from the app (docs/restart.md). `boot` names this run of it: another one after a
+    /// reconnect means it restarted. `restarting`: a restart is waiting.
+    public var restart: Bool? = nil
+    public var boot: String? = nil
+    public var restarting: Bool? = nil
 
     public init(
         status: String = "ok",
@@ -248,7 +255,8 @@ public struct ChatFile: Codable, Equatable, Hashable, Identifiable, Sendable {
     }
 }
 
-struct FileUploadBeginData: Codable { let name: String; let mime: String; let size: Int }
+/// `copy_of`: the document this file is a copy of; nil is left out.
+struct FileUploadBeginData: Codable { let name: String; let mime: String; let size: Int; var copy_of: String? = nil }
 struct FileUploadBeginResult: Codable { let file_id: String; let chunk_size: Int }
 struct FileUploadChunkData: Codable { let file_id: String; let offset: Int; let data: String }
 struct FileUploadChunkResult: Codable { let file_id: String; let received: Int }
@@ -2100,7 +2108,18 @@ public struct ProjectFile: Codable, Equatable, Hashable, Identifiable, Sendable 
     public let profile_id: String?
     public let session_id: String?
     public let at: Double?
+    /// True: the user added it to the project; else it was sent in one of its chats.
+    public var added: Bool?
+    /// True: the user sent it in a chat (`profile_id` is that chat's agent, not who it's from).
+    public var by_user: Bool?
     public var id: String { file_id }
+    public var isAdded: Bool { added == true }
+    /// A text or Markdown file the user added, small enough to edit on the phone.
+    public var isEditableText: Bool {
+        guard isAdded, size <= 512 * 1024 else { return false }
+        return mime.lowercased().hasPrefix("text/")
+            || ["md", "markdown", "txt"].contains((name as NSString).pathExtension.lowercased())
+    }
 
     /// As the chat's files are (for the viewer and the phone's copy).
     public var file: ChatFile {
@@ -2128,11 +2147,44 @@ public struct ProjectDetail: Codable, Equatable, Sendable {
     public var tasks: [ProjectTask]
     public var files: [ProjectFile]
     public var needs: [ProjectNeed]
+    /// True: this plugin lets the user add files (an older one leaves it out).
+    public var can_add_files: Bool?
+    /// The artifacts whose cards are in the project's chats, the one changed last first (an older plugin leaves it out).
+    public var documents: [ProjectDocument]?
+}
+
+/// An artifact from one of the project's chats. `profile_id` is the agent that made it: it's opened under that one.
+public struct ProjectDocument: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public let artifact_id: String
+    public let title: String
+    /// As `ArtifactCard.kind`.
+    public let kind: String
+    public var language: String?
+    public let version: Int
+    public var updated_at: String?
+    public var excerpt: String?
+    public let profile_id: String
+    public var session_id: String?
+    public var id: String { artifact_id }
+
+    public var card: ArtifactCard {
+        ArtifactCard(artifact_id: artifact_id, title: title, kind: kind, language: language, version: version,
+                     updated_at: updated_at, excerpt: excerpt)
+    }
 }
 
 struct ProjectsListResult: Codable { let projects: [ProjectSummary] }
 struct ProjectResult: Codable { let project: ProjectSummary }
 struct ProjectRef: Codable { let project_id: String }
+/// `projects.files.add`; `replaces`: an added file swapped out for this one. Nil is left out.
+struct ProjectFileAddData: Codable {
+    let project_id: String
+    let file_id: String
+    var replaces: String? = nil
+}
+struct ProjectFileAddResult: Codable { let project_id: String; let file: ProjectFile }
+/// `projects.files.remove` and its result.
+struct ProjectFileRef: Codable { let project_id: String; let file_id: String }
 /// Nil fields are left out.
 struct ProjectCreateData: Codable {
     let name: String
@@ -2643,3 +2695,18 @@ public struct ScheduleChanges: Codable, Equatable {
 }
 
 struct ScheduleUpdateData: Codable { let job_id: String; let changes: ScheduleChanges; var provider: String? }
+
+/// `hermes.restart` (docs/restart.md): `boot` is the run of Hermes to restart, so asking twice restarts it once.
+/// `now`: don't wait for what's running (left out: wait).
+struct HermesRestartData: Codable {
+    var boot: String
+    var now: Bool? = nil
+}
+
+/// The answer to `hermes.restart` and `hermes.restart.status`. `busy`: agents and jobs working now;
+/// `background`: tasks running in the background.
+struct HermesRestartReply: Codable {
+    var restarting: Bool
+    var busy: Int
+    var background: Int? = nil
+}

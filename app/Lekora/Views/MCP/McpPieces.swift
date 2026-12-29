@@ -115,12 +115,18 @@ struct McpTitle<Tags: View>: View {
     var body: some View {
         McpHead(tile: tile) {
             Text(title).font(LK.Typography.title).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
-            if !words.isEmpty { Text(words).font(LK.Typography.subheadline).foregroundStyle(.secondary) }
+                .accessibilityLabel(spoken(title))
+            if !words.isEmpty {
+                Text(words).font(LK.Typography.subheadline).foregroundStyle(.secondary).accessibilityLabel(spoken(words))
+            }
             LKFlow(spacing: 6, lineSpacing: 6) { tags }.mcpOneLine().padding(.top, 2)
         }
         .padding(.horizontal, 4)
         .padding(.top, LK.Spacing.sm)
     }
+
+    /// Without the invisible breaks that only say where a long name may wrap.
+    private func spoken(_ text: String) -> String { text.replacingOccurrences(of: "\u{200B}", with: "") }
 }
 
 /// Something folded away behind its title.

@@ -251,6 +251,8 @@ public struct LKPendingAttachment: Identifiable, Equatable {
     public var progress: Double?
     public var failure: String?
     public var uploaded: ChatFile?
+    /// The document this is a copy of (From Project): the project doesn't list it a second time.
+    public var copyOf: String?
 
     public init(url: URL, name: String, mime: String, size: Int) {
         self.url = url

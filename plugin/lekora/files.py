@@ -89,7 +89,10 @@ class FileStore:
 
     # ---- uploads (phone -> host) ----------------------------------------------
 
-    def begin_upload(self, profile_id: str, name: str, mime: Optional[str], size: object) -> dict:
+    def begin_upload(self, profile_id: str, name: str, mime: Optional[str], size: object,
+                     copy_of: object = None) -> dict:
+        """``copy_of``: the document (artifact id) this upload is a copy of, so a project that lists the
+        document doesn't list the file too."""
         try:
             size = int(size)  # type: ignore[arg-type]
         except (TypeError, ValueError):
@@ -100,7 +103,9 @@ class FileStore:
             raise FileError("FILE_TOO_LARGE", "Files can be up to 100 MB")
         name = safe_name(name)
         file_id = "f_" + uuid.uuid4().hex
-        self.store.add_file(file_id, profile_id, name, guess_mime(name, mime), size, origin="user", status="uploading")
+        copied = isinstance(copy_of, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", copy_of)
+        self.store.add_file(file_id, profile_id, name, guess_mime(name, mime), size,
+                            origin=f"copy:{copy_of}" if copied else "user", status="uploading")
         row = self.store.get_file(file_id)
         assert row is not None
         part = self._part(row)
@@ -188,7 +193,14 @@ class FileStore:
         return self.store.files_usage()
 
     def move_profile(self, profile_id: str, destination: Path) -> None:
-        """Deleting an agent: its files go to the backup next to its chats, then are forgotten."""
+        """Deleting an agent: its files go to the backup next to its chats, then are forgotten. Ones that
+        other agents' chats still show (sent on with From Project) stay, as the default agent's."""
+        for row in self.store.files_still_named(profile_id):
+            kept = {**row, "profile_id": "default"}
+            if self._folder(row).exists():
+                self._folder(kept).parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(self._folder(row)), str(self._folder(kept)))
+            self.store.move_file(row["file_id"], "default")
         folder = self.root / (re.sub(r"[^\w.-]", "_", profile_id) or "_")
         if folder.exists():
             Path(destination).parent.mkdir(parents=True, exist_ok=True)

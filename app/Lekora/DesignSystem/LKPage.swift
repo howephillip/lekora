@@ -454,7 +454,7 @@ struct LKMenuRow<Choices: View>: View {
     }
 }
 
-private struct LKFactLabel: View {
+struct LKFactLabel: View {
     let title: String
     let symbol: String
     var words: String?

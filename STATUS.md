@@ -42,6 +42,30 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 - **Checked:** plugin tests 1020 pass; app tests 793 (one test updated and rerun); real-Hermes test on your machine in a throwaway home; reorder, remove, add and save tried in the simulator against a pretend Hermes. A second agent reviewed the Hermes side and the four problems it found are fixed.
 - **You checked (2026-12-28):** you changed the list for all agents with no errors. On Hermes all seven now have the same one: DeepSeek V4.1 Flash (OpenRouter).
 
+## Built, waiting for your phone check: your own files in projects (your request, 2026-12-28; spec: `docs/projects.md`)
+- **What it is:** a project's Files tab has **Add**: Choose Files (your iPhone's Files picker, which reaches Google Drive, Dropbox and Box once their apps are installed and switched on in Files), Photo Library, Take Photo, New Text File. In a chat in the project, **+** › **From Project** attaches them.
+- **Documents:** document cards made in any of the project's chats show in the Files tab, and every agent in the project can read them.
+- **Your choice:** agents in the project are told the names of your files and the documents, so they look without being reminded.
+- **On a weak signal:** uploads wait and resume, can be cancelled, and survive the app being closed; typed notes are kept.
+- **Good to know:** a copy is taken (later changes in Drive don't follow); Google's own Docs and Sheets may need saving as PDF or Word first (not tried).
+- **To check on your phone:** add a file from Drive or Dropbox; make a text file; ask an agent about it; ask a second agent about the first one's document card; From Project in a chat.
+
+## Built, waiting for your phone check: Keys (your request, 2026-12-28; spec: `docs/keys.md`)
+- **What it is:** **Keys** in the side menu, locked like the Vault (Face ID or iPhone passcode). Which of Hermes' keys are set; add, replace, remove, and your own. A saved key is never shown again, only its last 4 characters.
+- **Your choices:** every agent gets a key unless you untick some; **Give to All Agents** shares one you typed in by hand; call your own key anything and the name and category are suggested for you.
+- **Agents can use your own keys** from their command line, on any agent that has the key (Hermes alone would not allow this for your other agents). Nothing is written to settings. An agent that can use a key can also read it.
+- **What it changes on Hermes** (your OK): that key in the agent's `.env`, and Hermes' own copies in `auth.json` and `config.yaml`, using Hermes' own writer, backed up first.
+- **Good to know:** old and removed keys stay in those backups on your Hermes computer, so if one has leaked, cancel it at its provider. Keys that open a whole password manager are never listed or shared.
+- **To check on your phone:** open Keys; add a made-up one (say `test thing`), ask two agents whether they can see it from their command line, then remove it.
+
+## Built, waiting for your phone check: Restart Hermes from the app (your request, 2026-12-28; spec: `docs/restart.md`)
+- **What it is:** **Menu › Hermes Instances › your instance › Restart Hermes**, and asked once when you leave Keys if a change needs it. It shows what's running; **Restart Now**, or **Wait for Them**.
+- **Good to know:** cut-off replies carry on afterwards; background helpers and commands are stopped; messages sent during the restart need sending again.
+- **Checked:** tests with Hermes' own restart code (stubbed). No real restart has been made with it yet.
+
+## Drawn, not started: App Lock and private projects (your request, 2026-12-28)
+- **Your choices:** App Lock uses Face ID or your iPhone passcode, like a banking app. Private projects have their own PIN, reached by holding **Projects** in the side menu a bit longer than usual (animation and a buzz). Drawings in `docs/designs/next/`, not committed.
+
 ## Built, waiting for your phone check: Projects (your request, 2026-12-27; drawing approved 2026-12-28; spec: `docs/projects.md`)
 - **What it is:** press and hold a chat › **Add to Project**. Home then shows project cards; each project has its chats, tasks and files, a Needs You card, New Chat in This Project, and Send Project (Mail, Notes, Drive). For Notion or Google Sheets, ask an agent that has them connected.
 - **Your choice:** agents are told the project's name and goal in any chat that's in a project (only for messages sent from Lekora, not from other apps).
@@ -51,7 +75,6 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 - **To check on your phone:** add a chat to a new project; open it from Home; New Chat in This Project and ask "what project is this?"; Send Project to Notes.
 
 ## Asked for, not started (2026-12-27)
-- **Keys:** Hermes' keys on the phone behind a PIN and Face ID, plus your own (drawings in `docs/designs/next/`, not committed).
 - **Dropped:** group voice. **GPT-Live is hidden** unless the instance has an OpenAI key (your OK, 2026-12-27).
 
 ## Built, partly checked on your phone: AIML API as a model provider (your ask, 2026-12-26; spec: `docs/model-picker.md`)

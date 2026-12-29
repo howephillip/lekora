@@ -1,7 +1,7 @@
 """The ``lekora`` command: Lekora's tools for any agent (docs/agent-command.md).
 
 Hermes only gives a plugin's tools to the agent the plugin runs in, so every other agent reaches
-Lekora's artifacts and file sending by running this command with its own terminal tool. Hermes
+Lekora's artifacts, file sending and project files by running this command with its own terminal tool. Hermes
 tells every command which chat it came from (``HERMES_SESSION_PLATFORM`` / ``HERMES_SESSION_CHAT_ID``);
 the command passes that, with the request, to the running Lekora on this machine (127.0.0.1, with
 the token Lekora wrote for it), which does exactly what the matching tool does.
@@ -41,7 +41,7 @@ def _content(args: argparse.Namespace) -> Optional[str]:
 
 
 def _parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="lekora", description="Lekora's tools, in a Lekora chat: artifacts and files.")
+    p = argparse.ArgumentParser(prog="lekora", description="Lekora's tools, in a Lekora chat: artifacts, files and project files.")
     p.add_argument("--bridge", help=argparse.SUPPRESS)
     sub = p.add_subparsers(dest="command", required=True)
 
@@ -49,6 +49,10 @@ def _parser() -> argparse.ArgumentParser:
     send.add_argument("path")
     send.add_argument("--caption")
     send.add_argument("--name")
+
+    files = sub.add_parser("project-files", help="List or read the files and documents of this chat's project.")
+    files.add_argument("file", nargs="?", help="A name, title, file_id or artifact_id; leave out to list.")
+    files.add_argument("--offset", type=int, help="Carry on from the last answer's next_offset.")
 
     art = sub.add_parser("artifact", help="Artifacts: cards the user opens, edits and shares.")
     acts = art.add_subparsers(dest="action", required=True)
@@ -89,6 +93,11 @@ def request_for(args: argparse.Namespace) -> tuple[str, dict]:
     if args.command == "send-file":
         path = str(Path(args.path).expanduser().resolve())
         return "lekora_send_file", {k: v for k, v in (("path", path), ("caption", args.caption), ("name", args.name)) if v}
+    if args.command == "project-files":
+        data = {"file": args.file} if args.file else {}
+        if args.offset is not None:
+            data["offset"] = args.offset
+        return "lekora_project_files", data
     if args.action == "create":
         data = {"title": args.title, "kind": args.kind, "content": _content(args)}
         if args.language:
@@ -150,7 +159,10 @@ def main(argv: Optional[list[str]] = None, env: Optional[dict] = None) -> int:
         return _fail(str(exc))
     answer = call(bridge, {"tool": tool, "args": data, "chat_id": chat_id,
                            "profile": env.get("HERMES_SESSION_PROFILE", "")})
-    print(json.dumps(answer, ensure_ascii=False))
+    try:
+        print(json.dumps(answer, ensure_ascii=False))
+    except UnicodeEncodeError:  # a console that can't show every character (some Windows ones)
+        print(json.dumps(answer))
     return 0 if answer.get("success") else 1
 
 

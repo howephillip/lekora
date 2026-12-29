@@ -44,6 +44,23 @@ public final class GatewayClient: ObservableObject {
     @Published public private(set) var hasVault = false
     /// Counts `vault.changed`.
     @Published private(set) var vaultChanges = 0
+    /// The plugin can manage API keys (`hello.ack`, docs/keys.md).
+    @Published public private(set) var hasKeys = false
+    /// Counts `keys.changed`.
+    @Published private(set) var keysChanges = 0
+    /// This run of Hermes, when it can be restarted from the app (`hello.ack`, docs/restart.md); else nil.
+    @Published private(set) var hermesBoot: String?
+    /// The run being restarted, until another one says hello.
+    @Published private(set) var restartingFrom: String?
+    /// It was asked to wait for what's running: "Restart Now" can still stop that.
+    @Published private(set) var restartWaiting = false
+    /// Gone for minutes since a restart: someone has to look at the computer.
+    @Published private(set) var restartOverdue = false
+    /// A change waits for a restart: asked about once, on leaving Keys.
+    var restartWanted = false
+    /// How long it may be gone before that's said.
+    var restartPatience: TimeInterval = 180
+    private var restartWatch: Task<Void, Never>?
     /// Agents whose older messages are being fetched right now.
     @Published public private(set) var loadingOlder: Set<String> = []
     /// True while the chat is on screen with the app in front: new messages count as read.
@@ -476,7 +493,8 @@ public final class GatewayClient: ObservableObject {
             }
             guard let wsTask = openConnection else { return false }
             do {
-                let done = try await uploadFile(at: source, name: file.name, mime: file.mime, to: message.profileId, progress: { [weak self] value in
+                let done = try await uploadFile(at: source, name: file.name, mime: file.mime, to: message.profileId,
+                                                copyOf: file.copyOf, progress: { [weak self] value in
                     self?.uploadProgress[message.id] = (Double(index) + value) / Double(total)
                 }, wanted: { [weak self] in self?.isOnlyHere(message.id) == true })
                 change(message.id) {
@@ -1769,6 +1787,8 @@ public final class GatewayClient: ObservableObject {
             if let allowed = ack.continuity_allowed { continuityAllowed = allowed }
             fillsInTimes = ack.message_times == true
             hasVault = ack.vault == true
+            hasKeys = ack.keys == true
+            restartArrived(ack)
             agentActivity = [:]
             let activeName = activeProfile?.name ?? ack.profiles.first?.name ?? "Hermes Agent"
             state = .connected(instanceName: ack.instance_name, profileName: activeName)
@@ -1825,6 +1845,7 @@ public final class GatewayClient: ObservableObject {
 
         forgetLocally()
         delivery.deleteEverything(instanceId: host.instanceId)  // the user was asked (docs/message-delivery.md)
+        ProjectUploads.shared.forget(instanceId: host.instanceId)  // what was still on its way into a project
         if outcome == .hostUnreachable {
             state = .error("This iPhone forgot \(host.instanceName), but couldn't reach it to remove this iPhone from its list. On the machine Hermes runs on, `hermes lekora devices` can revoke it.")
         }
@@ -1944,6 +1965,10 @@ public final class GatewayClient: ObservableObject {
         hostTracksRead = false
         statusUpdates = [:]
         hasVault = false
+        hasKeys = false
+        hermesBoot = nil
+        endRestart()
+        restartWanted = false
         projects = nil
         activeProfileId = "default"
         setupDraft = nil
@@ -2193,7 +2218,8 @@ public final class GatewayClient: ObservableObject {
         public let turnedOn: ProfileData?
     }
 
-    private func request<T: Codable, R: Codable>(type: String, profileId: String? = nil, data: T,
+    /// Sent now or not at all: nothing here is queued, logged or written down (Keys relies on that, Views/Keys).
+    func request<T: Codable, R: Codable>(type: String, profileId: String? = nil, data: T,
                                                  reply: R.Type, timeout: Double) async throws -> R {
         guard case .connected = state, let wsTask = webSocketTask, let instanceId = savedHost?.instanceId else {
             throw HostError(code: "DISCONNECTED", reason: "Not connected to the Hermes instance.")
@@ -2315,7 +2341,13 @@ public final class GatewayClient: ObservableObject {
         var message = OutgoingMessage(instanceId: instanceId, profileId: chat,
                                       text: text.trimmingCharacters(in: .whitespacesAndNewlines))
         do {
-            for file in files { message.files.append(try delivery.keep(file.url, name: file.name, mime: file.mime, for: message)) }
+            for file in files {
+                var kept = try delivery.keep(file.url, name: file.name, mime: file.mime, for: message)
+                // On the instance already (a project's file): it goes by its id. The copy is only for Try Again.
+                kept.uploaded = file.uploaded
+                kept.copyOf = file.copyOf
+                message.files.append(kept)
+            }
         } catch {
             delivery.deleteFiles(of: message)
             throw error
@@ -2456,7 +2488,7 @@ public final class GatewayClient: ObservableObject {
 
     /// Sends a file on the phone to the instance in pieces; it's then ready to go with a
     /// message. A copy is kept so it shows straight away in the chat.
-    public func uploadFile(at source: URL, name: String, mime: String, to profileId: String,
+    public func uploadFile(at source: URL, name: String, mime: String, to profileId: String, copyOf: String? = nil,
                            progress: @escaping (Double) -> Void = { _ in },
                            wanted: @escaping () -> Bool = { true }) async throws -> ChatFile {
         uploadsRunning += 1
@@ -2466,7 +2498,7 @@ public final class GatewayClient: ObservableObject {
             throw HostError(code: "FILE_TOO_LARGE", reason: "Files can be up to 100 MB.")
         }
         let begun = try await request(type: "file.upload.begin", profileId: profileId,
-                                      data: FileUploadBeginData(name: name, mime: mime, size: size),
+                                      data: FileUploadBeginData(name: name, mime: mime, size: size, copy_of: copyOf),
                                       reply: FileUploadBeginResult.self, timeout: 20)
         let handle = try FileHandle(forReadingFrom: source)
         defer { try? handle.close() }
@@ -2949,6 +2981,85 @@ public final class GatewayClient: ObservableObject {
         try await assignChat("current", in: profileId, to: projectId)
     }
 
+    // MARK: Adding your own files (docs/projects.md)
+
+    /// Uploads that arrived but weren't confirmed as added to their project.
+    private var unaddedUploads: [String: ChatFile] = [:]
+
+    /// Stopped for good (`shutDown`): nothing more goes through it.
+    var isRetired: Bool { isShutDown }
+
+    /// Uploads a file on the phone and adds it to the project. `replacing`: an added file of the project that this
+    /// one takes the place of (an edited text file). The upload is kept by `default`, which can't be deleted.
+    /// Trying again with the same `url` after a lost answer asks about the same upload, so it isn't added twice;
+    /// a file whose words changed needs a new `url`. `wanted` false: it stops, and isn't added. `uploaded` says
+    /// the file's id once it's on the computer, before it's asked to join the project.
+    @discardableResult
+    public func addProjectFile(at url: URL, name: String, mime: String, to projectId: String, replacing: String? = nil,
+                               progress: @escaping (Double) -> Void = { _ in },
+                               wanted: @escaping () -> Bool = { true },
+                               uploaded: (String) -> Void = { _ in }) async throws -> ProjectFile {
+        let key = [savedHost?.instanceId ?? "", projectId, url.path].joined(separator: "\n")
+        let socket = webSocketTask
+        do {
+            let sent: ChatFile
+            if let earlier = unaddedUploads[key] {
+                sent = earlier
+                progress(1)
+            } else {
+                sent = try await uploadFile(at: url, name: name, mime: mime, to: "default", progress: progress,
+                                            wanted: { !Task.isCancelled && wanted() })
+                unaddedUploads[key] = sent
+            }
+            uploaded(sent.file_id)
+            guard wanted() else {
+                unaddedUploads[key] = nil
+                throw CancellationError()
+            }
+            do {
+                let added = try await request(type: "projects.files.add",
+                                              data: ProjectFileAddData(project_id: projectId, file_id: sent.file_id,
+                                                                       replaces: replacing),
+                                              reply: ProjectFileAddResult.self, timeout: 20).file
+                unaddedUploads[key] = nil
+                return added
+            } catch let error as HostError where error.code != "DISCONNECTED" && error.code != "TIMEOUT" {
+                unaddedUploads[key] = nil  // refused: next time it goes up afresh
+                throw error
+            }
+        } catch let error as HostError {
+            // The connection may be dead without iOS knowing.
+            if error.code == "TIMEOUT" { checkConnection(patience: uploadPingTimeout) }
+            throw error
+        } catch {
+            guard [NSURLErrorDomain, NSPOSIXErrorDomain].contains((error as NSError).domain) else { throw error }
+            if let socket { dropConnection(socket) }  // the connection's fault, not the file's
+            throw HostError(code: "DISCONNECTED", reason: "The connection to the Hermes instance was lost.")
+        }
+    }
+
+    /// Takes an added file off the project; the file itself stays on the Hermes machine.
+    public func removeProjectFile(_ fileId: String, from projectId: String) async throws {
+        _ = try await request(type: "projects.files.remove", data: ProjectFileRef(project_id: projectId, file_id: fileId),
+                              reply: ProjectFileRef.self, timeout: 20)
+    }
+
+    /// A project's file as an attachment for a chat's message bar, with its own copy in the temporary folder.
+    public func projectAttachment(for file: ProjectFile) async throws -> LKPendingAttachment {
+        let chatFile = file.file
+        let source = try await fileURL(for: chatFile)
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Attachments/\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let last = file.name.replacingOccurrences(of: "/", with: "_")
+        let target = folder.appendingPathComponent(["", ".", ".."].contains(last) ? "file" : last)
+        try FileManager.default.copyItem(at: source, to: target)
+        var item = LKPendingAttachment(url: target, name: file.name, mime: file.mime, size: file.size)
+        // Any agent's message can name a file a project lists (added, or sent in its chats): it goes by its id.
+        item.uploaded = chatFile
+        return item
+    }
+
     // MARK: - Artifacts (docs/artifacts.md)
 
     /// The newest version of each artifact the instance told this phone about (open viewers reload).
@@ -3406,6 +3517,8 @@ public final class GatewayClient: ObservableObject {
             if let name = envelope.data.user_name { userName = name }
         case "vault.changed":
             vaultChanges += 1  // the Vault screen reads its list again, if it's open
+        case "keys.changed":
+            keysChanges += 1  // likewise the Keys screen
         case "groups.changed":
             guard let envelope = try? decoder.decode(Envelope<GroupsListData>.self, from: data) else { return }
             applyGroups(envelope.data.groups)
@@ -3594,6 +3707,85 @@ public final class GatewayClient: ObservableObject {
         let result = try await request(type: "instance.rename", profileId: nil, data: InstanceRenameData(name: name),
                                        reply: InstanceNameData.self, timeout: 10)
         applyInstanceName(result.instance_name)
+    }
+
+    // MARK: - Restarting Hermes (docs/restart.md)
+
+    /// What's running; nil when it can't be asked.
+    func restartStatus() async -> HermesRestartReply? {
+        try? await request(type: "hermes.restart.status", profileId: nil, data: [String: String](),
+                           reply: HermesRestartReply.self, timeout: 5)
+    }
+
+    /// Asks Hermes to restart, once what's running is done, or `now`. While one waits, only `now` asks again.
+    /// It's back when a hello names another run.
+    func restartHermes(now: Bool = false) async throws {
+        guard let boot = hermesBoot, isOnline else {
+            throw HostError(code: "DISCONNECTED", reason: "Not connected to the Hermes instance.")
+        }
+        let pending = restartingFrom != nil
+        guard !pending || (now && restartWaiting) else { return }
+        restartWanted = false
+        if pending { restartWaiting = false } else { beginRestart(boot, waiting: !now) }
+        do {
+            let reply = try await request(type: "hermes.restart", profileId: nil,
+                                          data: HermesRestartData(boot: boot, now: now ? true : nil),
+                                          reply: HermesRestartReply.self, timeout: 15)
+            // No: it has restarted since `boot`.
+            if !reply.restarting { endRestart() }
+            else if reply.busy == 0 { restartWaiting = false }
+        } catch {
+            // Dropped before the answer: the next hello says whether it took.
+            if (error as? HostError)?.code == "DISCONNECTED" { return }
+            if pending { restartWaiting = restartingFrom != nil } else { endRestart() }  // the first one still waits
+            throw error
+        }
+    }
+
+    /// The question after leaving Keys: true once for a change that waits, where a restart can be asked for.
+    func takeRestartQuestion() -> Bool {
+        guard restartWanted, hermesBoot != nil, restartingFrom == nil, isOnline else { return false }
+        restartWanted = false
+        return true
+    }
+
+    private func restartArrived(_ ack: HelloAckData) {
+        let boot = ack.restart == true ? ack.boot : nil
+        if let boot, let old = hermesBoot, boot != old { restartWanted = false }  // restarted since the change
+        hermesBoot = boot
+        if ack.restarting == true, let boot {
+            if restartingFrom == nil { beginRestart(boot, waiting: true) }  // asked for elsewhere
+            restartOverdue = false
+        } else {
+            endRestart()  // back, or it was never asked
+        }
+    }
+
+    private func beginRestart(_ boot: String, waiting: Bool) {
+        restartingFrom = boot
+        restartWaiting = waiting
+        restartOverdue = false
+        restartWatch?.cancel()
+        restartWatch = Task { [weak self] in
+            var lost: Date?
+            while !Task.isCancelled {
+                guard let self, self.restartingFrom != nil else { return }
+                // Connected, Hermes is only waiting for its agents (up to half an hour): not overdue.
+                if self.isOnline { lost = nil } else if lost == nil { lost = Date() }
+                let overdue = lost.map { Date().timeIntervalSince($0) >= self.restartPatience } ?? false
+                if overdue != self.restartOverdue { self.restartOverdue = overdue }
+                let pause = min(max(self.restartPatience / 4, 0.02), 2)
+                try? await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000))
+            }
+        }
+    }
+
+    private func endRestart() {
+        restartWatch?.cancel()
+        restartWatch = nil
+        if restartingFrom != nil { restartingFrom = nil }
+        if restartOverdue { restartOverdue = false }
+        if restartWaiting { restartWaiting = false }
     }
 
     // MARK: - Your name (docs/your-name.md)

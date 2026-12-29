@@ -101,6 +101,122 @@ final class FakeHost: @unchecked Sendable {
         send(type: type + ".result", id: id, data: reply, profileId: profile, on: connection)
     }
 
+    /// Restarting Hermes (docs/restart.md). `restartBoot`: this run of it; nil: it can't be restarted from the app.
+    var restartBoot: String?
+    var restartPending = false
+    var restartBusy = 0
+    var restartBackground = 0
+    /// The error `hermes.restart` answers with.
+    var restartRefusal: String?
+
+    /// Keys (docs/keys.md, protocol.md §34). `hasKeys`: `hello.ack` says `keys: true`.
+    var hasKeys = false
+    /// The names Hermes lists, set or not.
+    struct KeyListed {
+        var name: String
+        var label: String
+        var group = "tools"
+        var url: String? = nil
+        var oneAgent = false
+    }
+    var keysListed: [KeyListed] = []
+    /// What each agent's `.env` holds: name → agent → value.
+    var keysSaved: [String: [String: String]] = [:]
+    var keysUnreadable: [String] = []
+    /// Refuses the next keys request with this (code, reason).
+    var keysRefusal: (code: String, reason: String)?
+    /// Agents a change can't write, and those that need a restart after one.
+    var keysFail: [String] = []
+    var keysRestart: [String] = []
+    /// What the computer makes of a name, by the name asked: (name, title, matched service's name and label).
+    /// One that isn't here is answered as it was typed. `keysCheckDelay` holds that name's answer back.
+    var keysChecks: [String: (name: String, title: String, match: (name: String, label: String)?)] = [:]
+    var keysCheckDelay: [String: Double] = [:]
+    /// What each key of your own was called, and where it was put.
+    var keysLabels: [String: String] = [:]
+    var keysOwnGroups: [String: String] = [:]
+    /// The category the computer suggests, by the name asked. None: a plugin from before categories.
+    var keysGroups: [String: String] = [:]
+
+    /// A key as the plugin describes it: never its value.
+    private func keyEntry(_ name: String) -> [String: Any] {
+        let listed = keysListed.first { $0.name == name }
+            ?? KeyListed(name: name, label: keysLabels[name] ?? name, group: keysOwnGroups[name] ?? "own")
+        let saved = keysSaved[name] ?? [:]
+        let agents = profiles.compactMap { $0["profile_id"] }.filter { !keysUnreadable.contains($0) }
+        let entries: [[String: Any]] = agents.compactMap { agent in
+            guard let value = saved[agent] else { return nil }
+            var entry: [String: Any] = ["profile_id": agent]
+            if value.count >= 12 { entry["last4"] = String(value.suffix(4)) }
+            return entry
+        }
+        var key: [String: Any] = ["name": name, "label": listed.label, "group": listed.group, "one_agent": listed.oneAgent,
+                                  "same": Set(saved.values).count <= 1, "agents": entries]
+        if let url = listed.url { key["url"] = url }
+        if !keysListed.contains(where: { $0.name == name }) { key["own"] = true }
+        return key
+    }
+
+    private func answerKeys(_ type: String, _ data: [String: Any], id: String?, on connection: NWConnection) {
+        if let refusal = keysRefusal {
+            keysRefusal = nil
+            send(error: refusal.code, reason: refusal.reason, id: id, on: connection, close: false)
+            return
+        }
+        let name = data["name"] as? String ?? ""
+        let asked = data["agents"] as? [String] ?? []
+        var done: [String] = []
+        var failed: [[String: String]] = []
+        switch type {
+        case "keys.check":
+            let label = data["label"] as? String ?? ""
+            let answer = keysChecks[label]
+            var reply: [String: Any] = ["label": label, "name": answer?.name ?? KeysText.derivedName(label),
+                                        "title": answer?.title ?? label]
+            if let match = answer?.match { reply["match"] = ["name": match.name, "label": match.label] }
+            if let group = keysGroups[label] { reply["group"] = group }
+            queue.asyncAfter(deadline: .now() + (keysCheckDelay[label] ?? 0)) { [weak self] in
+                self?.send(type: "keys.check.result", id: id, data: reply, on: connection)
+            }
+            return
+        case "keys.list":
+            let own = keysSaved.keys.filter { name in !keysListed.contains { $0.name == name } }.sorted()
+            send(type: "keys.list.result", id: id,
+                 data: ["keys": (keysListed.map(\.name) + own).map(keyEntry), "unreadable": keysUnreadable], on: connection)
+            return
+        case "keys.set", "keys.remove", "keys.share":
+            let held = keysSaved[name]?.values.first
+            if type == "keys.share" && held == nil {
+                send(error: "NOT_FOUND", reason: "No agent has that key.", id: id, on: connection, close: false)
+                return
+            }
+            if type == "keys.remove" && !asked.contains(where: { keysSaved[name]?[$0] != nil }) {
+                send(error: "NOT_FOUND", reason: "That key isn't there any more.", id: id, on: connection, close: false)
+                return
+            }
+            for agent in asked {
+                if keysFail.contains(agent) {
+                    failed.append(["profile_id": agent, "reason": "Couldn't save it for this agent."])
+                } else if type == "keys.set" {
+                    if let label = data["label"] as? String { keysLabels[name] = label }
+                    if let group = data["group"] as? String { keysOwnGroups[name] = group }
+                    keysSaved[name, default: [:]][agent] = data["value"] as? String ?? ""
+                    done.append(agent)
+                } else if type == "keys.share" {
+                    keysSaved[name, default: [:]][agent] = held
+                    done.append(agent)
+                } else if keysSaved[name]?.removeValue(forKey: agent) != nil {
+                    done.append(agent)
+                }
+            }
+        default:
+            return
+        }
+        var reply: [String: Any] = ["key": keyEntry(name), "failed": failed, "restart": done.filter(keysRestart.contains)]
+        reply[type == "keys.remove" ? "removed" : "changed"] = done
+        send(type: type + ".result", id: id, data: reply, on: connection)
+    }
+
     /// A plugin that knows AIML API (false: an older one, which answers as before).
     var aimlapi = true
 
@@ -216,6 +332,11 @@ final class FakeHost: @unchecked Sendable {
     var newChatSession: String?
     /// `chats.list` is refused (a phone that can't learn which chat an agent is on).
     var refusesChatsList = false
+    /// False acts like a plugin from before the user could add files to a project (and its documents).
+    var canAddFiles = true
+    /// The next `projects.files.add` is done, but the connection breaks before the answer.
+    var breaksAfterAddingFile = false
+    var projectDocuments: [String: [[String: Any]]] = [:]
 
     func announceProjectsChanged() { push(type: "projects.changed", data: [:]) }
 
@@ -273,8 +394,53 @@ final class FakeHost: @unchecked Sendable {
                 return chat
             }
             let pid = kept[i]["project_id"] as? String ?? ""
-            reply(["project": projectSummary(kept[i]), "chats": found, "tasks": projectTasks(kept[i]),
-                   "files": projectFiles[pid] ?? [], "needs": projectNeeds[pid] ?? []])
+            var detail: [String: Any] = ["project": projectSummary(kept[i]), "chats": found, "tasks": projectTasks(kept[i]),
+                                         "files": projectFiles[pid] ?? [], "needs": projectNeeds[pid] ?? []]
+            if canAddFiles {
+                detail["can_add_files"] = true
+                detail["documents"] = projectDocuments[pid] ?? []
+            }
+            reply(detail)
+        case "projects.files.add":
+            guard canAddFiles else { return refuse("INVALID_MESSAGE", "Unknown message type: \(type)") }
+            guard index() != nil, let pid = data["project_id"] as? String else {
+                return refuse("UNKNOWN_PROJECT", "That project isn't there any more.")
+            }
+            guard let fileId = data["file_id"] as? String, var file = storedFiles[fileId]?.meta else {
+                return refuse("UNKNOWN_FILE", "That file isn't here")
+            }
+            var files = projectFiles[pid] ?? []
+            if let old = data["replaces"] as? String {
+                let added = { (id: String) in files.contains { $0["file_id"] as? String == id && $0["added"] as? Bool == true } }
+                guard added(old) || added(fileId) else { return refuse("UNKNOWN_FILE", "That file isn't in this project.") }
+                files.removeAll { $0["file_id"] as? String == old }
+            }
+            file["added"] = true
+            file["at"] = 1_800_000_000.0
+            files.removeAll { $0["file_id"] as? String == fileId }
+            files.insert(file, at: 0)
+            projectFiles[pid] = files
+            if breaksAfterAddingFile {
+                breaksAfterAddingFile = false
+                connection.cancel()
+                return
+            }
+            reply(["project_id": pid, "file": file])
+            changed()
+        case "projects.files.remove":
+            guard canAddFiles else { return refuse("INVALID_MESSAGE", "Unknown message type: \(type)") }
+            guard index() != nil, let pid = data["project_id"] as? String else {
+                return refuse("UNKNOWN_PROJECT", "That project isn't there any more.")
+            }
+            let fileId = data["file_id"] as? String ?? ""
+            var files = projectFiles[pid] ?? []
+            guard files.contains(where: { $0["file_id"] as? String == fileId && $0["added"] as? Bool == true }) else {
+                return refuse("UNKNOWN_FILE", "That file isn't in this project.")
+            }
+            files.removeAll { $0["file_id"] as? String == fileId }
+            projectFiles[pid] = files
+            reply(["project_id": pid, "file_id": fileId])
+            changed()
         case "projects.create":
             let name = data["name"] as? String ?? ""
             guard !name.isEmpty, name.count <= 60 else { return refuse("INVALID_REQUEST", "Give the project a name.") }
@@ -1356,6 +1522,12 @@ final class FakeHost: @unchecked Sendable {
             if let continuityAllowed { ack["continuity_allowed"] = continuityAllowed }
             if let agentsChanging { ack["profile_op_running"] = agentsChanging }
             if hasVault { ack["vault"] = true }
+            if hasKeys { ack["keys"] = true }
+            if let restartBoot {
+                ack["restart"] = true
+                ack["boot"] = restartBoot
+                if restartPending { ack["restarting"] = true }
+            }
             send(type: "hello.ack", id: id, data: ack, on: connection)
             for (sent, event) in replay.enumerated() {
                 if let cutsReplayAfter, sent == cutsReplayAfter {
@@ -1585,6 +1757,22 @@ final class FakeHost: @unchecked Sendable {
             send(type: "live.stop.result", id: id, data: ["stopped": true], on: connection)
         case "vault.list", "vault.reveal", "vault.save", "vault.remove", "vault.check.dismiss":
             answerVault(message["type"] as? String ?? "", data, id: id, on: connection)
+        case "hermes.restart.status":
+            send(type: "hermes.restart.status.result", id: id,
+                 data: ["busy": restartBusy, "background": restartBackground, "restarting": restartPending], on: connection)
+
+        case "hermes.restart":
+            if let code = restartRefusal {
+                send(error: code, reason: "Refused.", id: id, on: connection, close: false)
+                return
+            }
+            // Another run than the phone named: that restart is done.
+            restartPending = data["boot"] as? String == restartBoot
+            send(type: "hermes.restart.result", id: id,
+                 data: ["restarting": restartPending, "busy": restartBusy], on: connection)
+
+        case "keys.check", "keys.list", "keys.set", "keys.remove", "keys.share":
+            answerKeys(message["type"] as? String ?? "", data, id: id, on: connection)
 
         case "mcp.all":
             send(type: "mcp.all.result", id: id, data: ["servers": mcpServers], on: connection)
@@ -1942,7 +2130,7 @@ final class FakeHost: @unchecked Sendable {
                  on: connection)
 
         case "projects.list", "projects.get", "projects.create", "projects.update", "projects.delete",
-             "projects.assign", "projects.task":
+             "projects.assign", "projects.task", "projects.files.add", "projects.files.remove":
             answerProjects(message["type"] as? String ?? "", data, id: id, on: connection)
 
         case "chat.history":

@@ -136,10 +136,11 @@ CREATE TABLE IF NOT EXISTS groups (
 );
 """
 
-# Projects (docs/projects.md): a name, an emoji and a goal; which chats and Board tasks are in them.
+# Projects (docs/projects.md): a name, an emoji and a goal; which chats and Board tasks are in them, and
+# the files the user added.
 # A chat is in at most one project. ``session_id`` is the chat's Hermes conversation now; ``earlier_json``
 # the ids it had before Hermes compressed it (its older messages are tagged with those). A project's
-# ``profile_id`` is the agent it was started from; its task rows carry the same.
+# ``profile_id`` is the agent it was started from; its task and added-file rows carry the same.
 PROJECTS = """
 CREATE TABLE IF NOT EXISTS projects (
     project_id  TEXT PRIMARY KEY,
@@ -168,6 +169,36 @@ CREATE TABLE IF NOT EXISTS project_tasks (
     task_id     TEXT NOT NULL,
     added_at    REAL NOT NULL,
     PRIMARY KEY (instance_id, project_id, board, task_id)
+);
+CREATE TABLE IF NOT EXISTS project_files (
+    instance_id TEXT NOT NULL,
+    profile_id  TEXT NOT NULL,
+    project_id  TEXT NOT NULL,
+    file_id     TEXT NOT NULL,
+    added_at    REAL NOT NULL,
+    PRIMARY KEY (instance_id, project_id, file_id)
+);
+-- Files taken off a project: not listed for it, even when sent in one of its chats, until added again.
+CREATE TABLE IF NOT EXISTS project_files_removed (
+    instance_id TEXT NOT NULL,
+    profile_id  TEXT NOT NULL,
+    project_id  TEXT NOT NULL,
+    file_id     TEXT NOT NULL,
+    removed_at  REAL NOT NULL,
+    PRIMARY KEY (instance_id, project_id, file_id)
+);
+"""
+
+# What each agent's own keys are called (docs/keys.md): the words the user typed, never a value.
+KEY_LABELS = """
+CREATE TABLE IF NOT EXISTS key_labels (
+    instance_id TEXT NOT NULL,
+    profile_id  TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    label       TEXT NOT NULL,
+    group_name  TEXT,
+    updated_at  REAL NOT NULL,
+    PRIMARY KEY (instance_id, profile_id, name)
 );
 """
 
@@ -297,6 +328,7 @@ class Store:
             self._db.executescript(GROUPS)
             self._db.executescript(MCP_ORIGINS)
             self._db.executescript(PROJECTS)
+            self._db.executescript(KEY_LABELS)
             # The version last shown as a card (changes made outside the tools get one too).
             columns = {r[1] for r in self._db.execute("PRAGMA table_info(artifacts)")}
             if "announced" not in columns:
@@ -874,6 +906,25 @@ class Store:
                                  [(f, self.instance_id) for f in file_ids])
             self._db.commit()
 
+    def files_still_named(self, profile_id: str) -> list[dict]:
+        """This agent's files that another agent's (or a group's) message still carries."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM files WHERE instance_id = ? AND profile_id = ? AND file_id IN ("
+                " SELECT json_extract(f.value, '$.file_id') FROM events, json_each(events.payload_json, '$.files') AS f"
+                " WHERE events.instance_id = ? AND events.profile_id != ? AND events.event_type = 'chat.message'"
+                " UNION SELECT json_extract(f.value, '$.file_id') FROM events,"
+                " json_each(events.payload_json, '$.spoken') AS f"
+                " WHERE events.instance_id = ? AND events.profile_id != ? AND events.event_type = 'chat.message')",
+                (self.instance_id, profile_id) * 3).fetchall()
+        return [dict(r) for r in rows]
+
+    def move_file(self, file_id: str, profile_id: str) -> None:
+        with self._lock:
+            self._db.execute("UPDATE files SET profile_id = ? WHERE file_id = ? AND instance_id = ?",
+                             (profile_id, file_id, self.instance_id))
+            self._db.commit()
+
     def delete_profile_files(self, profile_id: str) -> None:
         with self._lock:
             self._db.execute("DELETE FROM files WHERE instance_id = ? AND profile_id = ?",
@@ -894,15 +945,40 @@ class Store:
             self._db.execute(
                 "DELETE FROM app_settings WHERE instance_id = ? AND profile_id = ?",
                 (self.instance_id, profile_id))
-            for table in ("artifacts", "artifact_versions", "artifact_page_state", "project_chats"):
+            for table in ("artifacts", "artifact_versions", "artifact_page_state", "project_chats", "key_labels"):
                 self._db.execute(f"DELETE FROM {table} WHERE instance_id = ? AND profile_id = ?",
                                  (self.instance_id, profile_id))
             # A project is every agent's: one started from this agent stays, as Default's.
-            for table in ("projects", "project_tasks"):
+            for table in ("projects", "project_tasks", "project_files", "project_files_removed"):
                 self._db.execute(f"UPDATE {table} SET profile_id = 'default' WHERE instance_id = ? AND profile_id = ?",
                                  (self.instance_id, profile_id))
             self._db.commit()
             return cur.rowcount
+
+    # ---- names of your own keys (docs/keys.md) ---------------------------------
+
+    def key_labels(self) -> list[dict]:
+        """``[{profile_id, name, label, group}]``, the one saved last last."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT profile_id, name, label, group_name AS \"group\" FROM key_labels WHERE instance_id = ?"
+                " ORDER BY updated_at, rowid",
+                (self.instance_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def put_key_label(self, profile_id: str, name: str, label: str, group: Optional[str] = None) -> None:
+        with self._lock:
+            self._db.execute(
+                "INSERT OR REPLACE INTO key_labels (instance_id, profile_id, name, label, group_name, updated_at)"
+                " VALUES (?,?,?,?,?,?)",
+                (self.instance_id, profile_id, name, label, group, self._clock().timestamp()))
+            self._db.commit()
+
+    def remove_key_label(self, profile_id: str, name: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM key_labels WHERE instance_id = ? AND profile_id = ? AND name = ?",
+                             (self.instance_id, profile_id, name))
+            self._db.commit()
 
     # ---- projects (docs/projects.md) ------------------------------------------
 
@@ -940,7 +1016,7 @@ class Store:
     def delete_project(self, project_id: str) -> None:
         """Only the grouping: chats, tasks and files stay."""
         with self._lock:
-            for table in ("projects", "project_chats", "project_tasks"):
+            for table in ("projects", "project_chats", "project_tasks", "project_files", "project_files_removed"):
                 self._db.execute(f"DELETE FROM {table} WHERE instance_id = ? AND project_id = ?",
                                  (self.instance_id, project_id))
             self._db.commit()
@@ -999,6 +1075,85 @@ class Store:
                 (self.instance_id, project_id, board, task_id))
             self._db.commit()
             return cur.rowcount > 0
+
+    def project_files(self, project_id: Optional[str] = None) -> list[dict]:
+        """``[{project_id, file_id, added_at}]``: the files the user added, of one project or all,
+        newest first."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT project_id, file_id, added_at FROM project_files WHERE instance_id = ?"
+                " AND (? IS NULL OR project_id = ?) ORDER BY added_at DESC, rowid DESC",
+                (self.instance_id, project_id, project_id)).fetchall()
+        return [dict(r) for r in rows]
+
+    def add_project_file(self, profile_id: str, project_id: str, file_id: str) -> None:
+        with self._lock:
+            self._db.execute(
+                "INSERT OR IGNORE INTO project_files (instance_id, profile_id, project_id, file_id, added_at)"
+                " VALUES (?,?,?,?,?)",
+                (self.instance_id, profile_id, project_id, file_id, self._clock().timestamp()))
+            self._db.execute(
+                "DELETE FROM project_files_removed WHERE instance_id = ? AND project_id = ? AND file_id = ?",
+                (self.instance_id, project_id, file_id))
+            self._db.commit()
+
+    def removed_project_files(self) -> set[tuple[str, str]]:
+        """``{(project_id, file_id)}``: the files taken off a project and not added again."""
+        with self._lock:
+            rows = self._db.execute("SELECT project_id, file_id FROM project_files_removed WHERE instance_id = ?",
+                                    (self.instance_id,)).fetchall()
+        return {(r["project_id"], r["file_id"]) for r in rows}
+
+    def remove_project_file(self, project_id: str, file_id: str) -> bool:
+        with self._lock:
+            cur = self._db.execute(
+                "DELETE FROM project_files WHERE instance_id = ? AND project_id = ? AND file_id = ?",
+                (self.instance_id, project_id, file_id))
+            if cur.rowcount > 0:
+                self._db.execute(
+                    "INSERT OR REPLACE INTO project_files_removed (instance_id, profile_id, project_id, file_id,"
+                    " removed_at) SELECT instance_id, profile_id, project_id, ?, ? FROM projects"
+                    " WHERE instance_id = ? AND project_id = ?",
+                    (file_id, self._clock().timestamp(), self.instance_id, project_id))
+            self._db.commit()
+            return cur.rowcount > 0
+
+    def file_messages(self, file_id: str) -> list[dict]:
+        """``[{profile_id, created_at, session}]``: the messages this file was sent with (voice notes
+        aside)."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT profile_id, created_at, json_extract(payload_json, '$.session') AS session FROM events"
+                " WHERE instance_id = ? AND event_type = 'chat.message' AND instr(payload_json, ?) > 0"
+                " AND json_extract(payload_json, '$.voice') IS NULL AND EXISTS (SELECT 1 FROM"
+                " json_each(events.payload_json, '$.files') AS f WHERE json_extract(f.value, '$.file_id') = ?)",
+                (self.instance_id, file_id, file_id)).fetchall()
+        return [dict(r) for r in rows]
+
+    def is_project_file(self, file_id: str) -> bool:
+        """Whether the user added this file to any project."""
+        with self._lock:
+            return self._db.execute("SELECT 1 FROM project_files WHERE instance_id = ? AND file_id = ? LIMIT 1",
+                                    (self.instance_id, file_id)).fetchone() is not None
+
+    def project_artifact_cards(self, profile_id: str, sessions: list[str]) -> list[dict]:
+        """``[{seq, created_at, artifact_id, session}]``: this agent's artifact cards that belong to one
+        of ``sessions`` or to none saved (older ones, placed by time), oldest first. Only cards of the
+        agent's own work there: the user's edits and changes made outside its tools land in whatever chat
+        it is on, so they don't count."""
+        marks = ",".join("?" for _ in sessions)
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT seq, created_at, json_extract(payload_json, '$.artifact.artifact_id') AS artifact_id,"
+                " json_extract(payload_json, '$.session') AS session"
+                " FROM events WHERE instance_id = ? AND profile_id = ? AND event_type = 'chat.message'"
+                " AND json_extract(payload_json, '$.artifact.artifact_id') IS NOT NULL"
+                " AND COALESCE(json_extract(payload_json, '$.artifact.action'), '') != 'edited'"
+                " AND json_extract(payload_json, '$.artifact.outside') IS NULL"
+                " AND (json_extract(payload_json, '$.session') IS NULL"
+                f" OR json_extract(payload_json, '$.session') IN ({marks})) ORDER BY seq",
+                (self.instance_id, profile_id, *sessions)).fetchall()
+        return [dict(r) for r in rows]
 
     def project_events(self, profile_id: str, sessions: list[str]) -> list[Event]:
         """This agent's messages that carry files, a hand-off or a waiting card, and belong to one of

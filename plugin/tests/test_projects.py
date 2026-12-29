@@ -45,7 +45,8 @@ class World:
         self.repinned: list[tuple] = []
         gw.projects = Projects(store, gw.chats, profiles=lambda: AGENTS, boards=self.boards,
                                changed=gw.publish_projects_changed, starts_fresh=lambda pid: pid in self.fresh,
-                               repin=lambda pid, sid, note: self.repinned.append((pid, sid, note)))
+                               repin=lambda pid, sid, note: self.repinned.append((pid, sid, note)),
+                               path_of=gw.files.path_of)
         self.ws = None
 
     async def ask(self, type_, data=None):
@@ -296,8 +297,9 @@ async def test_files_are_those_sent_in_the_projects_chats(world, fgw):
     await fgw.publish_files("assistant", [elsewhere])  # in a chat that isn't in the project
     files = (await world.get(shed))["files"]
     assert [f["name"] for f in files] == ["Cut list.pdf", "plan.txt"], "newest first; a voice note isn't a file"
-    assert files[1] == {**plan, "profile_id": "coder", "session_id": "c-now", "at": files[1]["at"]}
-    assert isinstance(files[1]["at"], int)
+    assert files[1] == {**plan, "profile_id": "coder", "session_id": "c-now", "at": files[1]["at"], "added": False,
+                        "by_user": True}
+    assert isinstance(files[1]["at"], int) and "by_user" not in files[0], "the agent's own"
     await ws.close()
 
 

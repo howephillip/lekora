@@ -335,6 +335,40 @@ final class ProjectsTests: XCTestCase {
         XCTAssertFalse(ProjectSummaryItem.wantsWords(.airDrop), "everything else gets the text file")
     }
 
+    func testDocumentsAreSentAsFilesNamedAfterThem() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("docs-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = try ProjectSharing.documentsFolder(in: root)
+
+        func file(_ title: String, _ kind: String = "markdown", language: String? = nil,
+                  content: String = "words") throws -> String {
+            let document = ArtifactDetail(artifact_id: "a", title: title, kind: kind, language: language, version: 2,
+                                          shown_version: 2, content: content, versions: [])
+            let url = try ProjectSharing.documentFile(document, in: folder)
+            XCTAssertEqual(url.deletingLastPathComponent().lastPathComponent, folder.lastPathComponent, "never elsewhere")
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), content)
+            return url.lastPathComponent
+        }
+
+        XCTAssertEqual(try file("Cut list"), "Cut list.md")
+        XCTAssertEqual(try file("Cut list", content: "other words"), "Cut list 2.md", "the first one isn't written over")
+        XCTAssertEqual(try file("cut LIST"), "cut LIST 3.md")
+        XCTAssertEqual(try file("Cut list", "html"), "Cut list.html")
+        XCTAssertEqual(try file("notes.md"), "notes.md", "the ending isn't doubled")
+        XCTAssertEqual(try file("Build", "code", language: "dockerfile"), "Dockerfile")
+        XCTAssertEqual(try file("Run", "code", language: "dockerfile"), "Dockerfile 2")
+        XCTAssertEqual(try file("../Shed: 8/10"), "-Shed- 8-10.md")
+        XCTAssertEqual(try file(".env"), "env.md", "not hidden")
+        XCTAssertEqual(try file("Two\nlines"), "Two lines.md")
+        XCTAssertEqual(try file("   "), "Artifact.md")
+        let long = try file(String(repeating: "👨‍👩‍👧‍👦", count: 80))
+        XCTAssertLessThan(long.utf8.count, 255)
+        XCTAssertTrue(long.hasSuffix(".md"))
+
+        _ = try ProjectSharing.documentsFolder(in: root)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [], "emptied for each send")
+    }
+
     func testOneEmojiForAnIcon() {
         XCTAssertEqual(ProjectText.emoji(in: "🛠️"), "🛠️")
         XCTAssertEqual(ProjectText.emoji(in: "📁✈️"), "✈️", "the newest one")

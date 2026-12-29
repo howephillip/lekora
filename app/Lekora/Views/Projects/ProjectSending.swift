@@ -4,10 +4,11 @@ import LinkPresentation
 import UniformTypeIdentifiers
 #endif
 
-/// Send Project… (docs/projects.md): a readable summary and the project's files, through the iPhone's share sheet.
+/// Send Project… (docs/projects.md): a readable summary and the project's files and documents, through the iPhone's
+/// share sheet.
 enum ProjectSharing {
     /// The summary, in plain words that read well in a mail or a note. Chats go by their titles only (never
-    /// by their last message), and files that couldn't be fetched (`missing`) aren't listed.
+    /// by their last message), and files and documents that couldn't be fetched (`missing`) aren't listed.
     static func summary(of detail: ProjectDetail, without missing: Set<String> = [], agentName: (String) -> String) -> String {
         let project = detail.project
         var lines = [project.icon + " " + project.name]
@@ -29,6 +30,12 @@ enum ProjectSharing {
                 lines.append("- \(title)\(who)")
             }
         }
+        let documents = (detail.documents ?? []).filter { !missing.contains($0.id) }
+        if !documents.isEmpty {
+            lines.append("")
+            lines.append("Documents")
+            lines += documents.map { "- \($0.title) (\(agentName($0.profile_id)))" }
+        }
         let files = detail.files.filter { !missing.contains($0.file_id) }
         if !files.isEmpty {
             lines.append("")
@@ -45,6 +52,39 @@ enum ProjectSharing {
         case "blocked": return "Needs you"
         default: return "Up next"
         }
+    }
+
+    /// Where the documents being sent are written; emptied for each send.
+    static func documentsFolder(in folder: URL = FileManager.default.temporaryDirectory) throws -> URL {
+        let into = folder.appendingPathComponent("SentProjectDocuments", isDirectory: true)
+        try? FileManager.default.removeItem(at: into)
+        try FileManager.default.createDirectory(at: into, withIntermediateDirectories: true)
+        return into
+    }
+
+    /// A document's latest content as a file named after it; a second one of the same name gets a number.
+    static func documentFile(_ document: ArtifactDetail, in folder: URL) throws -> URL {
+        // No line breaks, and no leading dot (a hidden file, which many apps leave out).
+        let title = document.title.components(separatedBy: CharacterSet.controlCharacters.union(.newlines))
+            .joined(separator: " ")
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".").union(.whitespaces))
+        let name = ArtifactRendering.fileName(title: title, kind: document.kind, language: document.language)
+        let ext = (name as NSString).pathExtension
+        var stem = (name as NSString).deletingPathExtension
+        // A file name has 255 bytes: a long title of emoji would not fit.
+        while stem.utf8.count > 200 { stem.removeLast() }
+        let end = ext.isEmpty ? "" : "." + ext
+        // "Plan" and "plan" count as the same: many computers the files end up on can't hold both.
+        let taken = Set(try FileManager.default.contentsOfDirectory(atPath: folder.path).map { $0.lowercased() })
+        var file = stem + end
+        var number = 2
+        while taken.contains(file.lowercased()) {
+            file = "\(stem) \(number)" + end
+            number += 1
+        }
+        let url = folder.appendingPathComponent(file)
+        try Data(document.content.utf8).write(to: url, options: .atomic)
+        return url
     }
 
     /// The summary as a file for the apps that only take files, named after the project.

@@ -92,6 +92,9 @@ public struct WalkingSkeletonPingView: View {
     @State private var choosingPhotos = false
     @State private var choosingFiles = false
     @State private var takingPhoto = false
+    /// "From Project" (docs/projects.md): the projects it's offered for, and its sheet.
+    @State private var projectsWithFiles: Set<String> = []
+    @State private var pickingFromProject: ProjectFilesRequest?
     /// A message that hasn't reached the instance, about to be deleted: asked first.
     @State private var deletingUnsent: String?
     @State private var attachmentProblem: String?
@@ -509,6 +512,8 @@ public struct WalkingSkeletonPingView: View {
                 .ignoresSafeArea()
             }
             #endif
+            .modifier(FromProject(gateway: gateway, projectId: shownProject?.id, offered: $projectsWithFiles,
+                                  request: $pickingFromProject, attach: addAttachment(_:for:)))
             .fileViewer($openedFiles)
             .letsGo(of: $openingFile, elsewhere: elsewhere, chat: gateway.activeProfileId)
             .alert("Can't attach that", isPresented: Binding(get: { attachmentProblem != nil },
@@ -1002,6 +1007,12 @@ public struct WalkingSkeletonPingView: View {
             }
             #endif
             Button("Choose Files", systemImage: "folder") { choosingFiles = true }
+            if let project = shownProject, projectsWithFiles.contains(project.id) {
+                Button("From Project", systemImage: "doc.on.doc") {
+                    pickingFromProject = ProjectFilesRequest(chat: gateway.activeProfileId, projectId: project.id,
+                                                             room: GatewayClient.maxFilesPerMessage - attachments.count)
+                }
+            }
         } label: {
             Image(systemName: "plus")
                 .font(.system(size: 18, weight: .semibold))
