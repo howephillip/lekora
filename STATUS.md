@@ -49,6 +49,7 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 - **On a weak signal:** uploads wait and resume, can be cancelled, and survive the app being closed; typed notes are kept.
 - **Good to know:** a copy is taken (later changes in Drive don't follow); Google's own Docs and Sheets may need saving as PDF or Word first (not tried).
 - **To check on your phone:** add a file from Drive or Dropbox; make a text file; ask an agent about it; ask a second agent about the first one's document card; From Project in a chat.
+- **Where it is:** on your iPhone and Hermes (2026-12-28). Plugin tests 1453 pass, app tests 864; real-Hermes tests pass on your machine for files and Keys (throwaway copy).
 
 ## Built, waiting for your phone check: Keys (your request, 2026-12-28; spec: `docs/keys.md`)
 - **What it is:** **Keys** in the side menu, locked like the Vault (Face ID or iPhone passcode). Which of Hermes' keys are set; add, replace, remove, and your own. A saved key is never shown again, only its last 4 characters.
@@ -57,11 +58,13 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 - **What it changes on Hermes** (your OK): that key in the agent's `.env`, and Hermes' own copies in `auth.json` and `config.yaml`, using Hermes' own writer, backed up first.
 - **Good to know:** old and removed keys stay in those backups on your Hermes computer, so if one has leaked, cancel it at its provider. Keys that open a whole password manager are never listed or shared.
 - **To check on your phone:** open Keys; add a made-up one (say `test thing`), ask two agents whether they can see it from their command line, then remove it.
+- **Where it is:** on your iPhone and Hermes (2026-12-28). Plugin tests 1453 pass, app tests 864; real-Hermes tests pass on your machine for files and Keys (throwaway copy).
 
 ## Built, waiting for your phone check: Restart Hermes from the app (your request, 2026-12-28; spec: `docs/restart.md`)
 - **What it is:** **Menu › Hermes Instances › your instance › Restart Hermes**, and asked once when you leave Keys if a change needs it. It shows what's running; **Restart Now**, or **Wait for Them**.
 - **Good to know:** cut-off replies carry on afterwards; background helpers and commands are stopped; messages sent during the restart need sending again.
 - **Checked:** tests with Hermes' own restart code (stubbed). No real restart has been made with it yet.
+- **Where it is:** on your iPhone and Hermes (2026-12-28). Plugin tests 1453 pass, app tests 864; real-Hermes tests pass on your machine for files and Keys (throwaway copy).
 
 ## Drawn, not started: App Lock and private projects (your request, 2026-12-28)
 - **Your choices:** App Lock uses Face ID or your iPhone passcode, like a banking app. Private projects have their own PIN, reached by holding **Projects** in the side menu a bit longer than usual (animation and a buzz). Drawings in `docs/designs/next/`, not committed.
