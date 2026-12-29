@@ -164,3 +164,13 @@ def test_revoke_from_another_connection_is_seen(db_path, clock):
     finally:
         gateway_store.close()
         cli_store.close()
+
+
+def test_privates_row_never_says_when_it_was_written(store):
+    """docs/private.md: its time would show when Private was last opened."""
+    pins = store.pin_storage()
+    pins.save("inst", {"grants": {}})
+    pins.save("inst", {})                                    # the second write is an update
+    store.set_app_setting("ted", "voice", {"a": 1})
+    rows = dict(store._db.execute("SELECT profile_id, updated_at FROM app_settings").fetchall())
+    assert rows["_private"] is None and rows["ted"]

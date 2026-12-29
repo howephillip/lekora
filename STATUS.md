@@ -1,6 +1,6 @@
 # STATUS
 
-_Last updated: 2026-12-28_
+_Last updated: 2026-12-29_
 
 README rewritten around real situations (2026-12-11): eight scenarios (morning brief and cron jobs, safe automation, planning with groups and artifacts, delegation and the Board, voice, cost and OpenRouter, skills and MCP, offline/Tailscale) with 59 screenshots from `tools/demo_host.py` (a fake Hermes with made-up agents; it now also fakes cron jobs, helpers, groups, skills, MCP and analytics).
 
@@ -20,6 +20,26 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 > **Handoff checked (2026-12-24, new session):** plugin 596 pass, app 306 pass; your instance is up and its plugin files match `main` exactly. Real-Hermes tests: 45 pass. The five approved exceptions that were missing from AGENTS.md (short replies; call model; skills switch; MCP servers; continuing chats) are now in it, at your OK.
 
 **Weekly phone refresh (2026-12-25):** Lekora stops opening on your phone 7 days after it was signed. It's now signed again and installed by itself every Monday and Thursday at 8 PM (Claude's Scheduled list, "Refresh Lekora on my iPhone"; it runs `tools/refresh_phone.sh`, which builds what's on `main`). The Mac has to be awake with the Claude app open, and the iPhone near it. Twice a week, so one missed run doesn't lock you out. If it ever says there's no account while Xcode shows you signed in: quit Xcode, open it again, then sign out and back in (Xcode › Settings › Apple Accounts). That fixed it on 2026-12-27.
+
+## Built, not yet on your phone or Hermes: private projects (your request, 2026-12-28; spec: `docs/private.md`)
+- **What it is:** a project you create as private, kept out of sight of the rest of Lekora. Its chats, files, jobs and calls exist only inside **Private**.
+- **The way in:** in the side menu, **press and hold Projects** (about a second and a half), then tap **Private**. Nothing on screen says it's there.
+- **The lock:** a 6-digit private PIN (not your iPhone's code; Face ID never opens it) plus a key your iPhones keep for you, through iCloud Keychain. It locks when you leave the app.
+- **The key:** a new one is held on that one iPhone ("pending") until Hermes has taken it, and only then goes to iCloud Keychain, so a lost reply or two phones setting up at once can't lose it. It sits in a Keychain group of its own, so it can stay readable after the app is renamed.
+- **What you can do there:** talk with your agents, with their personality and memory; they can search and read the web. Add files, photos, or a copy of an ordinary chat. Run jobs now or on a schedule. Talk or dictate (the iPhone itself does the speech). Have an agent propose a phone call: nothing is dialled until you tap the card.
+- **What you can't:** make an existing project private, or a private one ordinary. Agents there have no commands, files, other agents, Board or Hermes cron, and no slash command except `/stop`.
+- **Protected from:** Lekora's other screens and search, Hermes' own chats and logs, and someone holding your phone. On your Hermes computer it is stored encrypted.
+- **Not protected from:**
+  - anyone who controls your Hermes computer;
+  - the AI model company, the web search, and for calls the calling service and phone company: they receive what's said. Your agents' memory service receives what you ask, to look things up;
+  - someone who has both the stored file and the phone key and tries every PIN;
+  - the files still show how much is kept and when it changed.
+- **Know before you use it:** if no iPhone of yours has the phone key any more, what's private is gone. If you forget the PIN, pairing again with a new code from the computer lets you start over, which **erases everything private**. After Hermes restarts, private jobs wait until you open Private. Calls use Fish Audio, cost money on your Fish account, and are set up inside Private (`docs/private-calls.md`). Replies read aloud play even with the ringer on silent.
+- **Checked:** plugin tests 2095 pass (106 skipped); app tests 1009 pass; a signed iPhone build succeeds (nothing installed). The real-Hermes tests pass on this Mac, except one older Board check (a due date on a task, which this Mac's older Hermes refuses). On a copy of your server's Hermes, the end-to-end private test passed 64 of 64 checks, with stand-ins for the AI model, memory, web and calling services. Hermes' security check says safe.
+- **Not tried:** anything on your phone, a real AI model or memory service from a private chat, or a real phone call.
+- **Known issue, not fixed:** on a Hermes that runs on a Mac, if Lekora starts listening again without Hermes itself restarting, phones are refused until Hermes is restarted fully.
+- **One wording for you to settle:** the private-chat rule in `AGENTS.md` says nothing is added to your message. The model also gets, with your message, what memory recalled, the project's name and goal, and the files in that project; none of it appears in the chat.
+- **To check on your phone** (after updating the app and the plugin): hold Projects, open Private, choose a PIN. Make a private project, ask an agent something, then look on Home, All Chats and search: nothing should show. Leave the app and come back: it asks for the PIN again. Add a file and ask about it. Try Talk. Run a job. Then check your ordinary chats still work as before.
 
 ## Waiting for your phone check: voice replies are per chat (your report, 2026-12-28)
 - **What was wrong:** turning voice on in one chat also made the agent's other chats answer out loud.
@@ -88,9 +108,6 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 - **Good to know:** a call, and anything already playing, carries on behind the lock, as with the screen off. The lock screen then has End Call or Stop buttons that need no Face ID.
 - **Checked:** app tests and on screen in the simulator against a pretend Hermes. "Use Passcode" can only be checked on a real iPhone. On your iPhone (2026-12-28).
 - **To check on your phone:** turn it on; leave and come back; try Use Passcode; look at the app switcher.
-
-## Drawn: App Lock and private projects (your request, 2026-12-28)
-- **Your choices:** App Lock uses Face ID or your iPhone passcode, like a banking app. Private projects have their own PIN, reached by holding **Projects** in the side menu a bit longer than usual (animation and a buzz). Drawings in `docs/designs/next/`, not committed.
 
 ## Built, waiting for your phone check: Projects (your request, 2026-12-27; drawing approved 2026-12-28; spec: `docs/projects.md`)
 - **What it is:** press and hold a chat › **Add to Project**. Home then shows project cards; each project has its chats, tasks and files, a Needs You card, New Chat in This Project, and Send Project (Mail, Notes, Drive). For Notion or Google Sheets, ask an agent that has them connected.

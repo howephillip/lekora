@@ -26,12 +26,20 @@ targets:
         UIBackgroundModes: [audio]
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
-        NSSpeechRecognitionUsageDescription: In hands-free conversations, Lekora turns what you say into text on this iPhone, so your agent can answer sooner.
-        NSMicrophoneUsageDescription: Lekora uses the microphone to record voice notes and for hands-free conversations with your agents.
+        NSSpeechRecognitionUsageDescription: Lekora turns what you say into text on this iPhone, when you talk with or dictate to your agents.
+        NSMicrophoneUsageDescription: Lekora uses the microphone to record voice notes and to let you talk with your agents.
         NSFaceIDUsageDescription: Lekora uses Face ID to unlock the app when App Lock is on, and to open your Vault and Keys.
         NSCameraUsageDescription: Lekora uses the camera to scan the pairing QR code on your Hermes computer, and to take photos you send to your agents.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
+        LKPrivateKeyGroup: $(AppIdentifierPrefix)lekora.private-keys
+    entitlements:
+      path: Lekora/Lekora.entitlements
+      properties:
+        # The app's own group first, so everything else in the Keychain stays where it has always been.
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)
+          - $(AppIdentifierPrefix)lekora.private-keys
     settings:
       base:
         PRODUCT_NAME: Lekora

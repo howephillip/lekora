@@ -3,6 +3,7 @@ right chat, and an app that keeps one chat per agent sees only the main one."""
 
 import asyncio
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -216,7 +217,8 @@ async def test_interleaved_replies_stay_in_their_own_chats(world):
     for key, text in ((A, "for a"), (B, "for b"), ("ted", "for main")):
         await new.send("chat.send", {"text": text}, "ted", key)
     assert await until(lambda: len(world.given) == 3)
-    assert [(g.key, g.text) for g in world.given] == [(A, "for a"), (B, "for b"), ("ted", "for main")]
+    # Each chat gets its own; different chats needn't arrive in send order (see the next test).
+    assert sorted((g.key, g.text) for g in world.given) == sorted([(A, "for a"), (B, "for b"), ("ted", "for main")])
     await new.frames()
     live = LiveReplies(lambda: world.gw)
     one = await live.send(A, "A1 ▉", True)
@@ -240,6 +242,26 @@ async def test_interleaved_replies_stay_in_their_own_chats(world):
     for key, text in ((A, "A1 A2"), (B, "B1 B2 B3"), ("ted", "M1")):
         assert world.store.events_for_chat(key)[-1].payload["text"] == text
     assert live.open_count == 0
+
+
+async def test_one_chats_messages_reach_the_agent_in_send_order(world):
+    """A hand-over that is slow to get ready isn't overtaken in its own chat, and holds up no other chat."""
+    new = await phone(world)
+    release, asked = threading.Event(), []
+
+    def note(key):
+        asked.append(key)
+        if asked == [A]:
+            release.wait(5)
+    world.gw.projects.note = note
+    await new.send("chat.send", {"text": "one"}, "ted", A)
+    assert await until(lambda: asked == [A])
+    await new.send("chat.send", {"text": "two"}, "ted", A)
+    await new.send("chat.send", {"text": "elsewhere"}, "ted", B)
+    assert await until(lambda: [(g.key, g.text) for g in world.given] == [(B, "elsewhere")])
+    release.set()
+    assert await until(lambda: len(world.given) == 3)
+    assert [g.text for g in world.given if g.key == A] == ["one", "two"]
 
 
 async def test_bad_chat_ids(world):

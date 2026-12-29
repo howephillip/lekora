@@ -268,6 +268,19 @@ def machine_name() -> str:
     name = socket.gethostname().split(".")[0].strip()
     return name or "Hermes"
 
+class _PinStorage:
+    """private_pin.PinStorage, in ``app_settings`` (profile "_private": no agent's)."""
+
+    def __init__(self, store: "Store") -> None:
+        self._store = store
+
+    def load(self, instance_id: str) -> dict:
+        return self._store.get_app_setting("_private", "pin") or {}
+
+    def save(self, instance_id: str, state: dict) -> None:
+        self._store.set_app_setting("_private", "pin", state)
+
+
 class TokenInvalid(Exception):
     """Pairing token unknown or already used (wire code TOKEN_INVALID)."""
 
@@ -924,12 +937,19 @@ class Store:
 
     def set_app_setting(self, profile_id: str, key: str, value: Any) -> None:
         with self._lock:
+            # No time on Private's row: it would say when Private was last opened (docs/private.md).
+            at = None if profile_id == "_private" else _iso(self._clock())
             self._db.execute(
                 "INSERT INTO app_settings (instance_id, profile_id, key, value_json, updated_at) VALUES (?,?,?,?,?)"
                 " ON CONFLICT (instance_id, profile_id, key) DO UPDATE SET value_json = excluded.value_json,"
                 " updated_at = excluded.updated_at",
-                (self.instance_id, profile_id, key, json.dumps(value), _iso(self._clock())))
+                (self.instance_id, profile_id, key, json.dumps(value), at))
             self._db.commit()
+
+    def pin_storage(self) -> "_PinStorage":
+        """Where the private PIN's wrong-try count, wait and reset grants are kept (private_pin.py). Never
+        the PIN or anything made from it."""
+        return _PinStorage(self)
 
     def delete_app_settings(self, profile_id: str) -> None:
         """An agent's, and its chats'."""

@@ -173,11 +173,16 @@ public struct LKVoiceBubble: View {
 /// recording (a ring fills meanwhile), so a stray tap does nothing; then let go and talk.
 public struct LKFieldMicButton: View {
     public static let holdDuration: Double = 0.5
+    private let label: String
+    private let hint: String
     private let action: () -> Void
     @State private var fill: CGFloat = 0
     @State private var presses = 0
 
-    public init(action: @escaping () -> Void) {
+    public init(label: String = "Record voice note", hint: String = "Hold briefly to start recording",
+                action: @escaping () -> Void) {
+        self.label = label
+        self.hint = hint
         self.action = action
     }
 
@@ -206,8 +211,8 @@ public struct LKFieldMicButton: View {
             }
         }
         .sensoryFeedback(.selection, trigger: presses)
-        .accessibilityLabel("Record voice note")
-        .accessibilityHint("Hold briefly to start recording")
+        .accessibilityLabel(label)
+        .accessibilityHint(hint)
         .accessibilityAction { action() }
         .padding(-6)  // and no more room than it had
     }

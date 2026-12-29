@@ -11,6 +11,20 @@ enum LKLinks {
     }
 }
 
+extension EnvironmentValues {
+    /// Set in Private (`privateSurface`): what's shown can't be selected or shared, and a copy stays on this
+    /// iPhone for a minute.
+    @Entry var lkPrivateText = false
+}
+
+extension View {
+    /// Selectable, except in Private.
+    @ViewBuilder
+    func lkSelectable(unless isPrivate: Bool) -> some View {
+        if isPrivate { textSelection(.disabled) } else { textSelection(.enabled) }
+    }
+}
+
 /// One chat bubble. The user's sit on the right in the accent colour; the agent's on the
 /// left on an inset surface. Bubbles are content, so they are solid, not glass.
 public struct LKMessageBubble: View {
@@ -32,8 +46,12 @@ public struct LKMessageBubble: View {
     private let text: String
     private let sender: Sender
     private let delivery: Delivery
+    /// Set: the long-press menu also offers Read Aloud (private chats).
+    private let readAloud: (() -> Void)?
 
-    public init(_ text: String, from sender: Sender, delivery: Delivery = .delivered) {
+    public init(_ text: String, from sender: Sender, delivery: Delivery = .delivered,
+                readAloud: (() -> Void)? = nil) {
+        self.readAloud = readAloud
         self.text = text
         self.sender = sender
         self.delivery = delivery
@@ -81,7 +99,7 @@ public struct LKMessageBubble: View {
                     .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: LK.Radius.bubble, style: .continuous))
                     #if canImport(UIKit)
                     // What's shown, without Markdown marks (and not the typing cursor).
-                    .modifier(LKCopyMenu(isUser ? text : String(Self.markdown(text).characters)))
+                    .modifier(LKCopyMenu(isUser ? text : String(Self.markdown(text).characters), readAloud: readAloud))
                     #endif
                     .opacity(delivery == .sending ? 0.6 : 1)
 
@@ -316,6 +334,7 @@ public struct LKTypingDots: View {
 /// Hermes' own notices ("Gateway online…"): a quiet centered line, not a chat bubble.
 public struct LKSystemNotice: View {
     private let text: String
+    @Environment(\.lkPrivateText) private var isPrivate
 
     public init(_ text: String) {
         self.text = text
@@ -331,7 +350,7 @@ public struct LKSystemNotice: View {
             .multilineTextAlignment(.center)
             .lineLimit(8)
             .truncationMode(.tail)
-            .textSelection(.enabled)
+            .lkSelectable(unless: isPrivate)
             .padding(.horizontal, LK.Spacing.xl)
             .padding(.vertical, LK.Spacing.xs)
             .frame(maxWidth: .infinity)
@@ -388,12 +407,16 @@ public struct LKLeftwardPan: UIGestureRecognizerRepresentable {
 
 #if canImport(UIKit)
 /// Long-press a message for Copy and Select Text… (as in Messages). Voice notes copy what was said.
+/// In Private there's no Select Text or Share, and Copy doesn't reach the general clipboard's other devices.
 public struct LKCopyMenu: ViewModifier {
     let text: String?
     let copyLabel: String
+    let readAloud: (() -> Void)?
     @State private var selecting = false
+    @Environment(\.lkPrivateText) private var isPrivate
 
-    public init(_ text: String?, copyLabel: String = "Copy") {
+    public init(_ text: String?, copyLabel: String = "Copy", readAloud: (() -> Void)? = nil) {
+        self.readAloud = readAloud
         self.text = text?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.copyLabel = copyLabel
     }
@@ -402,13 +425,47 @@ public struct LKCopyMenu: ViewModifier {
         if let text, !text.isEmpty {
             content
                 .contextMenu {
-                    Button(copyLabel, systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
-                    Button("Select Text…", systemImage: "text.cursor") { selecting = true }
-                    ShareLink(item: text) { Label("Share…", systemImage: "square.and.arrow.up") }
+                    ForEach(Self.items(isPrivate: isPrivate, readsAloud: readAloud != nil), id: \.self) { item in
+                        switch item {
+                        case .copy:
+                            Button(copyLabel, systemImage: "doc.on.doc") { Self.copy(text, isPrivate: isPrivate) }
+                        case .select:
+                            Button("Select Text…", systemImage: "text.cursor") { selecting = true }
+                        case .readAloud:
+                            if let readAloud { Button("Read Aloud", systemImage: "speaker.wave.2", action: readAloud) }
+                        case .share:
+                            ShareLink(item: text) { Label("Share…", systemImage: "square.and.arrow.up") }
+                        }
+                    }
                 }
                 .sheet(isPresented: $selecting) { LKSelectTextView(text: text) }
         } else {
             content
+        }
+    }
+
+    enum Item {
+        case copy, select, readAloud, share
+    }
+
+    static func items(isPrivate: Bool, readsAloud: Bool) -> [Item] {
+        let all: [Item] = [.copy, .select, .readAloud, .share]
+        return all.filter { item in
+            switch item {
+            case .copy: return true
+            case .readAloud: return readsAloud
+            case .select, .share: return !isPrivate
+            }
+        }
+    }
+
+    /// Private: as a Vault copy, on this iPhone only and gone after a minute.
+    @MainActor
+    static func copy(_ text: String, isPrivate: Bool, to board: UIPasteboard = .general) {
+        if isPrivate {
+            VaultPasteboard(board: board).copy(text)
+        } else {
+            board.string = text
         }
     }
 }

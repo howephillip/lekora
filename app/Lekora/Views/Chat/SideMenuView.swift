@@ -15,6 +15,8 @@ struct SideMenuView: View {
     var openVault: (GatewayClient) -> Void = { _ in }
     var openKeys: (GatewayClient) -> Void = { _ in }
     var openProjects: (GatewayClient) -> Void = { _ in }
+    /// Private, by holding the Projects row (docs/private.md).
+    var openPrivate: (GatewayClient) -> Void = { _ in }
     /// The page on screen, marked in the menu.
     var current: Place = .home
 
@@ -204,7 +206,14 @@ struct SideMenuView: View {
         let id = client.savedHost?.instanceId
         // Not with a plugin from before projects (docs/projects.md).
         if client.projects != nil {
-            item("Projects", "folder.fill", LK.Palette.accent, selected: current == .projects(id)) { openProjects(client) }
+            if client.hasPrivate {
+                // A tap opens Projects as ever; a hold is the way into Private. Nothing shows that it's there.
+                row("Projects", "folder.fill", LK.Palette.accent, selected: current == .projects(id))
+                    .privateHold(onTap: { close(); openProjects(client) }, onPrivate: { close(); openPrivate(client) })
+                    .accessibilityAddTraits(current == .projects(id) ? .isSelected : [])
+            } else {
+                item("Projects", "folder.fill", LK.Palette.accent, selected: current == .projects(id)) { openProjects(client) }
+            }
         }
         item("Board", "square.stack.3d.up.fill", KanbanBoard.ocean, selected: current == .board(id)) { openBoard(client) }
         item("Cron Jobs", "calendar.badge.clock", LK.Palette.warm, selected: current == .schedules(id)) { openSchedules(client) }
@@ -235,35 +244,39 @@ struct SideMenuView: View {
             close()
             action()
         } label: {
-            HStack(spacing: LK.Spacing.md) {
-                Image(systemName: symbol)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(tint)
-                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)  // stays inside its circle
-                    .frame(width: 34, height: 34)
-                    .background(tint.opacity(0.16), in: Circle())
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(LK.Typography.body.weight(selected ? .semibold : .medium)).foregroundStyle(.primary)
-                    if let detail {
-                        Text(detail).font(LK.Typography.caption).foregroundStyle(.secondary).lineLimit(2)
-                    }
-                }
-                .multilineTextAlignment(.leading)
-                Spacer(minLength: 0)
-            }
-            .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // words stay whole
-            .padding(.horizontal, LK.Spacing.sm)
-            .padding(.vertical, 7)
-            .frame(minHeight: 48)
-            .background {
-                if selected { RoundedRectangle(cornerRadius: 16, style: .continuous).fill(LK.Palette.accent.opacity(0.18)) }
-            }
-            .contentShape(Rectangle())
+            row(title, symbol, tint, detail: detail, selected: selected)
         }
         .buttonStyle(.lkPressable)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+
+    private func row(_ title: String, _ symbol: String, _ tint: Color, detail: String? = nil, selected: Bool) -> some View {
+        HStack(spacing: LK.Spacing.md) {
+            Image(systemName: symbol)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(tint)
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge)  // stays inside its circle
+                .frame(width: 34, height: 34)
+                .background(tint.opacity(0.16), in: Circle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(LK.Typography.body.weight(selected ? .semibold : .medium)).foregroundStyle(.primary)
+                if let detail {
+                    Text(detail).font(LK.Typography.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+            }
+            .multilineTextAlignment(.leading)
+            Spacer(minLength: 0)
+        }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)  // words stay whole
+        .padding(.horizontal, LK.Spacing.sm)
+        .padding(.vertical, 7)
+        .frame(minHeight: 48)
+        .background {
+            if selected { RoundedRectangle(cornerRadius: 16, style: .continuous).fill(LK.Palette.accent.opacity(0.18)) }
+        }
+        .contentShape(Rectangle())
     }
 
     private func close() {

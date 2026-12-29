@@ -143,6 +143,9 @@ struct ProjectEditorSheet: View {
     @State private var busy = false
     @State private var problem: String?
     @FocusState private var focused: Bool
+    /// "Private" switched on (a new project only): Private opens from here and makes it.
+    @State private var isPrivate = false
+    @State private var privateRequest: PrivateRoomRequest?
 
     private var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -150,17 +153,31 @@ struct ProjectEditorSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: LK.Spacing.lg) {
+                    // Chosen before anything is typed, so the keyboard never learns a private name.
+                    if project == nil && gateway.hasPrivate {
+                        PrivateProjectChoice(isOn: $isPrivate)
+                    }
                     HStack(spacing: LK.Spacing.md) {
-                        TextField(ProjectText.defaultIcon, text: $icon)
-                            .multilineTextAlignment(.center)
-                            .font(.title2)
-                            .frame(width: 52, height: 52)
-                            .background(LK.Palette.accent.opacity(0.18), in: Circle())
-                            .onChange(of: icon) { _, new in
-                                let kept = ProjectText.emoji(in: new) ?? ""
-                                if kept != new { icon = kept }
-                            }
-                            .accessibilityLabel("Emoji")
+                        if isPrivate {
+                            // Private projects have no emoji.
+                            Image(systemName: "lock.fill")
+                                .font(.title2)
+                                .foregroundStyle(LK.Palette.accent)
+                                .frame(width: 52, height: 52)
+                                .background(LK.Palette.accent.opacity(0.18), in: Circle())
+                                .accessibilityHidden(true)
+                        } else {
+                            TextField(ProjectText.defaultIcon, text: $icon)
+                                .multilineTextAlignment(.center)
+                                .font(.title2)
+                                .frame(width: 52, height: 52)
+                                .background(LK.Palette.accent.opacity(0.18), in: Circle())
+                                .onChange(of: icon) { _, new in
+                                    let kept = ProjectText.emoji(in: new) ?? ""
+                                    if kept != new { icon = kept }
+                                }
+                                .accessibilityLabel("Emoji")
+                        }
                         TextField("Project name", text: $name)
                             .font(LK.Typography.title)
                             .focused($focused)
@@ -177,11 +194,20 @@ struct ProjectEditorSheet: View {
                         }
                 }
                 .padding(LK.Spacing.lg)
+                .privateTyping(isPrivate)
+                // A keyboard that is already up goes on suggesting and learning: it goes, and comes back private.
+                .onChange(of: isPrivate) {
+                    focused = false
+                    #if os(iOS)
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil,
+                                                    for: nil)
+                    #endif
+                }
             }
             .background(LK.Canvas.page.ignoresSafeArea())
             .lkBottomBar {
                 if let problem { LKNotice(.warning, problem) }
-                LKPrimaryButton(project == nil ? "Make Project" : "Save") { save() }
+                LKPrimaryButton(project != nil ? "Save" : isPrivate ? "Make Private Project" : "Make Project") { save() }
                     .disabled(trimmed.isEmpty || busy || !gateway.isOnline)
             }
             .navigationTitle(project == nil ? "New Project" : "Rename and Goal")
@@ -197,14 +223,34 @@ struct ProjectEditorSheet: View {
                     name = project.name
                     goal = project.goal
                 } else {
-                    focused = true
+                    // With a Private choice to make, the keyboard waits for a tap.
+                    focused = !gateway.hasPrivate
                 }
             }
         }
         .presentationDetents([.medium, .large])
+        // A private name half typed: not in the app switcher, and not there for whoever picks the phone up.
+        .privateLeaving(isPrivate && project == nil && privateRequest == nil) {
+            focused = false
+            name = ""
+            goal = ""
+            dismiss()
+        }
+        // Over this sheet, so it works however deep the sheet is; the sheet goes when Private closes.
+        .privateRoom($privateRequest, onDismiss: { dismiss() }, gateway: { _ in gateway })
     }
 
     private func save() {
+        if isPrivate && project == nil {
+            let wanted = PrivateNewProject(name: trimmed, goal: goal.trimmingCharacters(in: .whitespacesAndNewlines),
+                                           chat: chat)
+            // Nothing of a private project stays behind in this sheet.
+            focused = false
+            name = ""
+            goal = ""
+            privateRequest = PrivateRoomRequest(creating: wanted)
+            return
+        }
         busy = true
         problem = nil
         let emoji = icon.isEmpty ? ProjectText.defaultIcon : icon

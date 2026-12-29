@@ -305,6 +305,28 @@ final class MultipleChatsTests: XCTestCase {
         gateway.shutDown()
     }
 
+    /// Private asks by agent, which may only ever have had one of its other chats read.
+    func testTheAgentsVoiceIsKnownFromAnyOfItsChats() async throws {
+        host.voiceSettings = ["speak": "always", "engine": "hermes", "rate": 0.8, "style": "personality"]
+        host.chatSpeak[other] = "always"
+        let gateway = await connected(try savedStore())
+        await gateway.loadVoiceSettings(for: other)
+
+        let shared = try XCTUnwrap(gateway.voiceSettings["default"])
+        XCTAssertEqual(shared.engine, "hermes")
+        XCTAssertEqual(shared.rate, 0.8)
+        XCTAssertEqual(shared.speak, "off", "that switch was the other chat's")
+        XCTAssertEqual(shared.style, "tts")
+        XCTAssertEqual(gateway.voiceSettings[other]?.speak, "always")
+
+        // The main chat's own, once read, takes its place, and another chat doesn't switch it off again.
+        await gateway.loadVoiceSettings(for: "default")
+        XCTAssertEqual(gateway.voiceSettings["default"]?.speak, "always")
+        await gateway.loadVoiceSettings(for: other)
+        XCTAssertEqual(gateway.voiceSettings["default"]?.speak, "always")
+        gateway.shutDown()
+    }
+
     private var cacheStore: ChatCacheStore { ChatCacheStore(directory: cacheDir) }
 
     private func savedStore() throws -> InMemoryCredentialStore {

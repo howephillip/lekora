@@ -58,6 +58,8 @@ public final class GatewayClient: ObservableObject {
     @Published public private(set) var hasKeys = false
     /// Counts `keys.changed`.
     @Published private(set) var keysChanges = 0
+    /// The plugin keeps private projects (`hello.ack.private`, docs/private.md): only then is there a way in.
+    @Published public private(set) var hasPrivate = false
     /// This run of Hermes, when it can be restarted from the app (`hello.ack`, docs/restart.md); else nil.
     @Published private(set) var hermesBoot: String?
     /// The run being restarted, until another one says hello.
@@ -2192,6 +2194,7 @@ public final class GatewayClient: ObservableObject {
             fillsInTimes = ack.message_times == true
             hasVault = ack.vault == true
             hasKeys = ack.keys == true
+            hasPrivate = ack.private != nil
             restartArrived(ack)
             agentActivity = [:]
             let activeName = activeProfile?.name ?? ack.profiles.first?.name ?? "Hermes Agent"
@@ -2371,6 +2374,8 @@ public final class GatewayClient: ObservableObject {
         hostTracksRead = false
         statusUpdates = [:]
         hasVault = false
+        hasPrivate = false
+        privateStore?.connectionLost()
         hasKeys = false
         hermesBoot = nil
         endRestart()
@@ -2652,7 +2657,59 @@ public final class GatewayClient: ObservableObject {
             throw HostError(code: "UNKNOWN_CHAT", reason: "Send a message in this chat first.")
         }
         let envelope = addressed(type, for: profileId, instanceId: instanceId, data: data)
-        let raw: Data = try await withCheckedThrowingContinuation { continuation in
+        let raw = try await answer(to: envelope, on: wsTask, timeout: timeout)
+        return try JSONDecoder().decode(Envelope<R>.self, from: raw).data
+    }
+
+    // MARK: - Private (docs/private-chats-wire.md)
+
+    private var privateStore: PrivateClient?
+    /// This iPhone's keys for private chats: iCloud Keychain (tests set their own).
+    var privatePhoneKeys: any PrivatePhoneKeyStore = KeychainPrivatePhoneKeys()
+    /// Private requests on their way.
+    private var privateRequests: Set<String> = []
+
+    /// This instance's private side, held in memory only; made the first time it's asked for.
+    var privateClient: PrivateClient {
+        if let privateStore { return privateStore }
+        let made = PrivateClient(transport: GatewayPrivateTransport(self))
+        privateStore = made
+        return made
+    }
+
+    /// One `private.*` request. Like `request`: sent now or not at all, and nothing of it is kept or logged.
+    fileprivate func privateRequest<T: Codable, R: Codable>(type: String, data: T, reply: R.Type,
+                                                            timeout: Double) async throws -> R {
+        guard case .connected = state, let wsTask = webSocketTask, let instanceId = savedHost?.instanceId else {
+            throw PrivateError.disconnected
+        }
+        let envelope = Envelope(type: type, instance_id: instanceId, data: data)
+        privateRequests.insert(envelope.id)
+        defer { privateRequests.remove(envelope.id) }
+        let raw: Data
+        do {
+            raw = try await answer(to: envelope, on: wsTask, timeout: timeout)
+        } catch let error as HostError {
+            throw PrivateError(code: error.code, reason: error.reason)
+        } catch {
+            throw PrivateError.disconnected
+        }
+        // Never a decoding error's own words: they can quote what was read.
+        if (try? JSONDecoder().decode(EnvelopeHeader.self, from: raw))?.type == "error" {
+            guard let refusal = try? JSONDecoder().decode(Envelope<PrivateRefusal>.self, from: raw).data else {
+                throw PrivateError.badAnswer
+            }
+            throw PrivateError(code: refusal.code, reason: refusal.reason, waitSeconds: refusal.wait_seconds,
+                               triesLeft: refusal.tries_left)
+        }
+        guard let result = try? JSONDecoder().decode(Envelope<R>.self, from: raw) else { throw PrivateError.badAnswer }
+        return result.data
+    }
+
+    /// Sends the envelope and waits for the frame with its id.
+    private func answer<T: Codable>(to envelope: Envelope<T>, on wsTask: URLSessionWebSocketTask,
+                                    timeout: Double) async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
             pendingReplies[envelope.id] = continuation
             Task { [weak self] in
                 do {
@@ -2666,7 +2723,6 @@ public final class GatewayClient: ObservableObject {
                 self?.resolvePending(envelope.id, .failure(HostError(code: "TIMEOUT", reason: "Your Hermes instance didn't answer in time.")))
             }
         }
-        return try JSONDecoder().decode(Envelope<R>.self, from: raw).data
     }
 
     private func resolvePending(_ id: String, _ result: Result<Data, Error>) {
@@ -2680,6 +2736,7 @@ public final class GatewayClient: ObservableObject {
 
     // MARK: - Socket helpers
     private func openSocket(to url: URL, session: URLSession) -> URLSessionWebSocketTask {
+        privateStore?.connectionLost()  // a new connection starts locked
         let wsTask = session.webSocketTask(with: url)
         webSocketTask = wsTask
         wsTask.resume()
@@ -3861,6 +3918,14 @@ public final class GatewayClient: ObservableObject {
             voiceSettings[key] = shared
         }
         voiceSettings[chat] = settings
+        // Asked for by agent (Private): filled in from a chat, silent, until the main chat's own is read.
+        let agent = ChatKey.agent(of: chat)
+        if agent != chat, voiceSettings[agent] == nil {
+            var shared = settings
+            shared.speak = AgentVoiceSettings.standard.speak
+            shared.style = AgentVoiceSettings.standard.style
+            voiceSettings[agent] = shared
+        }
     }
 
     /// Saves a chat's voice settings on the instance (shown here straight away).
@@ -3917,7 +3982,8 @@ public final class GatewayClient: ObservableObject {
 
         // A reply (or error) to a pending request, e.g. profile.create.ack.
         if pendingReplies[header.id] != nil {
-            if header.type == "error", let envelope = try? decoder.decode(Envelope<ErrorData>.self, from: data) {
+            // Private reads its own refusals: they carry how long to wait and how many tries are left.
+            if header.type == "error", !privateRequests.contains(header.id), let envelope = try? decoder.decode(Envelope<ErrorData>.self, from: data) {
                 resolvePending(header.id, .failure(HostError(code: envelope.data.code, reason: envelope.data.reason)))
             } else {
                 resolvePending(header.id, .success(data))
@@ -3927,6 +3993,12 @@ public final class GatewayClient: ObservableObject {
 
         // Each computer has its own connection: anything addressed to another one is ignored.
         if let from = header.instance_id, let host = savedHost, from != host.instanceId { return }
+
+        // Private keeps to itself: nothing of it reaches the timeline, the cache or the lists (docs/private.md).
+        if header.type.hasPrefix("private.") {
+            privateStore?.receive(data)
+            return
+        }
 
         switch header.type {
         case "voice.reply":
@@ -4165,6 +4237,7 @@ public final class GatewayClient: ObservableObject {
 
     private func handleDisconnection() {
         connectedVia = nil
+        privateStore?.connectionLost()
         failPendingReplies()
         agentActivity = [:]
         liveChats = liveChats.mapValues(Self.atRest)
@@ -4180,6 +4253,7 @@ public final class GatewayClient: ObservableObject {
     }
 
     private func closeSocket() {
+        privateStore?.connectionLost()
         failPendingReplies()
         heartbeatTimer?.invalidate()
         webSocketTask?.cancel(with: .normalClosure, reason: nil)
@@ -4351,4 +4425,28 @@ public struct AgentActivity: Equatable {
 public struct NewChatWouldStopWork: LocalizedError {
     public init() {}
     public var errorDescription: String? { "The agent is still working. A new chat stops what it's doing." }
+}
+
+/// How Private's requests leave the phone. It holds the client weakly: Private doesn't keep a computer alive.
+@MainActor
+private final class GatewayPrivateTransport: PrivateTransport {
+    private weak var gateway: GatewayClient?
+
+    init(_ gateway: GatewayClient) { self.gateway = gateway }
+
+    var instanceId: String? { gateway?.savedHost?.instanceId }
+    var phoneKeys: any PrivatePhoneKeyStore { gateway?.privatePhoneKeys ?? InMemoryPrivatePhoneKeys() }
+
+    func sendPrivate<T: Codable, R: Codable>(type: String, data: T, reply: R.Type, timeout: Double) async throws -> R {
+        guard let gateway else { throw PrivateError.disconnected }
+        return try await gateway.privateRequest(type: type, data: data, reply: reply, timeout: timeout)
+    }
+}
+
+/// A `private.*` refusal.
+private struct PrivateRefusal: Codable {
+    let code: String
+    let reason: String
+    var wait_seconds: Int? = nil
+    var tries_left: Int? = nil
 }

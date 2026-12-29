@@ -1,0 +1,322 @@
+import Foundation
+
+// What Private shows (docs/private-chats-wire.md). All of it lives in memory only, inside `PrivateClient`: none of
+// it is ever written to disk, cached, logged, put in UserDefaults or kept as a draft, and nothing may start: these
+// types are `Codable` only for the wire. They print as their type name alone, so words can't slip into a log.
+
+/// A private thing: printing or dumping it shows nothing of what's in it.
+protocol PrivateValue: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {}
+
+extension PrivateValue {
+    var description: String { "\(Self.self)(private)" }
+    var debugDescription: String { description }
+    var customMirror: Mirror { Mirror(self, children: []) }
+}
+
+/// The wire's dates: ISO 8601 UTC, with or without fractions of a second.
+enum PrivateDate {
+    static func parse(_ text: String) -> Date? {
+        (try? Date(text, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
+            ?? (try? Date(text, strategy: .iso8601))
+    }
+}
+
+// MARK: - Errors
+
+struct PrivateError: Error, LocalizedError, Equatable, Sendable {
+    /// The wire's code (`PIN_WRONG`, `UNKNOWN_CHAT`, …), or `DISCONNECTED`, `TIMEOUT`, `CLIENT` from the phone.
+    let code: String
+    /// Plain words to show.
+    let reason: String
+    var waitSeconds: Int? = nil
+    var triesLeft: Int? = nil
+
+    var errorDescription: String? { reason }
+
+    static let locked = PrivateError(code: "PRIVATE_LOCKED", reason: "Private is locked.")
+    static let disconnected = PrivateError(code: "DISCONNECTED", reason: "Not connected to the Hermes instance.")
+    static let badAnswer = PrivateError(code: "CLIENT", reason: "Your Hermes instance sent an unexpected reply.")
+    static let tooLarge = PrivateError(code: "FILE_TOO_LARGE", reason: "Private files can be up to 50 MB.")
+}
+
+// MARK: - PIN
+
+/// `private.status`. Nothing in it is secret.
+struct PrivatePinState: Codable, Equatable, Sendable {
+    var pin_set: Bool
+    var unlocked: Bool = false
+    /// Too many wrong tries: seconds still to wait (0: none).
+    var wait_seconds: Int = 0
+    /// This phone was just paired, so it may erase Private and choose a new PIN.
+    var can_reset: Bool = false
+
+    init(pin_set: Bool, unlocked: Bool = false, wait_seconds: Int = 0, can_reset: Bool = false) {
+        self.pin_set = pin_set
+        self.unlocked = unlocked
+        self.wait_seconds = wait_seconds
+        self.can_reset = can_reset
+    }
+
+    private enum Key: String, CodingKey { case pin_set, unlocked, wait_seconds, can_reset }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        pin_set = try c.decode(Bool.self, forKey: .pin_set)
+        unlocked = try c.decodeIfPresent(Bool.self, forKey: .unlocked) ?? false
+        wait_seconds = try c.decodeIfPresent(Int.self, forKey: .wait_seconds) ?? 0
+        can_reset = try c.decodeIfPresent(Bool.self, forKey: .can_reset) ?? false
+    }
+}
+
+// MARK: - Projects, chats, files
+
+/// A private project (`pp_<32 hex>`).
+struct PrivateProject: Codable, Equatable, Hashable, Identifiable, Sendable, PrivateValue {
+    let project_id: String
+    var name: String
+    var goal: String
+    var created_at: String
+    var updated_at: String
+    /// How many chats and files it has.
+    var chats: Int
+    var files: Int
+
+    var id: String { project_id }
+    var updated: Date? { PrivateDate.parse(updated_at) }
+
+    init(project_id: String, name: String, goal: String = "", created_at: String = "", updated_at: String = "",
+         chats: Int = 0, files: Int = 0) {
+        self.project_id = project_id
+        self.name = name
+        self.goal = goal
+        self.created_at = created_at
+        self.updated_at = updated_at
+        self.chats = chats
+        self.files = files
+    }
+
+    private enum Key: String, CodingKey { case project_id, name, goal, created_at, updated_at, chats, files }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        project_id = try c.decode(String.self, forKey: .project_id)
+        name = try c.decode(String.self, forKey: .name)
+        goal = try c.decodeIfPresent(String.self, forKey: .goal) ?? ""
+        created_at = try c.decodeIfPresent(String.self, forKey: .created_at) ?? ""
+        updated_at = try c.decodeIfPresent(String.self, forKey: .updated_at) ?? ""
+        chats = try c.decodeIfPresent(Int.self, forKey: .chats) ?? 0
+        files = try c.decodeIfPresent(Int.self, forKey: .files) ?? 0
+    }
+}
+
+/// A private chat (`<agent>.p-<32 hex>`). It always belongs to one private project.
+struct PrivateChat: Codable, Equatable, Hashable, Identifiable, Sendable, PrivateValue {
+    let chat_id: String
+    let profile_id: String
+    let project_id: String
+    /// The user's name for it, else the first words said.
+    var title: String
+    /// The last words.
+    var preview: String
+    var created_at: String
+    var updated_at: String
+    /// The agent is replying.
+    var working: Bool
+    /// Its agent is gone: it can be read, renamed and deleted, not continued.
+    var agent_deleted = false
+
+    var id: String { chat_id }
+    var updated: Date? { PrivateDate.parse(updated_at) }
+
+    init(chat_id: String, profile_id: String, project_id: String, title: String = "", preview: String = "",
+         created_at: String = "", updated_at: String = "", working: Bool = false) {
+        self.chat_id = chat_id
+        self.profile_id = profile_id
+        self.project_id = project_id
+        self.title = title
+        self.preview = preview
+        self.created_at = created_at
+        self.updated_at = updated_at
+        self.working = working
+    }
+
+    private enum Key: String, CodingKey {
+        case chat_id, profile_id, project_id, title, preview, created_at, updated_at, working, agent_deleted
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        chat_id = try c.decode(String.self, forKey: .chat_id)
+        profile_id = try c.decode(String.self, forKey: .profile_id)
+        project_id = try c.decode(String.self, forKey: .project_id)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        preview = try c.decodeIfPresent(String.self, forKey: .preview) ?? ""
+        created_at = try c.decodeIfPresent(String.self, forKey: .created_at) ?? ""
+        updated_at = try c.decodeIfPresent(String.self, forKey: .updated_at) ?? ""
+        working = try c.decodeIfPresent(Bool.self, forKey: .working) ?? false
+        agent_deleted = try c.decodeIfPresent(Bool.self, forKey: .agent_deleted) ?? false
+    }
+}
+
+/// A file in a private chat or project. Its bytes come from `PrivateClient.data(for:)`, never from a file on the
+/// phone: don't hand it to the ordinary file views, which keep copies.
+struct PrivateFile: Codable, Equatable, Hashable, Identifiable, Sendable, PrivateValue {
+    let file_id: String
+    let name: String
+    let mime: String
+    let size: Int
+    /// image | video | audio | document
+    let kind: String
+    /// upload | chat_copy (an ordinary chat copied in, read-only).
+    let source: String
+    let created_at: String
+
+    var id: String { file_id }
+    var isImage: Bool { kind == "image" }
+    var isChatCopy: Bool { source == "chat_copy" }
+
+    init(file_id: String, name: String, mime: String = "application/octet-stream", size: Int = 0,
+         kind: String = "document", source: String = "upload", created_at: String = "") {
+        self.file_id = file_id
+        self.name = name
+        self.mime = mime
+        self.size = size
+        self.kind = kind
+        self.source = source
+        self.created_at = created_at
+    }
+
+    private enum Key: String, CodingKey { case file_id, name, mime, size, kind, source, created_at }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        file_id = try c.decode(String.self, forKey: .file_id)
+        name = try c.decode(String.self, forKey: .name)
+        mime = try c.decodeIfPresent(String.self, forKey: .mime) ?? "application/octet-stream"
+        size = try c.decodeIfPresent(Int.self, forKey: .size) ?? 0
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "document"
+        source = try c.decodeIfPresent(String.self, forKey: .source) ?? "upload"
+        created_at = try c.decodeIfPresent(String.self, forKey: .created_at) ?? ""
+    }
+}
+
+// MARK: - Messages
+
+struct PrivateMessage: Codable, Equatable, Hashable, Identifiable, Sendable, PrivateValue {
+    /// A notice can share its question's `seq`, so a row is both.
+    struct ID: Hashable, Sendable {
+        let seq: Int
+        let role: String
+    }
+
+    let seq: Int
+    let chat_id: String
+    let profile_id: String
+    /// user | assistant | notice
+    let role: String
+    let text: String
+    let at: String
+    var client_id: String? = nil
+    /// A reply's (or notice's) question.
+    var reply_to: Int? = nil
+    var files: [PrivateFile]? = nil
+    /// interrupted | failed | stopped: show `text` as a system line.
+    var notice: String? = nil
+    /// Why it failed.
+    var code: String? = nil
+    /// The draft this reply replaces.
+    var draft_id: String? = nil
+
+    var id: ID { ID(seq: seq, role: role) }
+    var isUser: Bool { role == "user" }
+    var isNotice: Bool { role == "notice" }
+    var date: Date? { PrivateDate.parse(at) }
+
+    /// Replies sit under their questions, also when the next question was saved first.
+    fileprivate var order: (Int, Int, Int) { (isUser ? seq : reply_to ?? seq, isUser ? 0 : 1, seq) }
+}
+
+/// The reply as it's being written: the whole of it so far.
+struct PrivateDraft: Codable, Equatable, Hashable, Sendable, PrivateValue {
+    let draft_id: String
+    var text: String
+}
+
+/// A message the instance hasn't confirmed yet. Show it after the saved ones.
+struct PrivateOutgoing: Equatable, Identifiable, Sendable, PrivateValue {
+    let client_id: String
+    let text: String
+    let files: [PrivateFile]
+    let at: Date
+    /// Nil while it's on its way; else why it didn't arrive (`PrivateClient.retry` or `.discard`).
+    var failure: String? = nil
+
+    var id: String { client_id }
+}
+
+/// One open chat.
+struct PrivateThread: Equatable, Sendable, PrivateValue {
+    /// Oldest first, as they're shown.
+    var messages: [PrivateMessage] = []
+    var pending: [PrivateOutgoing] = []
+    var draft: PrivateDraft? = nil
+    var working = false
+    /// As the history said: `PrivateChat.agent_deleted`.
+    var agentDeleted = false
+    /// There are earlier messages (`PrivateClient.loadEarlier`).
+    var more = false
+    /// The history has been read.
+    var loaded = false
+
+    /// Adds a saved message in its place, or replaces the one it is.
+    mutating func put(_ message: PrivateMessage) {
+        if let index = messages.firstIndex(where: { $0.id == message.id }) {
+            messages[index] = message
+        } else {
+            let index = messages.firstIndex { $0.order > message.order } ?? messages.endIndex
+            messages.insert(message, at: index)
+        }
+        if let sent = message.client_id { pending.removeAll { $0.client_id == sent } }
+    }
+}
+
+// MARK: - Answers
+
+/// `private.list`.
+struct PrivateOverview: Codable, Equatable, Sendable, PrivateValue {
+    var projects: [PrivateProject]
+    var chats: [PrivateChat]
+    /// What private agents can do: `talk`, `lookup`.
+    var capabilities: [String]
+}
+
+/// `private.project.get`.
+struct PrivateProjectDetail: Codable, Equatable, Sendable, PrivateValue {
+    var project: PrivateProject
+    var chats: [PrivateChat]
+    /// The project's own files, oldest first.
+    var files: [PrivateFile]
+}
+
+/// `private.history`.
+struct PrivateHistoryPage: Codable, Equatable, Sendable, PrivateValue {
+    let chat_id: String
+    let messages: [PrivateMessage]
+    let more: Bool
+    let working: Bool
+    var draft: PrivateDraft? = nil
+    var agent_deleted: Bool? = nil
+}
+
+/// `private.agent`: what a private chat with this agent can do.
+struct PrivateAgentInfo: Codable, Equatable, Sendable {
+    let profile_id: String
+    let available: Bool
+    /// "" when fine.
+    let reason: String
+    let lookup: Bool
+    let lookup_reason: String
+    let memory_readable: Bool
+    /// Plain words on what a private chat can't recall, "" when nothing is lost.
+    let memory_note: String
+}

@@ -1031,6 +1031,11 @@ final class FakeHost: @unchecked Sendable {
 
     /// The Vault (docs/vault.md). `hasVault`: `hello.ack` says `vault: true` (false acts like an older plugin).
     var hasVault = false
+    /// Private (docs/private-chats-wire.md). `hasPrivate`: `hello.ack` has `private` (false: an older plugin). Each
+    /// request is answered with what's set for its type ({} if nothing), or refused with that error `data`.
+    var hasPrivate = false
+    var privateAnswers: [String: [String: Any]] = [:]
+    var privateRefusals: [String: [String: Any]] = [:]
     /// One saved item in one agent's vault, as the plugin keeps it apart.
     struct VaultSaved {
         var profile: String
@@ -1547,6 +1552,7 @@ final class FakeHost: @unchecked Sendable {
             if let agentsChanging { ack["profile_op_running"] = agentsChanging }
             if hasVault { ack["vault"] = true }
             if hasKeys { ack["keys"] = true }
+            if hasPrivate { ack["private"] = ["pin_set": true, "rev": 0, "can_reset": false] }
             if let restartBoot {
                 ack["restart"] = true
                 ack["boot"] = restartBoot
@@ -2268,6 +2274,13 @@ final class FakeHost: @unchecked Sendable {
                 return
             }
             send(type: type + ".result", id: id, data: ["job": scheduleJobs[index]], profileId: profile, on: connection)
+        case let type? where type.hasPrefix("private."):
+            if let refusal = privateRefusals[type] {
+                send(type: "error", id: id, data: refusal, on: connection)
+            } else {
+                send(type: type + ".result", id: id, data: privateAnswers[type] ?? [:], on: connection)
+            }
+
         case let type? where type.hasPrefix("kanban."):
             answerKanban(type, data, id: id, on: connection)
 

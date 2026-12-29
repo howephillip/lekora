@@ -59,6 +59,8 @@ public struct AgentsHomeView: View {
     /// A chat for "Add to Project" (docs/projects.md), and the instance a new project is made on from the row's "+".
     @State private var addingToProject: ProjectChatTarget?
     @State private var newProjectOn: OnInstance?
+    /// Private, opened by holding Projects in the side menu (docs/private.md).
+    @State private var privateRequest: PrivateRoomRequest?
     @State private var searching = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -193,6 +195,7 @@ public struct AgentsHomeView: View {
                          openVault: { show(.vault($0.savedHost?.instanceId)) },
                          openKeys: openKeys,
                          openProjects: { show(.projects($0.savedHost?.instanceId)) },
+                         openPrivate: { privateRequest = PrivateRoomRequest(instanceId: $0.savedHost?.instanceId) },
                          current: currentPage,
                          openYourName: { editingName = true },
                          openInstances: { showingComputers = true },
@@ -200,6 +203,7 @@ public struct AgentsHomeView: View {
         }
         .sensoryFeedback(.success, trigger: newChats)
         .sensoryFeedback(.impact(weight: .medium), trigger: deletedChats)
+        .privateRoom($privateRequest, gateway: { $0.instanceId.flatMap { hosts.client(for: $0) } })
         return keepingConnected(home)
             .onChange(of: currentPage) { old, new in leftPage(old, for: new) }
             .alert(RestartWords.title, isPresented: Binding(get: { restartQuestion != nil },

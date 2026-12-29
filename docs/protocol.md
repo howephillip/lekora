@@ -836,6 +836,28 @@ Errors:
 - Errors: `RESTART_UNAVAILABLE`, `INVALID_REQUEST` (no `boot`), `HERMES_STOPPING` (it is already shutting down),
   `RESTART_FAILED`.
 
+## 36. Private projects (spec: `private.md`)
+
+Private projects, their chats, files, jobs and calls live only in an encrypted store on the Hermes computer and
+use their own messages, `private.*`. Nothing else in this document carries them: the older requests don't know
+private ids, and no private words appear in lists, search, history, pushes, analytics or replay.
+
+**The full contract is `private-chats-wire.md`.** In short:
+
+- `hello.ack.private` = `{pin_set, rev: 0, can_reset}`. Absent: not offered (an older plugin, or a Hermes that
+  can't run private chats).
+- Every request is `private.<...>`, answered `<type>.result` or `error`, on the asking connection only.
+- Everything but the PIN requests needs the connection unlocked (`PRIVATE_LOCKED`). Unlocking belongs to one
+  connection; a new one, or a Hermes restart, is locked.
+- `private.pin.set`, `.unlock`, `.pin.change` and `.pin.reset` also carry `phone_key` (standard base64 of 32
+  random bytes the app keeps in iCloud Keychain). Opening takes the PIN **and** the phone key, and the plugin
+  never stores it: **losing the key loses the private content** (only erasing goes on). A phone with the wrong
+  one gets `PRIVATE_PHONE_KEY`, which is not counted as a PIN try.
+- Pushes go only to unlocked connections and have no `seq`: after unlocking, the app asks again.
+- Ids: chat `<agent>.p-<32 hex>`, project `pp_<32 hex>`. No other message accepts them.
+- With `hermes.restart.status` (§35), `busy` also counts private replies and running private jobs, only on a
+  connection that has Private unlocked.
+
 ## 37. Several chats per agent (spec: `multiple-chats.md`)
 Each agent has its existing ("main") chat and any number of others, all live at once. Optional fields and new types only: an app and a plugin from before this work together as they did.
 

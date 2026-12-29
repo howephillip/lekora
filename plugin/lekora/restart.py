@@ -73,6 +73,9 @@ class Restart:
         self._runner = runner      # the adapter's ``gateway_runner``, which Hermes sets on every adapter
         self._via_service = via_service
         self._forced = False       # "now" has been asked: the stop is on its way
+        # Work Hermes doesn't know of (private replies and jobs), counted with its own for a connection that may
+        # know of it: given that connection, returns 0 unless it has unlocked Private. Set by LekoraService.
+        self.extra_busy: Optional[Callable[[Any], int]] = None
 
     @classmethod
     def from_hermes(cls, runner: Callable[[], Any]) -> Optional["Restart"]:
@@ -97,20 +100,34 @@ class Restart:
         pending = {"restarting": True} if self._pending() else {}
         return {"restart": True, "boot": BOOT, **pending}
 
-    def answer(self, type_: str, data: dict, device_id: Optional[str]) -> dict:
+    def answer(self, type_: str, data: dict, device_id: Optional[str], viewer: Any = None) -> dict:
         """``hermes.restart`` and ``hermes.restart.status``. On the gateway's event loop, never a thread:
-        Hermes starts the restart as a task there."""
+        Hermes starts the restart as a task there. ``viewer``: the connection asking."""
         if not self.available():
             raise RestartProblem("RESTART_UNAVAILABLE", "Hermes can't be restarted from the app on this instance")
         if type_ == "hermes.restart.status":
-            return {"busy": self._busy(), "background": _background(), "restarting": self._pending()}
-        return self._restart(data.get("boot"), data.get("now") is True, device_id)
+            return {"busy": self._busy(viewer), "background": _background(), "restarting": self._pending()}
+        return self._restart(data.get("boot"), data.get("now") is True, device_id, viewer)
+
+    def pending(self) -> bool:
+        """A restart is waiting or under way."""
+        return self.available() and self._pending()
 
     def _pending(self) -> bool:
         return bool(getattr(self._runner(), "_restart_requested", False))
 
-    def _busy(self) -> int:
-        """Agents working now: everything Hermes' restart waits for (chats, schedules, API runs)."""
+    def _busy(self, viewer: Any = None) -> int:
+        """Agents working now: everything Hermes' restart waits for (chats, schedules, API runs), and Lekora's
+        private work (only told to a connection that has Private unlocked), which it doesn't wait for."""
+        extra = 0
+        if self.extra_busy is not None:
+            try:
+                extra = max(int(self.extra_busy(viewer)), 0)
+            except Exception:
+                pass
+        return extra + self._hermes_busy()
+
+    def _hermes_busy(self) -> int:
         runner = self._runner()
         for name in ("_active_work_count", "_running_agent_count"):
             count = getattr(runner, name, None)
@@ -121,8 +138,8 @@ class Restart:
                     continue
         return 0
 
-    def _restart(self, boot: Any, now: bool, device_id: Optional[str]) -> dict:
-        runner, busy = self._runner(), self._busy()
+    def _restart(self, boot: Any, now: bool, device_id: Optional[str], viewer: Any = None) -> dict:
+        runner, busy = self._runner(), self._busy(viewer)
         # Without the run it means, a request sent again after a reconnect would restart Hermes twice.
         if not isinstance(boot, str) or not boot:
             raise RestartProblem("INVALID_REQUEST", "Which run of Hermes to restart is missing")
@@ -142,7 +159,7 @@ class Restart:
             # A waiting restart has already chosen how Hermes comes back.
             via_service = bool(runner._restart_via_service if pending else self._via_service())
             log.info("Lekora: phone %s asked Hermes to restart%s (%d working; %s)", who,
-                     " without waiting" if now else "", busy,
+                     " without waiting" if now else "", self._hermes_busy(),   # nothing private in logs
                      "through its service manager" if via_service else "with Hermes' own helper")
             if now:
                 self._stop_now(runner, via_service)

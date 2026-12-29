@@ -29,6 +29,8 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>LKPrivateKeyGroup</key>
+	<string>$(AppIdentifierPrefix)lekora.private-keys</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>
@@ -39,9 +41,9 @@
 	<key>NSFaceIDUsageDescription</key>
 	<string>Lekora uses Face ID to unlock the app when App Lock is on, and to open your Vault and Keys.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Lekora uses the microphone to record voice notes and for hands-free conversations with your agents.</string>
+	<string>Lekora uses the microphone to record voice notes and to let you talk with your agents.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>In hands-free conversations, Lekora turns what you say into text on this iPhone, so your agent can answer sooner.</string>
+	<string>Lekora turns what you say into text on this iPhone, when you talk with or dictate to your agents.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

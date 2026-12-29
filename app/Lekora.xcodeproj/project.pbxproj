@@ -48,6 +48,11 @@
 		LKPROJ000000000000000002 /* ProjectsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKPROJ000000000000000003 /* ProjectsTests.swift */; };
 		LKPROJ000000000000000008 /* KeysTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKPROJ000000000000000009 /* KeysTests.swift */; };
 		LKSECUR00000000000000002 /* AppLockTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKSECUR00000000000000003 /* AppLockTests.swift */; };
+		LKPRIVA00000000000000002 /* PrivateClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKPRIVA00000000000000003 /* PrivateClientTests.swift */; };
+		LKPRIVA00000000000000008 /* PrivateCallTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKPRIVA00000000000000009 /* PrivateCallTests.swift */; };
+		LKPRIVJ00000000000000002 /* PrivateJobTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKPRIVJ00000000000000003 /* PrivateJobTests.swift */; };
+		LKPRIVA00000000000000006 /* PrivateWiringTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKPRIVA00000000000000007 /* PrivateWiringTests.swift */; };
+		LKPRIVA00000000000000004 /* PrivateVoiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKPRIVA00000000000000005 /* PrivateVoiceTests.swift */; };
 		LKRST0000000000000000004 /* HermesRestartTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKRST0000000000000000003 /* HermesRestartTests.swift */; };
 		LKPROJ000000000000000006 /* ProjectNoteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKPROJ000000000000000007 /* ProjectNoteTests.swift */; };
 		LKPROJ000000000000000004 /* ProjectFilesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKPROJ000000000000000005 /* ProjectFilesTests.swift */; };
@@ -231,6 +236,11 @@
 		LKPROJ000000000000000003 /* ProjectsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectsTests.swift; sourceTree = "<group>"; };
 		LKPROJ000000000000000009 /* KeysTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeysTests.swift; sourceTree = "<group>"; };
 		LKSECUR00000000000000003 /* AppLockTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLockTests.swift; sourceTree = "<group>"; };
+		LKPRIVA00000000000000003 /* PrivateClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivateClientTests.swift; sourceTree = "<group>"; };
+		LKPRIVA00000000000000009 /* PrivateCallTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivateCallTests.swift; sourceTree = "<group>"; };
+		LKPRIVJ00000000000000003 /* PrivateJobTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivateJobTests.swift; sourceTree = "<group>"; };
+		LKPRIVA00000000000000007 /* PrivateWiringTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivateWiringTests.swift; sourceTree = "<group>"; };
+		LKPRIVA00000000000000005 /* PrivateVoiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivateVoiceTests.swift; sourceTree = "<group>"; };
 		LKRST0000000000000000003 /* HermesRestartTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HermesRestartTests.swift; sourceTree = "<group>"; };
 		LKPROJ000000000000000007 /* ProjectNoteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectNoteTests.swift; sourceTree = "<group>"; };
 		LKPROJ000000000000000005 /* ProjectFilesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectFilesTests.swift; sourceTree = "<group>"; };
@@ -444,6 +454,11 @@
 				LKPROJ000000000000000003 /* ProjectsTests.swift */,
 				LKPROJ000000000000000009 /* KeysTests.swift */,
 				LKSECUR00000000000000003 /* AppLockTests.swift */,
+				LKPRIVA00000000000000003 /* PrivateClientTests.swift */,
+				LKPRIVA00000000000000009 /* PrivateCallTests.swift */,
+				LKPRIVJ00000000000000003 /* PrivateJobTests.swift */,
+				LKPRIVA00000000000000007 /* PrivateWiringTests.swift */,
+				LKPRIVA00000000000000005 /* PrivateVoiceTests.swift */,
 				LKRST0000000000000000003 /* HermesRestartTests.swift */,
 				LKPROJ000000000000000007 /* ProjectNoteTests.swift */,
 				LKPROJ000000000000000005 /* ProjectFilesTests.swift */,
@@ -747,6 +762,11 @@
 				LKPROJ000000000000000002 /* ProjectsTests.swift in Sources */,
 				LKPROJ000000000000000008 /* KeysTests.swift in Sources */,
 				LKSECUR00000000000000002 /* AppLockTests.swift in Sources */,
+				LKPRIVA00000000000000002 /* PrivateClientTests.swift in Sources */,
+				LKPRIVA00000000000000008 /* PrivateCallTests.swift in Sources */,
+				LKPRIVJ00000000000000002 /* PrivateJobTests.swift in Sources */,
+				LKPRIVA00000000000000006 /* PrivateWiringTests.swift in Sources */,
+				LKPRIVA00000000000000004 /* PrivateVoiceTests.swift in Sources */,
 				LKRST0000000000000000004 /* HermesRestartTests.swift in Sources */,
 				LKPROJ000000000000000006 /* ProjectNoteTests.swift in Sources */,
 				LKPROJ000000000000000004 /* ProjectFilesTests.swift in Sources */,
@@ -813,6 +833,7 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Lekora/Lekora.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = 4PV6H53QBH;
@@ -835,6 +856,7 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Lekora/Lekora.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = 4PV6H53QBH;

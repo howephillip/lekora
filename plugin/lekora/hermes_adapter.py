@@ -370,6 +370,15 @@ class LekoraAdapter(BasePlatformAdapter):
             logger.info("Lekora: this Hermes can't manage MCP servers from Lekora")
             return None
 
+    def _hermes_private(self):
+        """Private projects (docs/private.md). The sealed room checks this Hermes itself (``support``)."""
+        try:
+            from .private_gateway import hermes_support
+        except Exception:
+            logger.info("Lekora: private chats can't load here")
+            return None
+        return {"support": hermes_support}
+
     def _hermes_restart(self):
         """Restarting Hermes as its own /restart does (docs/restart.md); None where it can't be."""
         from .restart import Restart
@@ -1124,6 +1133,7 @@ class LekoraAdapter(BasePlatformAdapter):
             hermes_vault=self._hermes_vault(),
             hermes_keys=self._hermes_keys(), key_llm=_key_name_llm,
             hermes_restart=self._hermes_restart(),
+            hermes_private=self._hermes_private(),
             sign_in_pages=self._sign_in_pages(),
             hermes_live=self._hermes_live(),
             skills_scan=_skills_scan, skill_llm=_draft_skill_llm)

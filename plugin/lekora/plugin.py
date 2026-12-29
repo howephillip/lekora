@@ -175,7 +175,11 @@ class LekoraService:
         starts_fresh: Optional[Callable[[str], bool]] = None,
         repin: Optional[Callable[[str, str, Optional[str]], None]] = None,
         session_binder: Optional["SessionBinder"] = None,
+        hermes_private: Optional[dict] = None,
     ) -> None:
+        # Private projects (docs/private.md): None = not offered. A dict of PrivateGateway's options, plus
+        # ``support() -> str`` (why this Hermes can't run them, "" when it can).
+        self._hermes_private = hermes_private
         # Several live chats per agent (docs/multiple-chats.md): Hermes' side of them, from the adapter.
         self._session_binder = session_binder
         # Whether an agent's next message opens a new Hermes conversation (a stuck one), from the adapter.
@@ -513,6 +517,11 @@ class LekoraService:
             # A Lekora chat stays complete: other apps' turns on its conversation (docs/continuity.md).
             self._continuity_watch = asyncio.create_task(self.gateway.chats.watch(
                 self.gateway.publish_from_app, active=self.gateway.phones_connected))
+        if self._hermes_private is not None:
+            try:
+                await self._start_private()
+            except Exception as exc:  # Lekora works as without it
+                log.warning("Lekora: private chats are unavailable (%s)", type(exc).__name__)
         self.gateway.prompts = self.prompts
         sync = getattr(self._bridge, "sync_chat_origins", None)
         self.gateway.name_changed = sync if callable(sync) else None
@@ -571,6 +580,59 @@ class LekoraService:
         except Exception:
             logging.getLogger(__name__).exception("Lekora: could not resume Delegated cards")
         return port
+
+    async def _start_private(self) -> None:
+        """Private projects: their own encrypted store (outside the plugin and lekora.db), and their own
+        messages (private_gateway.py). Nothing else in Lekora sees them."""
+        from .private_gateway import PrivateGateway
+        from .private_history import PrivateHistory
+        options = dict(self._hermes_private or {})
+        support = options.pop("support", None)
+        why = await asyncio.to_thread(support) if support is not None else ""
+        if why:
+            log.info("Lekora: private chats are off: %s", why)
+        root = Path(self.config.hermes_root) if self.config.hermes_root else _profiles.hermes_root()
+        if str(self._store.path) == ":memory:":
+            import tempfile
+            folder = Path(tempfile.mkdtemp(prefix="lekora-private-"))
+        else:
+            folder = root / "lekora-private"
+        gateway, restart = self.gateway, self._hermes_restart
+        private = PrivateGateway(
+            PrivateHistory(folder, self._store.instance_id), self._store.pin_storage(),
+            envelope=gateway._envelope, profiles=gateway._profiles,
+            profile_home=lambda pid: _profiles.profile_home(pid, root),
+            is_active=self._store.is_device_active, read_chat=self._read_chat, supported=not why,
+            restarting=getattr(restart, "pending", lambda: False), **options)
+        if not why and private.actions is not None:
+            from . import private_calls
+            private_calls.add_to_room()  # a private chat's agent may then propose a call
+        if restart is not None:
+            restart.extra_busy = private.busy_for
+        gateway.private = private
+
+    async def _read_chat(self, profile_id: str, session_id: str) -> Optional[tuple[str, list]]:
+        """An ordinary conversation's title and words, to copy into a private project: what was said, without
+        cards, notices or tool chatter."""
+        chats = self.gateway.chats if self.gateway is not None else None
+        if chats is None:
+            return None
+
+        def read() -> Optional[tuple[str, list]]:
+            chat = chats.find(profile_id, session_id)
+            if chat is None:
+                return None
+            events, others = chats.history(profile_id, chat)
+            saved = [{**e.payload, "at": e.created_at} for e in events]
+            said = []
+            for message in [*others, *saved]:  # ``others``: from before it came to Lekora
+                text = message.get("text") or message.get("transcript")
+                if message.get("role") in ("user", "assistant") and text \
+                        and not any(message.get(k) for k in ("card", "notice", "delegation")):
+                    said.append({"role": message["role"], "text": text, "at": message.get("at")})
+            return chat.get("title") or chat.get("preview") or "Chat", said
+
+        return await asyncio.to_thread(read)
 
     async def _ready_chat(self, chat_key: str, command: str) -> None:
         """Before a command reaches a chat: put back on its conversation if Hermes dropped its route

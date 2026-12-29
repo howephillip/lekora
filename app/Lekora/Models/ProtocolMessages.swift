@@ -134,6 +134,11 @@ public struct ProfileData: Codable, Identifiable, Equatable {
     }
 }
 
+/// `hello.ack.private`: that it's there is what matters (the PIN is asked about when Private is opened).
+public struct PrivateSupport: Codable, Equatable {
+    public var pin_set: Bool? = nil
+}
+
 public struct HelloAckData: Codable, Equatable {
     public let status: String
     public let current_seq: Int
@@ -166,6 +171,8 @@ public struct HelloAckData: Codable, Equatable {
     public var vault: Bool? = nil
     /// The plugin can manage API keys (docs/keys.md); absent from older plugins.
     public var keys: Bool? = nil
+    /// The plugin keeps private projects (docs/private-chats-wire.md); absent from older plugins.
+    public var `private`: PrivateSupport? = nil
     /// Hermes can be restarted from the app (docs/restart.md). `boot` names this run of it: another one after a
     /// reconnect means it restarted. `restarting`: a restart is waiting.
     public var restart: Bool? = nil

@@ -262,6 +262,8 @@ class Gateway:
         self.schedules: Optional[Any] = None   # Schedules: agents' Hermes cron jobs (docs/scheduler.md)
         self.chats: Optional[Any] = None       # ChatSessions: past chats (docs/chats.md)
         self.projects: Optional[Any] = None    # Projects (docs/projects.md)
+        # Private chats (docs/private.md): every private.* request and push; None = not offered.
+        self.private: Optional[Any] = None
         # Several live chats per agent (docs/multiple-chats.md); set by LekoraService. None: one each.
         self.threads: Optional["ChatRegistry"] = None
         self._working: set[str] = set()   # chats an agent is working in
@@ -326,6 +328,8 @@ class Gateway:
             await self._server.wait_closed()
             self._server = None
         await self._wait_briefly(list(self._handing.values()), 3.0)  # saved, so the agent should get them
+        if self.private is not None:
+            await self.private.close()
         for t in list(self._tasks):
             t.cancel()
 
@@ -798,6 +802,8 @@ class Gateway:
         finally:
             self._conns.discard(conn)
             writing.cancel()
+            if self.private is not None:
+                self.private.disconnect(conn)  # locked again; a reply being written is still saved
             for profile_id, owner in list(self._live_owner.items()):
                 if owner is conn:  # the phone went away mid-call: end its live call
                     self._spawn(self._live_end(profile_id))
@@ -839,6 +845,8 @@ class Gateway:
             # Revoked (e.g. `hermes lekora devices --revoke`) while this socket was open.
             raise _Reject("AUTH_FAILED", "This device was removed from the host; pair again",
                           False, True, msg_id)
+        elif type_.startswith("private."):
+            await self._private_request(conn, msg_id, type_, data)
         elif type_ == "chat.send":
             await self._chat_send(conn, msg_id, env.get("profile_id"), data)
         elif type_ == "history.fetch":
@@ -941,6 +949,17 @@ class Gateway:
 
     # ---- handlers ----------------------------------------------------------
 
+    async def _private_request(self, conn: _Conn, msg_id: Optional[str], type_: str, data: dict) -> None:
+        """Everything private goes to private_gateway.py and nowhere else: it answers, and never raises."""
+        if self.private is None:
+            raise _Reject("PRIVATE_UNAVAILABLE", "Private chats aren't available on this Hermes instance",
+                          True, False, msg_id)
+        request = self.private.handle(conn, conn.device_id, type_, msg_id, data)
+        if type_.startswith(("private.call.", "private.card.")):
+            self._spawn(request)  # may wait for the calling service; this phone's other requests keep flowing
+        else:
+            await request
+
     async def _pair(self, conn: _Conn, msg_id: Optional[str], data: dict) -> None:
         versions = data.get("supported_proto_versions") or []
         if PROTO_VERSION not in versions:
@@ -961,6 +980,11 @@ class Gateway:
         device_id, device_token = self.store.register_device(
             str(data.get("device_name", "")), str(data.get("client_version", "")))
         conn.device_id = device_id
+        if self.private is not None:
+            try:  # a phone just paired from the computer may replace a forgotten private PIN
+                await asyncio.to_thread(self.private.paired, device_id)
+            except Exception as exc:
+                log.warning("Lekora: couldn't note a new pairing for Private (%s)", type(exc).__name__)
         await self._send(conn, self._envelope("pair.response", {
             "status": "ok",
             "proto_version": PROTO_VERSION,
@@ -1025,6 +1049,7 @@ class Gateway:
         several = data.get("multi_chat") is True and self.threads is not None
         # Looked up before the phone gets live messages, which must come after the reply to its hello.
         described = await self._describe(self._listed_chats(self._profiles())) if several else {}
+        private = await asyncio.to_thread(self.private.hello, device_id) if self.private is not None else None
         conn.device_id, conn.multi_chat = device_id, several
         # Back in the middle of a call: the voice goes on in its form until the phone says otherwise.
         conn.call = self._calls.get(device_id)
@@ -1042,6 +1067,8 @@ class Gateway:
             ack["vault"] = True  # this Hermes has a credential vault (docs/vault.md)
         if self.keys is not None:
             ack["keys"] = True   # this Hermes has a key writer Lekora can use (docs/keys.md)
+        if private is not None:
+            ack["private"] = private  # private projects (docs/private.md); absent: not offered
         if self.restart is not None:
             ack.update(self.restart.hello())  # it can be restarted from here, and which run this is (docs/restart.md)
         # No await between reading the store and choosing what to send, so nothing saved
@@ -1450,10 +1477,14 @@ class Gateway:
         try:
             if type_ == "profile.create":
                 created = await self._profile_admin.create(data.get("name"), data.get("description"))
+                if self.private is not None:  # a new agent doesn't take over an earlier one's private chats
+                    await self.private.agent_deleted(created["profile_id"])
                 ack = self._envelope("profile.create.ack", {"status": "ok", "profile": created}, msg_id=msg_id)
             else:
                 profile_id = data.get("profile_id")
                 backup = await self._profile_admin.delete(profile_id, data.get("confirm"))
+                if self.private is not None:
+                    await self.private.agent_deleted(profile_id)  # its private jobs and calling line
                 if self.groups is not None:
                     await self.groups.agent_removed(profile_id)  # it leaves its groups (docs/group-chats.md)
                 ack = self._envelope("profile.delete.ack",
@@ -2055,7 +2086,7 @@ class Gateway:
             raise _Reject("RESTART_UNAVAILABLE", "Hermes can't be restarted from the app on this instance",
                           True, False, msg_id)
         try:
-            result = self.restart.answer(type_, data, conn.device_id)
+            result = self.restart.answer(type_, data, conn.device_id, conn)
         except RestartProblem as exc:
             raise _Reject(exc.code, exc.reason, True, False, msg_id) from None
         conn.push(self._envelope(type_ + ".result", result, msg_id=msg_id))
