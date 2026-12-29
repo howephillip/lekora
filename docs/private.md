@@ -1,7 +1,7 @@
 # Private projects
 
 Keep a whole project out of sight: the surprise you're planning, on a phone someone else picks up. Design and
-reasons: `designs/next/private-room-plan.md`. Messages: `private-chats-wire.md` (`protocol.md` §36).
+messages: `private-chats-wire.md` (`protocol.md` §36).
 (App Lock is a separate feature.)
 
 ## What it is
@@ -11,10 +11,31 @@ reasons: `designs/next/private-room-plan.md`. Messages: `private-chats-wire.md` 
 - Nothing private shows on Home, in lists or in search, locked or not. There is nothing to hide afterwards,
   because it never went where those look.
 - You talk to your own agents, with their personality and memory. They can search and read the web.
+- They can **make files and send them**: a document, a web page, a small app as one HTML file, code, a table.
 - An ordinary chat can be **copied in** as a file. The original stays where it was.
 
+## Files the agent makes
+- The same tools, by name, as in a normal chat (`private_files.py`): send a file, make, change and rewrite a
+  document or app, read and list them, and the project's files. Every agent has them, whatever plugins it has.
+- A made file is attached to the reply that made it and listed with the project's files, marked with the agent
+  that made it. It is erased with its chat, or removed from the project's files.
+- As in normal projects, files **you attach in a project's chats** are in the project's files too, and its agents
+  can open them (they aren't sent to other chats unasked). They go when their chat is deleted.
+- It is kept **only** in the encrypted store: never a plain file, Lekora's normal files or artifacts, Hermes'
+  caches, logs or memory. No tool takes a path, so nothing on the computer can be read this way.
+- Only **text**: nothing runs, so there are no PDFs, pictures or Office files. At most 50 MB a file and 10 files
+  a reply.
+- An agent changes only files agents of its name made in this private project; the earlier content isn't kept.
+  Files you added are read-only to agents. A new agent with a deleted one's name can't change the old one's.
+- A stopped or failed reply still shows what was already made. Private locking doesn't stop it. A job can make
+  files too (on its report); while phones are locked it reads only what was there when Private was last open,
+  up to 4 MB of text. Helpers have no file tools.
+- **You can edit** a text file you added (`private.file.begin` with `replaces`): the same file, swapped whole or
+  not at all. Agents read the new content from then on.
+
 ## What a private chat can't do
-- The agent has no other tools there: no terminal, files, memory writing, other agents, Board or Hermes cron.
+- The agent has no other tools there: no terminal or running code, the computer's files, memory writing, other
+  agents, Board or Hermes cron. It can write an app, but can't run or try it.
 - No slash commands except `/stop`.
 - Jobs are Lekora's own (run now, or on a schedule). After Hermes restarts they wait until you open Private.
 - A deleted agent's private chats stay, to read or delete. A new agent with the same name doesn't take them
@@ -69,6 +90,7 @@ reasons: `designs/next/private-room-plan.md`. Messages: `private-chats-wire.md` 
 | `private_pin.py` | counting wrong tries, waits, who may reset |
 | `private_gateway.py` | every `private.*` request and push |
 | `private_room.py`, `private_tools.py` | the sealed room an agent answers in |
+| `private_files.py` | the file tools an agent has there |
 | `private_memory.py` | reading the agent's memory without writing to it |
 | `private_jobs.py` | background and scheduled jobs |
 | `private_calls.py`, `private_actions.py` | call cards, calls and the calling setup |
@@ -82,5 +104,5 @@ sees no Private at all; one with private projects can still read them, and is to
 
 ## Tests
 `plugin/tests/test_private_*.py`. `test_private_wiring.py` is the connected plugin with a stand-in model;
-`test_private_wiring_hermes.py`, `test_private_room*.py` use real Hermes in a throwaway home
+`test_private_wiring_hermes.py`, `test_private_files_hermes.py`, `test_private_room*.py` use real Hermes in a throwaway home
 (`LEKORA_TEST_ALONE=1`), with no network and nothing paid for.

@@ -426,8 +426,8 @@ struct ProjectNoteEditor: View {
 
 #if os(iOS)
 /// SwiftUI can hold a sheet against a swipe down but not say that one was tried; this does.
-/// Only while `held`: otherwise the sheet keeps its own delegate and closes as usual.
-private struct SwipeDownWatch: UIViewControllerRepresentable {
+/// Only while `held`: otherwise the sheet keeps its own delegate and closes as usual. Private's editor uses it too.
+struct SwipeDownWatch: UIViewControllerRepresentable {
     let held: Bool
     let tried: () -> Void
 

@@ -363,6 +363,8 @@ struct ChatVoiceButton: View {
     let hasHermesVoice: Bool
     /// nil = off; else on, in this style.
     let choose: (String?) -> Void
+    /// What being on means. A private chat reads replies aloud instead.
+    var hint = "Replies come as voice notes"
 
     private var on: Bool { settings.repliesOn }
 
@@ -397,7 +399,7 @@ struct ChatVoiceButton: View {
         .accessibilityLabel(on ? "Voice replies on" : "Voice replies off")
         .accessibilityValue([settings.speak == "voice_notes" ? "To my voice notes" : nil,
                              on && settings.isPersonality ? "Personality Voice" : nil].compactMap { $0 }.joined(separator: ", "))
-        .accessibilityHint("Replies come as voice notes")
+        .accessibilityHint(hint)
     }
 }
 

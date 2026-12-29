@@ -4,8 +4,9 @@ import UIKit
 #endif
 
 // The way into Private and out again. Present it full screen (`.privateRoom`): it asks for the private PIN (or
-// has one chosen), shows the Private page, and closes itself the moment Private locks: Lock, Back, leaving
-// Lekora, a lost connection, or another phone changing the PIN.
+// has one chosen) and shows the Private page. Leaving Lekora, a lost connection or another phone changing the PIN
+// locks it at once and leaves only the PIN screen; the PIN brings back where you were. Lock, Back and Cancel
+// close it.
 
 /// A private project to make as soon as Private is open (chosen in the ordinary New Project sheet).
 struct PrivateNewProject: Equatable {
@@ -74,24 +75,40 @@ struct PrivateRoomView: View {
     @State private var toast: LKToast?
     /// Closing already: nothing closes it twice.
     @State private var left = false
+    /// Where you were when it locked by itself. Only places, by id: nothing said or typed is kept.
+    @State private var resume: [PrivateRoute] = []
+    /// The chats on the way with nothing said in them, and their project: a lock makes the client forget them.
+    @State private var newChats: [String: String] = [:]
+    /// The tab each project on the way is showing, so the PIN brings that back too.
+    @State private var tabs: [String: PrivateProjectPage.Tab] = [:]
+    /// Locked by itself once: the connection may still be on its way back.
+    @State private var returning = false
+    /// The project asked for is made once, however often the PIN is typed.
+    @State private var made = false
 
     var body: some View {
         content
             .privateTyping()
             .privateSurface()
             .task { await ask() }
-            // Locked from outside (disconnected, another phone's PIN change): nothing stays on screen.
-            .onChange(of: client.unlocked) { was, now in if was && !now && stage == .open { shut() } }
+            // Locked from outside (disconnected, another phone's PIN change): nothing private stays on screen.
+            .onChange(of: client.unlocked) { was, now in if was && !now && stage == .open { lockAway() } }
+            .onChange(of: path) {
+                noteNewChats()
+                forgetTabs()
+            }
             // Gone by any other way (the screen under it was taken down): locked all the same.
             .onDisappear { client.lock() }
             #if os(iOS)
             // Covered in the app switcher, sheets and all; locked once Lekora is left.
             .onReceive(NotificationCenter.default.publisher(for: UIScene.willDeactivateNotification)) { _ in
+                noteNewChats()
                 PrivateCover.shared.show()
             }
             .onReceive(NotificationCenter.default.publisher(for: UIScene.didEnterBackgroundNotification)) { _ in
-                client.lock()
-                shut()
+                // Held a moment longer on the way back, so nothing that was open shows while it goes.
+                PrivateCover.shared.lingers = true
+                lockAway()
             }
             #endif
     }
@@ -106,8 +123,7 @@ struct PrivateRoomView: View {
         case .enter(let wait, let canReset):
             // Under the screen, not inset into it: a navigation stack doesn't make room for that.
             VStack(spacing: 0) {
-                PrivatePinScreen(.enter(unlock: { pin in await client.pinAnswer { try await client.unlock(pin) } }),
-                                 wait: wait, done: opened, cancel: leave)
+                PrivatePinScreen(.enter(unlock: unlock), wait: wait, done: opened, cancel: leave)
                 if canReset { forgot }
             }
             .background(LK.Canvas.page.ignoresSafeArea())
@@ -124,7 +140,8 @@ struct PrivateRoomView: View {
                     .navigationDestination(for: PrivateRoute.self) { route in
                         switch route {
                         case .project(let id):
-                            PrivateProjectPage(client: client, host: host, projectId: id, path: $path)
+                            PrivateProjectPage(client: client, host: host, projectId: id, path: $path,
+                                               tab: Binding(get: { tabs[id] ?? .chats }, set: { tabs[id] = $0 }))
                         case .chat(let id):
                             PrivateChatScreen(client: client, host: host, chatId: id)
                         }
@@ -153,7 +170,12 @@ struct PrivateRoomView: View {
             .foregroundStyle(LK.Palette.danger)
             .frame(maxWidth: .infinity, minHeight: 44)
             .confirmationDialog("Erase everything private?", isPresented: $confirmingErase, titleVisibility: .visible) {
-                Button("Erase and Choose a New PIN", role: .destructive) { stage = .erase }
+                Button("Erase and Choose a New PIN", role: .destructive) {
+                    resume = []  // it's all going
+                    newChats = [:]
+                    tabs = [:]
+                    stage = .erase
+                }
             } message: {
                 Text("Every private project, chat and file is deleted for good. It can’t be undone.")
             }
@@ -172,12 +194,30 @@ struct PrivateRoomView: View {
         }
     }
 
+    /// Just back from another app the connection can still be coming up, so that's waited for.
+    private func unlock(_ pin: String) async -> PrivatePinOutcome {
+        var tries = 0
+        while true {
+            let outcome = await client.pinAnswer { try await client.unlock(pin) }
+            guard returning, outcome == .failed(PrivateError.disconnected.reason), tries < 40 else { return outcome }
+            tries += 1
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return outcome }
+        }
+    }
+
     private func opened() {
-        guard client.unlocked else { return shut() }
+        guard client.unlocked else { return lockAway() }
+        for case .chat(let id) in resume {
+            if let project = newChats[id] { client.resumeNewChat(id, in: project) }
+        }
+        path = resume
+        resume = []
+        returning = false
         stage = .open
         Task {
             try? await client.refresh()  // the page says so, and offers Try Again, when it can't
-            guard let creating else { return }
+            guard let creating, !made else { return }
+            made = true
             making = true
             defer { making = false }
             do {
@@ -192,6 +232,19 @@ struct PrivateRoomView: View {
         }
     }
 
+    private func noteNewChats() {
+        guard client.unlocked else { return }
+        for case .chat(let id) in path {
+            newChats[id] = client.isNew(id) ? client.projectId(of: id) : nil
+        }
+    }
+
+    /// A project gone back from opens on Chats again, as an ordinary one does. A lock isn't going back.
+    private func forgetTabs() {
+        guard stage == .open, client.unlocked else { return }
+        tabs = tabs.filter { path.contains(.project($0.key)) }
+    }
+
     /// Cancel, Back and Lock.
     private func leave() {
         guard !left else { return }
@@ -200,13 +253,29 @@ struct PrivateRoomView: View {
         close()
     }
 
-    /// It locked by itself: gone at once, with no animation showing what was there.
-    private func shut() {
+    /// Left for another app, or locked from outside: everything private goes at once, and the PIN screen is what
+    /// there is to come back to.
+    private func lockAway() {
+        PrivateLinks.dismiss()
+        client.lock()
         guard !left else { return }
-        left = true
+        returning = true
         var now = Transaction()
         now.disablesAnimations = true
-        withTransaction(now) { close() }
+        withTransaction(now) {
+            switch stage {
+            case .open:
+                resume = path
+                path = []
+                making = false
+                toast = nil
+                stage = .enter(wait: 0, canReset: false)
+            case .erase:
+                stage = .enter(wait: 0, canReset: true)
+            default:
+                break
+            }
+        }
     }
 }
 
@@ -248,6 +317,18 @@ enum PrivateLinks {
         url.absoluteString + "\n\nIt opens outside Private, and can stay in that app’s history."
     }
 
+    #if canImport(UIKit)
+    private static weak var question: UIAlertController?
+    #endif
+
+    /// Private is locking: the question, with its address, goes too.
+    static func dismiss() {
+        #if canImport(UIKit)
+        question?.dismiss(animated: false)
+        question = nil
+        #endif
+    }
+
     static func ask(_ url: URL) {
         guard LKLinks.opens(url) else { return }
         #if canImport(UIKit)
@@ -259,6 +340,7 @@ enum PrivateLinks {
         question.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         question.addAction(UIAlertAction(title: "Open", style: .default) { _ in UIApplication.shared.open(url) })
         top.present(question, animated: true)
+        self.question = question
         #endif
     }
 }
@@ -272,6 +354,8 @@ final class PrivateCover {
 
     private var window: UIWindow?
     private var back: NSObjectProtocol?
+    /// Set when Private locked behind the cover: it stays a moment, while what was open is taken down.
+    var lingers = false
 
     func show() {
         guard window == nil,
@@ -286,13 +370,21 @@ final class PrivateCover {
         window = cover
         back = NotificationCenter.default.addObserver(forName: UIScene.didActivateNotification, object: nil,
                                                       queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.hide() }
+            Task { @MainActor in
+                if self?.lingers == true {
+                    try? await Task.sleep(for: .milliseconds(350))
+                    // Left again meanwhile: the cover stays.
+                    guard UIApplication.shared.applicationState == .active else { return }
+                }
+                self?.hide()
+            }
         }
     }
 
     func hide() {
         window?.isHidden = true
         window = nil
+        lingers = false
         if let back { NotificationCenter.default.removeObserver(back) }
         back = nil
     }

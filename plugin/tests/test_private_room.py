@@ -291,8 +291,9 @@ def offered(body):
 
 # Word for word what the owner approved (AGENTS.md rule 7).
 APPROVED = ("This is a private chat. You can use your memory notes and what your memory recalls, but nothing said "
-            "here is saved to them or kept in your memory. Here you can't schedule anything, run commands, open "
-            "files or other chats, or message anyone, so never say you did.")
+            "here is saved to them or kept in your memory. Here you can make files and send them in this chat, "
+            "and open this project's files; you can't schedule anything, run commands, open the computer's files "
+            "or other chats, or message anyone, so never say you did.")
 
 
 def test_the_note_is_the_approved_one_once_and_only_in_the_instructions(world):

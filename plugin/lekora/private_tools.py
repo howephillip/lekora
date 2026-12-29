@@ -1,5 +1,5 @@
-"""What a private chat can do besides look things up: a to-do list, reading the agent's skills, and handing
-parts of a job to private helpers. Used by building ``ToolRoom`` where ``PrivateRoom`` would be; its history
+"""What a private chat can do besides look things up: files of its own (private_files.py), a to-do list, reading
+the agent's skills, and handing parts of a job to private helpers. Used by building ``ToolRoom`` where ``PrivateRoom`` would be; its history
 must be able to keep what helpers find (``keep_helper``, or ``keep=``), or helpers aren't offered.
 
 Hermes' own tools are offered only where this can say what they leave behind and how that is stopped. Anything
@@ -9,8 +9,9 @@ that can't be contained is not here:
   on the computer and reach anything the agent can. Containing them would take a throwaway sandbox (a container
   with none of this computer's folders or keys in it, its output held in memory, deleted afterwards, and its
   network limited so nothing can be sent out). Lekora does not build one.
-- Reading or changing files (read_file, search_files, write_file, patch) reaches the chat database and every
-  other file, and private chats never look into other chats.
+- Reading or changing the computer's files (read_file, search_files, write_file, patch) reaches the chat database
+  and every other file, and private chats never look into other chats. Files made or added in a private project
+  are kept in the sealed history instead, and have their own tools.
 - Memory, past-chat search, writing skills, Hermes' schedules, the Board, sending messages, connected services,
   MCP servers and other add-ons' tools all keep what they are given.
 - Making images, speech and video leaves the made file in Hermes' cache.
@@ -35,7 +36,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, wait
 from typing import Any, Callable, ContextManager, Optional
 
-from . import private_calls, private_room
+from . import private_calls, private_files, private_room
 from .private_room import PrivateRoom, PrivateTool, Seam, register_tool
 
 __all__ = ["ToolRoom", "HELPER_ROLE", "SHAPE_SEAMS"]
@@ -153,6 +154,7 @@ register_tool(PrivateTool(
     blocker=_blocker("delegation")))
 
 private_calls.add_to_room()         # offered only inside ``private_calls.calling`` (see ToolRoom)
+private_files.add_to_room()         # offered only where the history has somewhere to keep files (see ToolRoom)
 
 
 # ---- helpers ------------------------------------------------------------------------------------------
@@ -246,7 +248,10 @@ class ToolRoom(PrivateRoom):
 
     ``calling(chat_id, profile_id)``: a context manager each reply runs inside, which connects the call tool to
     this chat (``PrivateActions.calling``, or ``private_calls.calling`` with its ``PrivateCalls`` filled in).
-    Without it, the call tool isn't offered."""
+    Without it, the call tool isn't offered.
+
+    ``history.files(chat_id) -> private_files.Shelf``, if it has one: the reply can then make, change and read
+    private files."""
 
     def __init__(self, *args: Any, keep: Optional[Callable[[str, dict], None]] = None,
                  calling: Optional[Callable[[str, str], ContextManager]] = None, **kwargs: Any) -> None:
@@ -262,7 +267,9 @@ class ToolRoom(PrivateRoom):
     def _turn(self, turn: Any, chat_id: str, *args: Any) -> str:
         token = _JOB.set(_Job(self, turn, chat_id))
         try:
-            return super()._turn(turn, chat_id, *args)
+            files = getattr(self._history, "files", None)
+            with private_files.shelving(files(chat_id) if files else None):
+                return super()._turn(turn, chat_id, *args)
         finally:
             _JOB.reset(token)
 

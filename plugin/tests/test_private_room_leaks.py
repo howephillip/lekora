@@ -683,6 +683,127 @@ async def sc_late_listener(w):
     await w.say("late2", f"{s} {ANCHOR} again")
 
 
+async def sc_made_files(w):
+    """Files the agent makes, changes, reads and lists (lekora/private_files.py), and the user's own edit of one,
+    through the real gateway, room and sealed store. Words go in as file names, contents, edits, wrong names and a
+    path to a file of the computer's."""
+    from types import SimpleNamespace
+
+    from lekora.private_gateway import PrivateGateway
+    from lekora.private_history import PrivateHistory
+    body_word, name_word = w.secret("tanagerwillowby"), w.secret("linnetcobblestone")
+    find_word, edit_word = w.secret("shrikeharbourage"), w.secret("plovermadrigal")
+    theirs_word, job_word = w.secret("curlewparchment"), w.secret("siskinquarrel")
+    on_computer = w.base / "planted.txt"          # outside what is scanned: it must never reach the model
+    on_computer.write_text("computerfilewordzz")
+    got, ran = {}, []
+
+    def script(body):
+        messages = body.get("messages") or []
+        asked = max(i for i, m in enumerate(messages) if m["role"] == "user")
+        results = [m["content"] for m in messages[asked:] if m["role"] == "tool"]
+        ran[len(ran):] = results[len(results) - 1:]
+        words = json.dumps(messages[asked])
+        first = json.loads(results[0]).get("artifact_id") if results else None
+        if "as a job" in words:
+            steps = [{"tool": "lekora_send_file", "args": {"name": f"{job_word}.txt", "content": job_word}}]
+        else:
+            steps = [
+                {"tool": "lekora_create_artifact", "args": {"title": name_word, "kind": "html",
+                                                            "content": f"<p>{body_word} {find_word}</p>"}},
+                {"tool": "lekora_edit_artifact", "args": {"artifact_id": first, "edits": [
+                    {"find": find_word, "replace": edit_word}]}},
+                {"tool": "lekora_edit_artifact", "args": {"artifact_id": first, "edits": [
+                    {"find": find_word, "replace": "gone"}]}},                       # not there: an error
+                {"tool": "lekora_read_artifact", "args": {"artifact_id": first}},
+                {"tool": "lekora_update_artifact", "args": {"artifact_id": first, "title": name_word,
+                                                            "content": f"<b>{edit_word}</b>"}},
+                {"tool": "lekora_project_files", "args": {}},
+                {"tool": "lekora_project_files", "args": {"file": f"{name_word}.html"}},
+                {"tool": "lekora_project_files", "args": {"file": f"no-{name_word}"}},
+                {"tool": "lekora_send_file", "args": {"path": str(on_computer), "caption": body_word}},
+                {"tool": "lekora_read_artifact", "args": {"artifact_id": str(on_computer)}},
+                {"tool": "lekora_send_file", "args": {"name": f"{name_word}.csv", "content": body_word}},
+            ]
+        if len(results) < len(steps):
+            return steps[len(results)]
+        return {"text": f"Made {name_word}."}
+    w.model.script = script
+
+    class Conn:
+        def __init__(self):
+            self.got = []
+
+        def push(self, text, key=None):
+            self.got.append(json.loads(text))
+
+    class Pins:
+        rows = {}
+
+        def load(self, instance_id):
+            return self.rows.get(instance_id, {})
+
+        def save(self, instance_id, state):
+            self.rows[instance_id] = state
+
+    memory = SimpleNamespace(recall=lambda home, query: recall(query), notes=lambda home: notes(),
+                             status=lambda home: SimpleNamespace(readable=True, lost=""))
+    gateway = PrivateGateway(
+        PrivateHistory(w.homes["default"] / "lekora-private-files", "inst-1"), Pins(),
+        envelope=lambda type_, data, msg_id=None, profile_id=None: json.dumps(
+            {"type": type_, "id": msg_id, "data": data}),
+        profiles=lambda: [{"profile_id": "work", "name": "Work"}], profile_home=lambda agent: w.homes[agent],
+        memory=memory)
+    conn, count = Conn(), [0]
+
+    async def ask(type_, **data):
+        count[0] += 1
+        msg_id = str(count[0])
+        await gateway.handle(conn, "phone", type_, msg_id, data)
+        answer = next(m for m in conn.got if m["id"] == msg_id)
+        assert answer["type"] != "error", (type_, answer["data"].get("code"))
+        return answer["data"]
+
+    async def settle():
+        for _ in range(900):
+            if not gateway.busy():
+                return
+            await asyncio.sleep(0.1)
+        raise AssertionError("no answer")
+
+    await ask("private.pin.set", pin="482915", phone_key=base64.b64encode(os.urandom(32)).decode())
+    project = (await ask("private.project.create", name=f"{ANCHOR}"))["project"]["project_id"]
+
+    async def upload(data, name, **where):
+        begun = await ask("private.file.begin", name=name, size=len(data), **where)
+        await ask("private.file.chunk", upload_id=begun["upload_id"], offset=0,
+                  data=base64.b64encode(data).decode())
+        return (await ask("private.file.end", upload_id=begun["upload_id"]))["file"]
+    mine = await upload(b"first words", f"{name_word}-notes.md", project_id=project)
+    await upload(theirs_word.encode(), "mine.md", project_id=project, replaces=mine["file_id"])
+    chat = "work.p-" + "7" * 32
+    await ask("private.send", chat_id=chat, client_id="c1", project_id=project,
+              text=f"{body_word} {ANCHOR} make me things")
+    await settle()
+    history = await ask("private.history", chat_id=chat)
+    reply = history["messages"][-1]
+    w.notes["made"] = [f["name"] for f in reply.get("files", [])]
+    w.notes["results"] = [json.loads(r).get("success") for r in ran]
+    w.replies.append({"chat": chat, "out": reply["text"][:100], "deltas": 1})
+    await ask("private.job.create", chat_id=chat, prompt=f"{body_word} as a job")
+    for _ in range(900):
+        jobbed = [m["data"]["message"] for m in conn.got
+                  if m["type"] == "private.message" and m["data"]["message"].get("job_id")]
+        if jobbed:
+            break
+        await asyncio.sleep(0.1)
+    w.notes["job_made"] = [f["name"] for m in jobbed for f in m.get("files", [])]
+    listed = await ask("private.project.get", project_id=project)
+    w.notes["project_files"] = sorted(f["name"] for f in listed["files"])
+    await gateway.close()
+    w.notes["computer_read"] = "computerfilewordzz" in json.dumps([b.get("messages") for b in w.model.requests])
+
+
 # Settings and environment a scenario runs with: the same for Hermes' every debugging switch.
 CONFIGS = {
     "key_pool": lambda url: {"model": {"provider": "custom:localpool", "default": "fake", "context_length": 64000},
@@ -713,7 +834,7 @@ async def sc_watched(w):
 SCENARIOS = {f.__name__[3:]: f for f in (
     sc_web, sc_web_fails, sc_key_pool, sc_fallback, sc_images, sc_files, sc_history_broken, sc_debugging, sc_watched,
     sc_text, sc_long, sc_overflow, sc_rejected, sc_server_errors, sc_bad_answers, sc_no_server, sc_stop, sc_tools,
-    sc_attachments, sc_concurrent, sc_profiles, sc_late_listener)}
+    sc_attachments, sc_concurrent, sc_profiles, sc_late_listener, sc_made_files)}
 
 
 # ---- a normal chat afterwards ------------------------------------------------------------
@@ -964,6 +1085,16 @@ else:
         # The same scan does find an ordinary chat's words, on disk and in the log.
         found = " ".join(scan([run["base"] / "home"], ["controlmarmot"]))
         assert "state.db" in found and "agent.log" in found, f"the scan is not looking: {found}"
+
+    def test_the_files_were_really_made(run):
+        if "made" not in run["notes"]:
+            pytest.skip("not the files scenario")
+        word = "linnetcobblestone"
+        assert run["notes"]["made"] == [f"{word}.html", f"{word}.csv"], run["notes"]
+        assert run["notes"]["results"] == [True, True, False, True, True, True, True, False, False, False, True]
+        assert run["notes"]["job_made"] == ["siskinquarrel.txt"]
+        assert run["notes"]["project_files"] == sorted([f"{word}.html", f"{word}.csv", "mine.md", "siskinquarrel.txt"])
+        assert not run["notes"]["computer_read"], "a path argument read a file of the computer's"
 
     def test_no_file_holds_the_words(run):
         hits = scan([run["base"] / "home", run["base"] / "tmp"] + [Path(p) for p in run["outside"]], run["secrets"])

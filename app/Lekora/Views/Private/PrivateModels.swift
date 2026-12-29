@@ -167,16 +167,31 @@ struct PrivateFile: Codable, Equatable, Hashable, Identifiable, Sendable, Privat
     let size: Int
     /// image | video | audio | document
     let kind: String
-    /// upload | chat_copy (an ordinary chat copied in, read-only).
+    /// upload | chat_copy (an ordinary chat copied in, read-only) | agent (one it made).
     let source: String
     let created_at: String
+    /// The agent that made it (its profile id); nil when the user added it. The user can't edit an agent's file.
+    var made_by: String? = nil
+    /// When it was last written over; nil: never.
+    var updated_at: String? = nil
+    /// False, in a project's list only: sent in one of its chats, not added to the project.
+    var added: Bool? = nil
 
     var id: String { file_id }
     var isImage: Bool { kind == "image" }
     var isChatCopy: Bool { source == "chat_copy" }
+    /// Part of its chat: it can be read from the project, not changed or removed there.
+    var isFromChat: Bool { added == false }
+    /// A text or Markdown file the user added, small enough to edit on the phone (as `ProjectFile.isEditableText`).
+    var isEditableText: Bool {
+        guard source == "upload", made_by == nil, !isFromChat, size <= 512 * 1024 else { return false }
+        return mime.lowercased().hasPrefix("text/")
+            || ["md", "markdown", "txt"].contains((name as NSString).pathExtension.lowercased())
+    }
 
     init(file_id: String, name: String, mime: String = "application/octet-stream", size: Int = 0,
-         kind: String = "document", source: String = "upload", created_at: String = "") {
+         kind: String = "document", source: String = "upload", created_at: String = "", made_by: String? = nil,
+         added: Bool? = nil) {
         self.file_id = file_id
         self.name = name
         self.mime = mime
@@ -184,9 +199,13 @@ struct PrivateFile: Codable, Equatable, Hashable, Identifiable, Sendable, Privat
         self.kind = kind
         self.source = source
         self.created_at = created_at
+        self.made_by = made_by
+        self.added = added
     }
 
-    private enum Key: String, CodingKey { case file_id, name, mime, size, kind, source, created_at }
+    private enum Key: String, CodingKey {
+        case file_id, name, mime, size, kind, source, created_at, made_by, updated_at, added
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Key.self)
@@ -197,6 +216,9 @@ struct PrivateFile: Codable, Equatable, Hashable, Identifiable, Sendable, Privat
         kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "document"
         source = try c.decodeIfPresent(String.self, forKey: .source) ?? "upload"
         created_at = try c.decodeIfPresent(String.self, forKey: .created_at) ?? ""
+        made_by = try c.decodeIfPresent(String.self, forKey: .made_by)
+        updated_at = try c.decodeIfPresent(String.self, forKey: .updated_at)
+        added = try c.decodeIfPresent(Bool.self, forKey: .added)
     }
 }
 

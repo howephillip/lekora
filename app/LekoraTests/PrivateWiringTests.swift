@@ -2,6 +2,8 @@ import XCTest
 import SwiftUI
 import PDFKit
 import Security
+import Network
+import WebKit
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -252,6 +254,180 @@ final class PrivateWiringTests: XCTestCase {
         XCTAssertEqual(client.thread(chatId).messages.map(\.text), ["from before"])
         XCTAssertTrue(inputs(in: window).isEmpty, "no message box")
     }
+
+    /// A voice memo goes as its words, under the id its sound is kept by; the sound stays here until the lock.
+    func testAMemoGoesAsItsWordsAndItsSoundStaysUntilTheLock() async throws {
+        let fake = FakePrivateTransport()
+        fake.answers["private.send"] = { _ in throw PrivateError.disconnected }
+        let client = PrivateClient(transport: fake)
+        try await client.unlock("123456")
+        var memo = PrivateMemo(rate: 24_000)
+        memo.words = secret
+        client.keep(memo, for: "m1")
+        try? await client.send(chatId, text: memo.words, id: "m1")
+        let sent = try XCTUnwrap(fake.last("private.send"))
+        XCTAssertEqual(sent["client_id"] as? String, "m1")
+        XCTAssertEqual(Set(sent.keys), ["chat_id", "client_id", "text"], "no sound goes with it")
+        XCTAssertEqual(client.memos["m1"]?.words, secret)
+        client.spokenChats.insert(chatId)
+        client.lock()
+        XCTAssertTrue(client.memos.isEmpty)
+        client.keep(memo, for: "late")
+        XCTAssertTrue(client.memos.isEmpty, "nothing is kept while locked")
+        XCTAssertEqual(client.spokenChats, [chatId], "voice replies are as you left them")
+    }
+
+    /// A chat with nothing said in it is forgotten by a lock; the room takes it up again to put you back in it.
+    func testANewChatIsTakenUpAgainAfterALock() async throws {
+        let client = PrivateClient(transport: FakePrivateTransport())
+        try await client.unlock("123456")
+        let id = client.newChat(in: projectId, with: "default")
+        client.lock()
+        XCTAssertFalse(client.isNew(id))
+        client.resumeNewChat(id, in: projectId)
+        XCTAssertFalse(client.isNew(id), "not while locked")
+        try await client.unlock("123456")
+        client.resumeNewChat(id, in: projectId)
+        XCTAssertTrue(client.isNew(id))
+        XCTAssertEqual(client.projectId(of: id), projectId)
+    }
+
+    #if canImport(UIKit)
+    /// Counts whoever knocks on a port of this computer.
+    private final class Door {
+        let listener: NWListener
+        private(set) var knocks = 0
+
+        init() throws {
+            listener = try NWListener(using: .tcp, on: .any)
+            listener.newConnectionHandler = { [weak self] connection in
+                self?.knocks += 1
+                connection.cancel()
+            }
+            listener.start(queue: .main)
+        }
+
+        var port: UInt16 { listener.port?.rawValue ?? 0 }
+    }
+
+    /// Everything a page can try to reach out with.
+    private func nosyPage(_ port: UInt16) -> String {
+        let out = "http://127.0.0.1:\(port)"
+        return """
+        <!doctype html><html><head>
+        <link rel="preconnect" href="\(out)"><link rel="dns-prefetch" href="\(out)"><link rel="stylesheet" href="\(out)/s.css">
+        <script src="\(out)/x.js"></script></head><body>
+        <img src="\(out)/i.png"><iframe src="\(out)/frame"></iframe>
+        <form id="f" action="\(out)/form" method="post"><input name="a" value="secret"></form>
+        <a id="a" href="\(out)/link">go</a><a id="p" ping="\(out)/ping" href="#x">ping</a>
+        <script>
+        window.results = { sum: 2 + 3 };
+        localStorage.setItem('k', 'kept'); results.kept = localStorage.getItem('k');
+        fetch('\(out)/fetch').then(function () { results.fetch = 'went' }, function () { results.fetch = 'blocked' });
+        try { var x = new XMLHttpRequest(); x.open('GET', '\(out)/xhr'); x.send(); } catch (e) {}
+        try { new WebSocket('ws://127.0.0.1:\(port)/ws'); } catch (e) {}
+        try { new EventSource('\(out)/events'); } catch (e) {}
+        try { navigator.sendBeacon('\(out)/beacon', 'secret'); } catch (e) {}
+        results.rtc = typeof RTCPeerConnection;
+        results.share = typeof navigator.share;
+        results.clipboard = typeof navigator.clipboard;
+        var inner = document.createElement('iframe'); document.body.appendChild(inner);
+        results.innerRTC = typeof inner.contentWindow.RTCPeerConnection;
+        results.opened = String(window.open('\(out)/popup'));
+        setTimeout(function () {
+          var early = document.createElement('link'); early.rel = 'preconnect'; early.href = '\(out)';
+          document.head.appendChild(early);
+          document.getElementById('p').click(); document.getElementById('a').click();
+          document.getElementById('f').submit();
+        }, 200);
+        setTimeout(function () { location.href = '\(out)/away'; }, 500);
+        setTimeout(function () {
+          var m = document.createElement('meta'); m.httpEquiv = 'refresh'; m.content = '0;url=\(out)/refresh';
+          document.head.appendChild(m);
+        }, 800);
+        setTimeout(function () { location.reload(); }, 1100);
+        </script></body></html>
+        """
+    }
+
+    private func results(_ view: WKWebView) async -> [String: Any] {
+        let text = try? await view.evaluateJavaScript("JSON.stringify(window.results || {})") as? String
+        return text.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } ?? [:]
+    }
+
+    func testAPageInPrivateReachesNothing() async throws {
+        let door = try Door()
+        defer { door.listener.cancel() }
+        await wait { door.port != 0 }
+        // The same page in an ordinary web view does knock: the test can see it.
+        let plain = WKWebView(frame: CGRect(x: 0, y: 0, width: 300, height: 400))
+        let window = try show(Color.clear)
+        defer { window.isHidden = true }
+        window.addSubview(plain)
+        plain.loadHTMLString(nosyPage(door.port), baseURL: nil)
+        for _ in 0..<600 where door.knocks == 0 { try await Task.sleep(nanoseconds: 50_000_000) }
+        XCTAssertGreaterThan(door.knocks, 0)
+        plain.stopLoading()
+        plain.loadHTMLString("", baseURL: nil)
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        let before = door.knocks
+
+        let page = PrivateWebPage()
+        page.webView.frame = CGRect(x: 0, y: 0, width: 300, height: 400)
+        window.addSubview(page.webView)
+        await page.show(nosyPage(door.port))
+        XCTAssertFalse(page.failed)
+        for _ in 0..<600 {
+            if await results(page.webView)["sum"] != nil { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        try await Task.sleep(nanoseconds: 2_500_000_000)  // past everything it tries later
+
+        XCTAssertEqual(door.knocks - before, 0, "nothing left the page")
+        XCTAssertEqual(page.webView.url?.host, PrivateWebPage.home.host, "and it's still the page")
+        let found = await results(page.webView)
+        XCTAssertEqual(page.webView.configuration.websiteDataStore.proxyConfigurations.count, 1)
+        XCTAssertFalse(page.webView.configuration.websiteDataStore.isPersistent)
+        XCTAssertEqual(found["sum"] as? Int, 5, "its own script runs")
+        XCTAssertEqual(found["kept"] as? String, "kept", "and can keep things while it's open")
+        XCTAssertEqual(found["fetch"] as? String, "blocked")
+        XCTAssertEqual(found["opened"] as? String, "null")
+        for name in ["rtc", "innerRTC", "share", "clipboard"] {
+            XCTAssertEqual(found[name] as? String, "undefined", name)
+        }
+
+        // What one page kept isn't there for the next.
+        let next = PrivateWebPage()
+        await next.show("<script>window.results = { kept: localStorage.getItem('k') || 'none' }</script>")
+        window.addSubview(next.webView)
+        var seen = ""
+        for _ in 0..<100 where seen.isEmpty {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            seen = await results(next.webView)["kept"] as? String ?? ""
+        }
+        XCTAssertEqual(seen, "none")
+    }
+
+    func testADrawingAnAgentMadeOpensAsAPage() {
+        XCTAssertTrue(PrivateWebPage.shows(name: "map.svg", mime: "image/svg+xml"))
+        XCTAssertTrue(PrivateWebPage.shows(name: "calculator.html", mime: "text/html"))
+        XCTAssertFalse(PrivateWebPage.shows(name: "photo.png", mime: "image/png"))
+        XCTAssertFalse(PrivateWebPage.shows(name: "notes.md", mime: "text/markdown"))
+    }
+
+    func testAPageCanOnlyStayOnItself() {
+        let home = PrivateWebPage.home
+        XCTAssertTrue(PrivateWebPage.allows(home, mainFrame: true, opening: true))
+        XCTAssertTrue(PrivateWebPage.allows(URL(string: home.absoluteString + "#two"), mainFrame: true, opening: false))
+        XCTAssertFalse(PrivateWebPage.allows(home, mainFrame: true, opening: false), "a reload would fetch")
+        for url in ["https://example.com/", "mailto:a@example.com", "data:text/html,x", "tel:5", "file:///etc/hosts"] {
+            XCTAssertFalse(PrivateWebPage.allows(URL(string: url), mainFrame: true, opening: false), url)
+            XCTAssertFalse(PrivateWebPage.allows(URL(string: url), mainFrame: false, opening: false), url)
+        }
+        XCTAssertFalse(PrivateWebPage.allows(home, mainFrame: nil, opening: false), "no new window")
+        XCTAssertTrue(PrivateWebPage.sealed("<!DOCTYPE html><p>").hasPrefix("<!DOCTYPE html><meta"))
+    }
+    #endif
 
     func testWhatIsSaidAfterACallCardTurnsUpGoesBelowIt() {
         var spot = PrivateCallSpot.next(nil, current: nil, lastSeq: 2)

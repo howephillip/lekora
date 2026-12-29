@@ -56,6 +56,12 @@ public final class RecordingMeter: ObservableObject {
     @Published public fileprivate(set) var elapsed: TimeInterval = 0
     /// The newest levels (0…1), for the live waveform.
     @Published public fileprivate(set) var levels: [Double] = []
+
+    /// For a recording made elsewhere (a private voice memo, kept in memory).
+    func show(elapsed: TimeInterval, levels: [Double]) {
+        self.elapsed = elapsed
+        self.levels = levels
+    }
 }
 
 /// Records one voice note at a time (AAC in .m4a), as in Messages: tap to start, stop to
@@ -274,6 +280,8 @@ public final class VoicePlayer: NSObject, ObservableObject, AVAudioPlayerDelegat
     private var player: AVAudioPlayer?
     private var timer: Timer?
     private var parts: [URL] = []
+    /// A note held only in memory (a private voice memo): it stands in for the one part, and is never a file.
+    private var held: Data?
     private var lengths: [TimeInterval] = []
     private var index = 0
     /// Waiting for the next part of a reply still being spoken.
@@ -316,6 +324,28 @@ public final class VoicePlayer: NSObject, ObservableObject, AVAudioPlayerDelegat
 
     public func play(id: String, url: URL, from fraction: Double) {
         play(id: id, urls: [url], from: fraction)
+    }
+
+    /// Plays or pauses a note that's only in memory.
+    func toggle(id: String, data: @autoclosure () -> Data) {
+        if currentId == id, player != nil { return isPlaying ? pause() : resume() }
+        play(id: id, data: data(), from: 0)
+    }
+
+    func seek(id: String, data: @autoclosure () -> Data, to fraction: Double) {
+        guard currentId == id, held != nil else { return play(id: id, data: data(), from: fraction) }
+        seek(id: id, urls: [], to: fraction)
+    }
+
+    private func play(id: String, data: Data, from fraction: Double) {
+        guard !AudioSessionOwner.appLocked else { return }
+        stop()
+        guard !AudioSessionOwner.handsFree else { return }
+        held = data
+        parts = [URL(fileURLWithPath: "/dev/null")]  // never read: `held` is
+        lengths = [(try? AVAudioPlayer(data: data))?.duration ?? 0]
+        currentId = id
+        start(at: fraction)
     }
 
     public func play(id: String, urls: [URL], from fraction: Double) {
@@ -390,7 +420,7 @@ public final class VoicePlayer: NSObject, ObservableObject, AVAudioPlayerDelegat
                 try session.setActive(true)
             }
             #endif
-            let next = try AVAudioPlayer(contentsOf: parts[part])
+            let next = try held.map { try AVAudioPlayer(data: $0) } ?? AVAudioPlayer(contentsOf: parts[part])
             next.delegate = self
             next.currentTime = min(time, next.duration)
             player = next
@@ -446,6 +476,7 @@ public final class VoicePlayer: NSObject, ObservableObject, AVAudioPlayerDelegat
         progress = 0
         failedId = nil
         parts = []
+        held = nil
         lengths = []
         index = 0
     }

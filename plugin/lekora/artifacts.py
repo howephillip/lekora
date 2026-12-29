@@ -116,6 +116,39 @@ def from_file(path: Any, name: Optional[str] = None) -> Optional[dict]:
             "language": CODE_LANGUAGES.get(suffix) if kind == "code" else None, "content": content}
 
 
+def apply_edits(content: str, edits: Any) -> str:
+    """Line and find-and-replace edits (lekora_edit_artifact; private chats use it too)."""
+    if not isinstance(edits, list) or not edits:
+        raise ArtifactError("INVALID_ARTIFACT", "Which edits? Give a list of line or find/replace edits.")
+    lines = content.split("\n")
+    line_edits, replaces = [], []
+    for edit in edits:
+        if not isinstance(edit, dict):
+            raise ArtifactError("INVALID_ARTIFACT", "Each edit is an object.")
+        if "find" in edit:
+            replaces.append(edit)
+        else:
+            try:
+                start = int(edit["line_start"])
+                end = int(edit.get("line_end", start))
+            except (KeyError, TypeError, ValueError):
+                raise ArtifactError("INVALID_ARTIFACT", "A line edit needs line_start (and line_end).")
+            if start < 1 or end < start - 1 or start > len(lines) + 1:
+                raise ArtifactError("INVALID_ARTIFACT", f"Lines {start}-{end} aren't in it (it has {len(lines)}).")
+            line_edits.append((start, min(end, len(lines)), str(edit.get("replacement", ""))))
+    # Bottom-up, so earlier line numbers stay right (they refer to the version read).
+    for start, end, replacement in sorted(line_edits, key=lambda e: e[0], reverse=True):
+        new = replacement.split("\n") if replacement != "" else []
+        lines[start - 1:end] = new
+    content = "\n".join(lines)
+    for edit in replaces:
+        find = str(edit.get("find") or "")
+        if not find or find not in content:
+            raise ArtifactError("INVALID_ARTIFACT", f"Couldn't find {find[:60]!r} in it.")
+        content = content.replace(find, str(edit.get("replace", "")), 1 if not edit.get("all") else -1)
+    return content
+
+
 # (profile, payload) -> seq: a chat message (a card) saved and sent to the phones
 Publish = Callable[[str, dict], Awaitable[int]]
 # (profile, card) -> None: tell open phones an artifact changed
@@ -204,36 +237,7 @@ class Artifacts:
     async def edit(self, profile_id: str, artifact_id: Any, edits: Any, note: Any = None) -> dict:
         """Changes to some lines, or find-and-replace, applied to the latest version (a new one)."""
         row = self._own(profile_id, artifact_id)
-        latest = self.store.artifact_version(row["artifact_id"])
-        content = latest["content"]
-        if not isinstance(edits, list) or not edits:
-            raise ArtifactError("INVALID_ARTIFACT", "Which edits? Give a list of line or find/replace edits.")
-        lines = content.split("\n")
-        line_edits, replaces = [], []
-        for edit in edits:
-            if not isinstance(edit, dict):
-                raise ArtifactError("INVALID_ARTIFACT", "Each edit is an object.")
-            if "find" in edit:
-                replaces.append(edit)
-            else:
-                try:
-                    start = int(edit["line_start"])
-                    end = int(edit.get("line_end", start))
-                except (KeyError, TypeError, ValueError):
-                    raise ArtifactError("INVALID_ARTIFACT", "A line edit needs line_start (and line_end).")
-                if start < 1 or end < start - 1 or start > len(lines) + 1:
-                    raise ArtifactError("INVALID_ARTIFACT", f"Lines {start}-{end} aren't in it (it has {len(lines)}).")
-                line_edits.append((start, min(end, len(lines)), str(edit.get("replacement", ""))))
-        # Bottom-up, so earlier line numbers stay right (they refer to the version read).
-        for start, end, replacement in sorted(line_edits, key=lambda e: e[0], reverse=True):
-            new = replacement.split("\n") if replacement != "" else []
-            lines[start - 1:end] = new
-        content = "\n".join(lines)
-        for edit in replaces:
-            find = str(edit.get("find") or "")
-            if not find or find not in content:
-                raise ArtifactError("INVALID_ARTIFACT", f"Couldn't find {find[:60]!r} in it.")
-            content = content.replace(find, str(edit.get("replace", "")), 1 if not edit.get("all") else -1)
+        content = apply_edits(self.store.artifact_version(row["artifact_id"])["content"], edits)
         return await self.update(profile_id, row["artifact_id"], content, note=note, base=row["version"])
 
     async def announce_outside_changes(self) -> int:

@@ -1304,14 +1304,20 @@ struct NewChatPicker: View {
 
     private func row(_ agent: (key: AgentKey, client: GatewayClient, profile: ProfileData)) -> LKAgentPickRow.Content {
         let id = agent.profile.profile_id
-        let about = agent.profile.description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        // What it's for; without that, the name of the last chat with it (untitled ones say nothing useful).
-        let last = HomeFeed.items(for: agent.key, client: agent.client, profile: agent.profile, agentName: agent.profile.name)
-            .filter { $0.chat.map { agent.client.retitled($0) }?.title?.isEmpty == false }
-            .max { ($0.card.date ?? .distantPast) < ($1.card.date ?? .distantPast) }
         return .init(id: id, palette: agent.client.avatarPalettes[id], name: agent.profile.name,
-                     detail: !about.isEmpty ? LKChatText.preview(about) : last.map { "Last: " + $0.card.title },
+                     detail: Self.detail(agent.key, agent.client, agent.profile),
                      computer: hosts.hasSeveral ? agent.client.savedHost?.instanceName ?? "Hermes" : nil)
+    }
+
+    /// What it's for; without that, the name of the last chat with it (untitled ones say nothing useful). The
+    /// private project's picker says the same.
+    static func detail(_ key: AgentKey, _ client: GatewayClient, _ profile: ProfileData) -> String? {
+        let about = profile.description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !about.isEmpty { return LKChatText.preview(about) }
+        let last = HomeFeed.items(for: key, client: client, profile: profile, agentName: profile.name)
+            .filter { $0.chat.map { client.retitled($0) }?.title?.isEmpty == false }
+            .max { ($0.card.date ?? .distantPast) < ($1.card.date ?? .distantPast) }
+        return last.map { "Last: " + $0.card.title }
     }
 }
 

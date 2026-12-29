@@ -4,7 +4,8 @@ import UniformTypeIdentifiers
 
 // A private chat. It looks like an ordinary one (the same bubbles, typing dots and message bar) but it is its own
 // screen: it is handed only `PrivateClient` and `PrivateHost`, so nothing typed here can reach the ordinary send,
-// drafts, cache or voice notes. What's typed lives in this view's state and goes with it.
+// drafts, cache or voice notes. What's typed lives in this view's state and goes with it. Voice works as it looks
+// in an ordinary chat (a memo, voice replies, Listen, Call) but all on the iPhone (docs/private-voice.md).
 
 /// Where a chat's calls stand among its messages: after the last one there was when the card now asking (or the
 /// call now on) turned up. What's said later goes below, so the newest is never hidden behind the card.
@@ -49,6 +50,8 @@ struct PrivateChatScreen: View {
     @State private var confirmingDelete = false
     @State private var settingUpCalls = false
     @State private var callSpot: PrivateCallSpot?
+    /// The call screen is up.
+    @State private var calling = false
     /// Speaking and hearing, all on the iPhone (docs/private-voice.md).
     @StateObject private var voice: PrivateVoice
     @Environment(\.dismiss) private var dismiss
@@ -76,6 +79,17 @@ struct PrivateChatScreen: View {
     /// Its agent has been deleted: to read only.
     private var readOnly: Bool { client.agentDeleted(chatId) }
     private var canSend: Bool { !readOnly && !paused && !sending && (!typed.isEmpty || !attachments.isEmpty) }
+    private var spoken: Bool { client.spokenChats.contains(chatId) }
+    private static let draftId = "voice-draft"
+
+    /// For the ordinary speaker button: off, or plain voice. There's no personality voice here: it's made off the
+    /// iPhone.
+    private var replySettings: AgentVoiceSettings {
+        var settings = host.voiceSettings(profileId)
+        settings.speak = spoken ? "always" : "off"
+        settings.style = "tts"
+        return settings
+    }
 
     var body: some View {
         messageList
@@ -104,12 +118,16 @@ struct PrivateChatScreen: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .principal) { header }
-                // Where an ordinary chat has Call: talking hands-free.
+                // As in an ordinary chat: Call, voice replies, everything else.
                 ToolbarItem(placement: .primaryAction) {
-                    Button { talk() } label: { Image(systemName: "phone") }
-                        .disabled(readOnly || paused || voice.machine.isActive)
-                        .accessibilityLabel("Talk")
-                        .accessibilityHint("Talk hands-free: your words are sent when you pause")
+                    Button { call() } label: { Image(systemName: "phone") }
+                        .disabled(readOnly || paused || voice.machine.kind == .memo)
+                        .accessibilityLabel("Call")
+                        .accessibilityHint("Starts a hands-free call with \(name)")
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    ChatVoiceButton(settings: replySettings, ready: !readOnly, hasHermesVoice: false,
+                                    choose: setVoiceReplies, hint: "Replies are read aloud on this iPhone")
                 }
                 ToolbarItem(placement: .primaryAction) { menu }
             }
@@ -118,11 +136,14 @@ struct PrivateChatScreen: View {
             .onReceive(client.arrivals) { heard($0) }
             .onChange(of: client.unlocked) { _, unlocked in if !unlocked { voice.lock() } }
             .onAppear { prepareVoice() }
-            .onDisappear { voice.leave() }
+            // Not for the call screen going up over this one.
+            .onDisappear { if !calling || !client.unlocked { voice.leave() } }
             .onChange(of: gone) { _, gone in if gone { dismiss() } }
             .onChange(of: readOnly) { _, readOnly in
                 guard readOnly else { return }
+                calling = false
                 voice.end()
+                voice.discardMemo()
                 inputFocused = false
             }
             .photosPicker(isPresented: $choosingPhotos, selection: $photos,
@@ -137,8 +158,7 @@ struct PrivateChatScreen: View {
                     }
                 }
             }
-            .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.item],
-                          allowsMultipleSelection: true) { result in
+            .choosingFiles(isPresented: $choosingFiles) { result in
                 guard case .success(let urls) = result else { return }
                 for url in urls {
                     do { attach(try PrivatePicked.file(url)) }
@@ -153,6 +173,9 @@ struct PrivateChatScreen: View {
                 }
                 .ignoresSafeArea()
             }
+            .fullScreenCover(isPresented: $calling) { callScreen }
+            #else
+            .sheet(isPresented: $calling) { callScreen }
             #endif
             .sheet(item: $opened) { PrivateFileViewer(client: client, file: $0) }
             .sheet(isPresented: $settingUpCalls) {
@@ -357,44 +380,58 @@ struct PrivateChatScreen: View {
             LKSystemNotice(message.text)
         } else {
             if let files = message.files, !files.isEmpty {
-                fileChips(files, fromUser: message.isUser)
+                fileCards(files, fromUser: message.isUser)
+                    .modifier(TimeReveal(date: message.date, reveal: timeReveal, width: Self.timeRevealWidth))
             }
-            if !message.text.isEmpty {
+            if message.isUser, let id = message.client_id, let memo = client.memos[id] {
+                PrivateMemoBubble(memo: memo, id: id, player: voice.player)
+                    .offset(x: -timeReveal)
+                    .modifier(TimeReveal(date: message.date, reveal: timeReveal, width: Self.timeRevealWidth))
+            } else if !message.text.isEmpty {
                 LKMessageBubble(message.text, from: message.isUser ? .user : .agent,
                                 readAloud: message.isUser ? nil : { readAloud(message) })
                     .offset(x: -timeReveal)
+                    // Listen, where an ordinary chat has it.
+                    .overlay(alignment: .bottomLeading) {
+                        if !message.isUser {
+                            LKListenButton(speaking: voice.machine.speakingId == String(message.seq)) {
+                                readAloud(message)
+                            }
+                            .padding(.leading, LK.Spacing.xs)
+                            .offset(x: -timeReveal, y: 26)
+                        }
+                    }
+                    .padding(.bottom, message.isUser ? 0 : 22)
                     .modifier(TimeReveal(date: message.date, reveal: timeReveal, width: Self.timeRevealWidth))
             }
         }
     }
 
-    private func fileChips(_ files: [PrivateFile], fromUser: Bool) -> some View {
-        VStack(alignment: fromUser ? .trailing : .leading, spacing: LK.Spacing.xs) {
-            ForEach(files) { file in
-                Button { opened = file } label: {
-                    HStack(spacing: LK.Spacing.sm) {
-                        Image(systemName: file.isImage ? "photo" : "doc")
-                        Text(file.name).lineLimit(1).truncationMode(.middle)
-                    }
-                    .font(LK.Typography.subheadline.weight(.semibold))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    .background(LK.Surface.inset, in: RoundedRectangle(cornerRadius: LK.Radius.bubble, style: .continuous))
-                }
-                .buttonStyle(.lkPressable)
-                .accessibilityLabel("File, \(file.name)")
-                .accessibilityHint("Opens it")
-            }
-        }
-        .padding(fromUser ? .leading : .trailing, LK.Size.bubbleSideMargin)
-        .frame(maxWidth: .infinity, alignment: fromUser ? .trailing : .leading)
-        .offset(x: -timeReveal)
+    /// The same file cards as an ordinary chat's. A photo is drawn from memory: nothing is kept on the phone.
+    private func fileCards(_ files: [PrivateFile], fromUser: Bool) -> some View {
+        let file = { (card: ChatFile) in files.first { $0.file_id == card.file_id } }
+        return LKMessageFiles(
+            files.map { ChatFile(file_id: $0.file_id, name: $0.name, mime: $0.mime, size: $0.size, kind: $0.kind) },
+            fromUser: fromUser, load: { _ in nil },
+            data: { card in
+                guard let wanted = file(card) else { return nil }
+                return try? await client.data(for: wanted)
+            },
+            open: { opened = file($0) })
+            .offset(x: -timeReveal)
     }
 
     @ViewBuilder
     private func pending(_ message: PrivateOutgoing) -> some View {
-        if !message.files.isEmpty { fileChips(message.files, fromUser: true) }
-        if !message.text.isEmpty {
+        if !message.files.isEmpty { fileCards(message.files, fromUser: true) }
+        if let memo = client.memos[message.client_id] {
+            PrivateMemoBubble(memo: memo, id: message.client_id, player: voice.player)
+            if let failure = message.failure {
+                Label("Not delivered: \(failure)", systemImage: "exclamationmark.circle")
+                    .font(LK.Typography.caption).foregroundStyle(LK.Palette.danger)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        } else if !message.text.isEmpty {
             LKMessageBubble(message.text, from: .user,
                             delivery: message.failure.map { .failed($0) } ?? .sending)
         } else if let failure = message.failure {
@@ -438,13 +475,41 @@ struct PrivateChatScreen: View {
                     .padding(.horizontal, LK.Spacing.lg)
             }
             if !attachments.isEmpty { strip }
-            PrivateVoiceBar(voice: voice)
-                .padding(.horizontal, LK.Spacing.lg)
+            PrivateVoiceNotice(voice: voice)
             LKComposer("Message \(name)", text: $draft, canSend: canSend, focus: $inputFocused,
-                       accessory: AnyView(attachMenu), action: action, focusRequest: focusRequests, onSend: send)
+                       accessory: AnyView(attachMenu), replacement: voiceBar, replacementID: voiceStage,
+                       action: action, focusRequest: focusRequests, onSend: send)
                 .id(composerID)
                 .disabled(paused)
+                .animation(.spring(duration: 0.42, bounce: 0.22), value: voiceStage)
+                // Haptics: recording started, stopped, and sent or thrown away.
+                .sensoryFeedback(.impact(weight: .medium), trigger: recording) { _, now in now }
+                .sensoryFeedback(.impact(weight: .light), trigger: voice.memo == nil) { was, _ in !was }
         }
+    }
+
+    private var recording: Bool { voice.machine.phase == .recording }
+
+    /// idle / recording / review, for the bar's animation.
+    private var voiceStage: String {
+        if recording { return "recording" }
+        return voice.memo != nil ? "review" : "idle"
+    }
+
+    /// While recording, and while a recorded memo waits to be sent, the whole bar is the memo, as in an ordinary
+    /// chat.
+    private var voiceBar: AnyView? {
+        if recording {
+            return AnyView(LKRecordingNow(meter: voice.meter) { voice.done() })
+        }
+        if let memo = voice.memo {
+            return AnyView(PrivateMemoDraft(voice: voice, player: voice.player, memo: memo, id: Self.draftId,
+                                            recordMore: record, send: sendMemo))
+        }
+        if voice.machine.phase == .finishing {
+            return AnyView(ProgressView().frame(maxWidth: .infinity, minHeight: 44))
+        }
+        return nil
     }
 
     /// Stop while the agent works, the microphone while there's nothing typed, else Send.
@@ -452,8 +517,7 @@ struct PrivateChatScreen: View {
         guard typed.isEmpty, attachments.isEmpty else { return nil }
         if working { return AnyView(stopButton) }
         if voice.machine.isActive { return nil }
-        // Held as in an ordinary chat, but it types what you say: no recording is made.
-        return AnyView(LKFieldMicButton(label: "Dictate", hint: "Hold briefly, then speak", action: dictate))
+        return AnyView(LKFieldMicButton(action: record))
     }
 
     private var stopButton: some View {
@@ -476,7 +540,7 @@ struct PrivateChatScreen: View {
                 Button("Take Photo", systemImage: "camera") { takingPhoto = true }
             }
             #endif
-            Button("Choose Files", systemImage: "folder") { choosingFiles = true }
+            ChooseFilesButton { choosingFiles = true }
         } label: {
             Image(systemName: "plus")
                 .font(.system(size: 18, weight: .semibold))
@@ -519,15 +583,49 @@ struct PrivateChatScreen: View {
 
     // MARK: - Voice
 
-    private func dictate() {
+    private func record() {
         prepareVoice()
-        voice.dictate()
+        voice.record()
     }
 
-    private func talk() {
+    /// The memo goes as its words. Its sound stays on this iPhone, to be played until Private locks.
+    private func sendMemo() {
+        guard !readOnly, !paused, let memo = voice.takeMemo() else { return }
+        let id = UUID().uuidString.lowercased()
+        client.keep(memo, for: id)
+        isAtBottom = true
+        toBottom()
+        Task {
+            do { try await client.send(chatId, text: memo.words, id: id) }
+            catch {
+                // Kept in the chat with Try Again; refused outright, its words go to the message box.
+                guard client.unlocked, !client.thread(chatId).pending.contains(where: { $0.client_id == id })
+                else { return }
+                draft = draft.isEmpty ? memo.words : draft + " " + memo.words
+                toast = LKToast(text: PrivateWords.reason(error))
+            }
+        }
+    }
+
+    private func call() {
         inputFocused = false
+        voice.player.stop()
+        voice.hush()
         prepareVoice()
-        voice.converse()
+        calling = true
+    }
+
+    private var callScreen: some View {
+        PrivateCallView(voice: voice, agentId: profileId, agentName: name, palette: host.palette(profileId))
+    }
+
+    private func setVoiceReplies(_ style: String?) {
+        if style == nil {
+            client.spokenChats.remove(chatId)
+            voice.hush()
+        } else {
+            client.spokenChats.insert(chatId)
+        }
     }
 
     /// The same reply again stops the reading.
@@ -564,6 +662,9 @@ struct PrivateChatScreen: View {
             voice.replyFailed()
         } else {
             voice.replyArrived(id: String(message.seq), text: message.text)
+            guard spoken, !message.isUser, !message.text.isEmpty else { return }
+            prepareVoice()
+            voice.speakReply(id: String(message.seq), text: message.text)
         }
     }
 
@@ -654,6 +755,45 @@ struct PrivateChatScreen: View {
             do { try await client.delete(chatId) }  // `gone` leaves the screen
             catch { toast = LKToast(text: PrivateWords.reason(error)) }
             if client.chat(chatId) == nil { dismiss() }
+        }
+    }
+}
+
+/// A sent voice memo, in the ordinary voice bubble, with what was said under it.
+private struct PrivateMemoBubble: View {
+    let memo: PrivateMemo
+    let id: String
+    @ObservedObject var player: VoicePlayer
+
+    var body: some View {
+        LKVoiceFollowing(player.currentId == id ? player.position : nil) { progress in
+            LKVoiceBubble(memo.details, fromUser: true, transcript: memo.words,
+                          isPlaying: player.currentId == id && player.isPlaying, progress: progress,
+                          onToggle: { player.toggle(id: id, data: memo.wav()) },
+                          onSeek: { player.seek(id: id, data: memo.wav(), to: $0) })
+        }
+        .modifier(LKCopyMenu(memo.words, copyLabel: "Copy Transcript"))
+    }
+}
+
+/// A recorded memo waiting to go, in the ordinary review bar.
+private struct PrivateMemoDraft: View {
+    @ObservedObject var voice: PrivateVoice
+    @ObservedObject var player: VoicePlayer
+    let memo: PrivateMemo
+    let id: String
+    let recordMore: () -> Void
+    let send: () -> Void
+
+    var body: some View {
+        LKVoiceFollowing(player.currentId == id ? player.position : nil) { progress in
+            LKVoiceDraftBar(duration: memo.duration, waveform: memo.waveform,
+                            isPlaying: player.currentId == id && player.isPlaying, progress: progress,
+                            busy: voice.machine.kind == .memo,
+                            onDiscard: { voice.discardMemo() },
+                            onToggle: { player.toggle(id: id, data: memo.wav()) },
+                            onSeek: { player.seek(id: id, data: memo.wav(), to: $0) },
+                            onRecordMore: recordMore, onSend: send)
         }
     }
 }

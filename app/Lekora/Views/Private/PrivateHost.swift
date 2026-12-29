@@ -12,6 +12,8 @@ struct PrivateHost {
         let name: String
         /// Its colours among the instance's agents (`GatewayClient.avatarPalettes`).
         var palette: Int? = nil
+        /// The line under its name when choosing one, as in the ordinary New Chat.
+        var detail: String? = nil
     }
 
     /// The agents that can be chosen for a new private chat.
@@ -21,6 +23,8 @@ struct PrivateHost {
     /// One agent's ordinary chats, newest first, paged back with `before`. No search words: what's typed inside
     /// Private is never sent with an ordinary request.
     var listChats: (_ profileId: String, _ before: Double?) async throws -> ChatSessionsData
+    /// The computer's name, said under the page's title as on Projects.
+    var computer: String? = nil
     /// An agent's voice and speed, for reading a reply aloud on the iPhone.
     var voiceSettings: (_ profileId: String) -> AgentVoiceSettings = { _ in .standard }
 
@@ -39,7 +43,7 @@ struct PrivateHost {
         LKFeedCard.Content(
             id: chat.chat_id, agentId: chat.profile_id, palette: palette(chat.profile_id), agentName: name(chat.profile_id),
             title: PrivateWords.title(chat), preview: chat.preview.isEmpty ? nil : LKChatText.preview(chat.preview),
-            date: chat.updated, working: chat.working ? "Working…" : nil)
+            app: "Lekora", source: "lekora", date: chat.updated, working: chat.working ? "Working…" : nil)
     }
 }
 
@@ -49,11 +53,20 @@ extension PrivateHost {
         let agent = { (profile: ProfileData) in
             Agent(id: profile.profile_id, name: profile.name, palette: palettes[profile.profile_id])
         }
-        self.init(agents: gateway.enabledProfiles.map(agent), everyone: gateway.profiles.map(agent),
+        let instance = gateway.savedHost?.instanceId ?? ""
+        // The ordinary New Chat's order and words: the last one talked to first.
+        let choosable = gateway.agentsByRecency.map { profile in
+            var one = agent(profile)
+            one.detail = NewChatPicker.detail(AgentKey(instanceId: instance, profileId: profile.profile_id),
+                                              gateway, profile)
+            return one
+        }
+        self.init(agents: choosable, everyone: gateway.profiles.map(agent),
                   listChats: { [weak gateway] profileId, before in
                       guard let gateway else { throw PrivateError.disconnected }
                       return try await gateway.listChats(in: profileId, before: before, limit: 100)
                   })
+        computer = gateway.savedHost?.instanceName
         voiceSettings = { [weak gateway] in gateway?.voiceSettings[$0] ?? .standard }
     }
 }
@@ -68,7 +81,7 @@ extension View {
 
 /// Words said in more than one place.
 enum PrivateWords {
-    static let intro = "Private. Your agent can read what it remembers, but saves nothing from here. It can talk and look things up."
+    static let intro = "Private. Your agent can read what it remembers, but saves nothing from here. It can talk, look things up and make files."
 
     static func reason(_ error: Error) -> String {
         (error as? PrivateError)?.reason ?? "Something went wrong. Try again."
@@ -105,6 +118,11 @@ struct PrivateChatList: View {
             Button { open(chat.chat_id) } label: { LKFeedCard(host.card(chat)) }
                 .buttonStyle(.lkPressable)
                 .contextMenu {
+                    if client.agentDeleted(chat.chat_id) {
+                        Button("Read", systemImage: "text.bubble") { open(chat.chat_id) }
+                    } else {
+                        Button("Continue", systemImage: "arrow.right.circle") { open(chat.chat_id) }
+                    }
                     Button("Rename", systemImage: "pencil") {
                         title = chat.title
                         renaming = chat
@@ -162,13 +180,22 @@ struct PrivateNameSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: LK.Spacing.lg) {
-                    TextField("Project name", text: $name)
-                        .font(LK.Typography.title)
-                        .focused($focused)
-                        .onChange(of: name) { _, new in
-                            if new.count > ProjectText.maxName { name = String(new.prefix(ProjectText.maxName)) }
-                        }
-                        .lkSoftCard()
+                    HStack(spacing: LK.Spacing.md) {
+                        // Private projects have no emoji.
+                        Image(systemName: "lock.fill")
+                            .font(.title2)
+                            .foregroundStyle(LK.Palette.accent)
+                            .frame(width: 52, height: 52)
+                            .background(LK.Palette.accent.opacity(0.18), in: Circle())
+                            .accessibilityHidden(true)
+                        TextField("Project name", text: $name)
+                            .font(LK.Typography.title)
+                            .focused($focused)
+                            .onChange(of: name) { _, new in
+                                if new.count > ProjectText.maxName { name = String(new.prefix(ProjectText.maxName)) }
+                            }
+                    }
+                    .lkSoftCard()
                     TextField("Goal, in a line (optional)", text: $goal, axis: .vertical)
                         .lineLimit(2...4)
                         .onChange(of: goal) { _, new in
@@ -184,7 +211,7 @@ struct PrivateNameSheet: View {
                 LKPrimaryButton(project == nil ? "Make Private Project" : "Save") { confirm() }
                     .disabled(trimmed.isEmpty || busy)
             }
-            .navigationTitle(project == nil ? "New Private Project" : "Rename and Goal")
+            .navigationTitle(project == nil ? "New Project" : "Rename and Goal")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif

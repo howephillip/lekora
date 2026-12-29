@@ -61,7 +61,15 @@ public enum LKFileText {
 /// A small picture of an image file, made without loading the whole image.
 enum LKThumbnail {
     static func make(from url: URL, maxPixels: CGFloat = 900) -> UIImage? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        CGImageSourceCreateWithURL(url as CFURL, nil).flatMap { make($0, maxPixels: maxPixels) }
+    }
+
+    /// For a picture only in memory (Private's).
+    static func make(from data: Data, maxPixels: CGFloat = 900) -> UIImage? {
+        CGImageSourceCreateWithData(data as CFData, nil).flatMap { make($0, maxPixels: maxPixels) }
+    }
+
+    private static func make(_ source: CGImageSource, maxPixels: CGFloat) -> UIImage? {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -89,15 +97,18 @@ public struct LKMessageFiles: View {
     private let picture: (ChatFile) async -> URL?
     private let open: (ChatFile) -> Void
     private let opening: String?
+    private let data: ((ChatFile) async -> Data?)?
 
     /// - Parameters:
     ///   - load: the file on the phone (fetched if needed), for photos.
     ///   - picture: the same for the small picture in a file's row (`FilePicture`), with the `instance` it's kept for;
     ///     `ready`: files can be fetched now.
     ///   - opening: the file being fetched to open (`FileToView.id`), shown with a spinner.
+    ///   - data: for photos kept only in memory (Private), in place of `load`.
     public init(_ files: [ChatFile], fromUser: Bool, opening: String? = nil, instance: String? = nil, ready: Bool = true,
                 load: @escaping (ChatFile) async -> URL?, picture: @escaping (ChatFile) async -> URL? = { _ in nil },
-                open: @escaping (ChatFile) -> Void) {
+                data: ((ChatFile) async -> Data?)? = nil, open: @escaping (ChatFile) -> Void) {
+        self.data = data
         self.files = files
         self.fromUser = fromUser
         self.opening = opening
@@ -120,7 +131,7 @@ public struct LKMessageFiles: View {
                               spacing: 4) {
                         ForEach(images) { file in
                             Button { open(file) } label: {
-                                LKImageThumb(file: file, single: images.count == 1, load: load)
+                                LKImageThumb(file: file, single: images.count == 1, load: load, data: data)
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Photo \(file.name)")
@@ -201,6 +212,7 @@ struct LKImageThumb: View {
     let file: ChatFile
     let single: Bool
     let load: (ChatFile) async -> URL?
+    var data: ((ChatFile) async -> Data?)? = nil
     #if canImport(UIKit)
     @State private var image: UIImage?
     #endif
@@ -231,8 +243,14 @@ struct LKImageThumb: View {
         .task(id: file.file_id) {
             #if canImport(UIKit)
             guard image == nil else { return }
-            guard let url = await load(file) else { failed = true; return }
-            let made = await Task.detached(priority: .userInitiated) { LKThumbnail.make(from: url) }.value
+            let made: UIImage?
+            if let data {
+                guard let bytes = await data(file) else { failed = true; return }
+                made = await Task.detached(priority: .userInitiated) { LKThumbnail.make(from: bytes) }.value
+            } else {
+                guard let url = await load(file) else { failed = true; return }
+                made = await Task.detached(priority: .userInitiated) { LKThumbnail.make(from: url) }.value
+            }
             if let made { image = made } else { failed = true }
             #endif
         }

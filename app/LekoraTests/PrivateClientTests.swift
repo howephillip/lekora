@@ -410,6 +410,136 @@ final class PrivateClientTests: XCTestCase {
         XCTAssertNil(fake.last("private.file.begin"))
     }
 
+    // MARK: - The project's files, as an ordinary project's
+
+    private func fileJSON(_ id: String = "f1", name: String = "Note.md", size: Int = 3,
+                          extra: [String: Any] = [:]) -> [String: Any] {
+        var file: [String: Any] = ["file_id": id, "name": name, "mime": "text/markdown", "size": size,
+                                   "kind": "document", "source": "upload", "created_at": "2026-12-28T10:00:00+00:00"]
+        file.merge(extra) { _, new in new }
+        return file
+    }
+
+    private func takesUploads(as file: [String: Any]) {
+        var received = 0
+        fake.answers["private.file.begin"] = { _ in
+            received = 0
+            return ["upload_id": "u1", "chunk_size": 1024]
+        }
+        fake.answers["private.file.chunk"] = { sent in
+            received += Data(base64Encoded: sent["data"] as? String ?? "")?.count ?? 0
+            return ["upload_id": "u1", "received": received]
+        }
+        fake.answers["private.file.end"] = { _ in ["file": file] }
+    }
+
+    func testWritingOverAFileKeepsItsIdAndItsPlace() async throws {
+        try await unlockAndLoad()
+        let project = projectJSON()
+        let old = fileJSON()
+        fake.answers["private.project.get"] = { _ in ["project": project, "chats": [], "files": [old]] }
+        try await client.openProject(projectId)
+        let files = client.project(projectId)?.files
+        takesUploads(as: fileJSON(size: 7, extra: ["updated_at": "2026-12-29T10:00:00+00:00"]))
+        try await client.upload(Data("changed".utf8), name: "Note.md", toProject: projectId, replacing: "f1")
+        XCTAssertEqual(fake.last("private.file.begin")?["replaces"] as? String, "f1")
+        XCTAssertEqual(client.projectFiles[projectId]?.map(\.file_id), ["f1"])
+        XCTAssertEqual(client.projectFiles[projectId]?.first?.size, 7)
+        XCTAssertEqual(client.project(projectId)?.files, files, "no new file")
+
+        takesUploads(as: fileJSON("f2"))
+        try await client.upload(Data("new".utf8), name: "Note.md", toProject: projectId)
+        XCTAssertNil(fake.last("private.file.begin")?["replaces"])
+    }
+
+    func testAFileChangedElsewhereIsReadAgain() async throws {
+        try await unlockAndLoad()
+        let project = projectJSON()
+        var made = fileJSON(extra: ["source": "agent", "made_by": "harbor"])
+        fake.answers["private.project.get"] = { _ in ["project": project, "chats": [], "files": [made]] }
+        var words = "one"
+        fake.answers["private.file.read"] = { _ in
+            ["offset": 0, "data": Data(words.utf8).base64EncodedString(), "done": true]
+        }
+        try await client.openProject(projectId)
+        let file = try XCTUnwrap(client.projectFiles[projectId]?.first)
+        XCTAssertEqual(file.made_by, "harbor")
+        XCTAssertFalse(file.isEditableText, "an agent's file isn't yours to edit")
+        let first = try await client.data(for: file)
+        XCTAssertEqual(first, Data("one".utf8))
+
+        words = "two"
+        made["updated_at"] = "2026-12-29T10:00:00+00:00"
+        try await client.openProject(projectId)
+        let again = try await client.data(for: file)
+        XCTAssertEqual(again, Data("two".utf8))
+
+        XCTAssertTrue(PrivateFile(file_id: "a", name: "a.md", size: 3).isEditableText)
+        XCTAssertFalse(PrivateFile(file_id: "b", name: "b.md", size: 3, source: "chat_copy").isEditableText)
+        XCTAssertFalse(PrivateFile(file_id: "c", name: "c.pdf", mime: "application/pdf", size: 3).isEditableText)
+    }
+
+    func testAFileSentInAChatIsOnlyReadFromTheProject() async throws {
+        try await unlockAndLoad()
+        let project = projectJSON()
+        let sent = fileJSON("s1", extra: ["added": false])
+        let mine = fileJSON("f1")
+        fake.answers["private.project.get"] = { _ in ["project": project, "chats": [], "files": [sent, mine]] }
+        try await client.openProject(projectId)
+        let files = try XCTUnwrap(client.projectFiles[projectId])
+        XCTAssertEqual(files.map(\.isFromChat), [true, false])
+        XCTAssertEqual(files.map(\.isEditableText), [false, true])
+    }
+
+    func testFilesGoUpOneByOneAndAFailureStaysUntilLocked() async throws {
+        try await unlockAndLoad()
+        let project = projectJSON()
+        fake.answers["private.project.get"] = { _ in ["project": project, "chats": [], "files": []] }
+        try await client.openProject(projectId)
+        fake.answers["private.file.begin"] = { _ in
+            throw PrivateError(code: "PRIVATE_UNAVAILABLE", reason: "Not now.")
+        }
+        let picked = PrivatePicked(name: "a.txt", mime: "text/plain", data: Data("a".utf8))
+        client.uploads.add([.picked(picked)], to: projectId)
+        var done = await waitUntil { self.client.uploads.failures(in: self.projectId) == 1 }
+        XCTAssertTrue(done)
+        let row = try XCTUnwrap(client.uploads.rows(in: projectId).first)
+        XCTAssertEqual(row.stage, .failed("Not now."))
+        XCTAssertTrue(client.uploads.canRetry(row))
+
+        takesUploads(as: fileJSON(name: "a.txt", size: 1))
+        client.uploads.retry(row)
+        done = await waitUntil { self.client.uploads.items.isEmpty }
+        XCTAssertTrue(done)
+        XCTAssertEqual(client.projectFiles[projectId]?.map(\.name), ["a.txt"])
+
+        fake.answers["private.file.begin"] = { _ in throw PrivateError(code: "PRIVATE_UNAVAILABLE", reason: "No.") }
+        client.uploads.add([.picked(picked)], to: projectId)
+        done = await waitUntil { self.client.uploads.failures(in: self.projectId) == 1 }
+        XCTAssertTrue(done)
+        client.lock()
+        XCTAssertTrue(client.uploads.items.isEmpty, "names go with the lock")
+    }
+
+    func testCopyInThePrivateEditorStaysHereAndNothingElseLeavesIt() {
+        let board = UIPasteboard.withUniqueName()
+        defer { UIPasteboard.remove(withName: board.name) }
+        let box = PrivateTextBox(frame: CGRect(x: 0, y: 0, width: 300, height: 300), textContainer: nil)
+        box.board = board
+        box.text = "zz secret words"
+        box.selectedRange = NSRange(location: 3, length: 6)
+        box.copy(nil)
+        XCTAssertEqual(board.string, "secret")
+        box.cut(nil)
+        XCTAssertEqual(box.text, "zz  words")
+        for away in ["_share:", "_lookup:", "_translate:", "_define:", "makeTextWritingDirectionRightToLeft:"] {
+            XCTAssertFalse(box.canPerformAction(NSSelectorFromString(away), withSender: nil), away)
+        }
+        XCTAssertEqual(box.autocorrectionType, .no)
+        XCTAssertEqual(box.writingToolsBehavior, UIWritingToolsBehavior.none)
+        XCTAssertEqual(box.textDragInteraction?.isEnabled, false)
+    }
+
     // MARK: - Lists
 
     func testDeletingIsNotUndoneByAnOlderList() async throws {

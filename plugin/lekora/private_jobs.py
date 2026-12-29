@@ -95,8 +95,12 @@ class _JobChat:
     """The history the room sees while it does a job. It can't read the chat (the phone is locked), so it gets
     what was read at the last unlock; the job saves its own result."""
 
-    def __init__(self, context: list) -> None:
-        self._context = context
+    def __init__(self, context: list, files: Any = None) -> None:
+        self._context, self._files = context, files
+
+    def files(self, chat_id: str) -> Any:
+        """The run's file tools (private_files.Shelf), or None."""
+        return self._files
 
     def load(self, chat_id: str) -> list[dict]:
         return [dict(m) for m in self._context]
@@ -123,8 +127,10 @@ def _when(text: str) -> datetime:
 class PrivateJobs:
     """``history``: the instance's PrivateHistory. ``room_for(profile_id, chat_history)``: something with the
     room's ``reply``, reading and writing through ``chat_history`` (PrivateRoom's ``history``).
-    ``context_for(session, chat_id) -> (earlier messages as {"role", "content"} text, attachments)``: what a job
-    in that chat is given (off the event loop; by default the chat's latest messages and no attachments).
+    ``context_for(session, chat_id) -> (earlier messages as {"role", "content"} text, attachments[, files])``: what
+    a job in that chat is given (off the event loop; by default the chat's latest messages and nothing else).
+    ``files_for(chat_id, profile_id, files)``: a run's file tools over those files (private_files.Shelf); what it
+    makes is attached to the run's report.
     ``emit(event, data)``: "job.changed", "job.delta" (the whole text so far), "job.result", "job.deleted";
     **only ever send these to unlocked phones.** ``may_start()``: False while Hermes is restarting.
     ``orphaned(session, chat_id)``: that chat's agent has been deleted since (off the event loop); its jobs are
@@ -135,10 +141,11 @@ class PrivateJobs:
                  emit: Optional[Callable[[str, dict], Any]] = None,
                  may_start: Optional[Callable[[], bool]] = None,
                  orphaned: Optional[Callable[[PrivateSession, str], bool]] = None,
+                 files_for: Optional[Callable[[str, str, list], Any]] = None,
                  parallel: int = PARALLEL, tick: float = TICK_SECONDS, run_seconds: float = RUN_SECONDS) -> None:
         self._history, self._room_for, self._times = history, room_for, times
         self._emit, self._allowed = emit, may_start
-        self._orphaned = orphaned
+        self._orphaned, self._files_for = orphaned, files_for
         self._context_for = context_for or self._chat_context
         self._context: dict[str, tuple] = {}          # per chat, in memory only
         self._tick_seconds, self._run_seconds = tick, run_seconds
@@ -213,8 +220,8 @@ class PrivateJobs:
     async def _gather(self, session: PrivateSession, chat_ids: set) -> None:
         for chat_id in chat_ids:
             try:
-                messages, attachments = await asyncio.to_thread(self._context_for, session, chat_id)
-                self._context[chat_id] = (list(messages), list(attachments))
+                messages, attachments, *files = await asyncio.to_thread(self._context_for, session, chat_id)
+                self._context[chat_id] = (list(messages), list(attachments), list(files[0]) if files else [])
             except Exception as exc:       # the job still runs, knowing only its instructions
                 self._context.pop(chat_id, None)
                 log.warning("Lekora: a private job's context couldn't be read: %s", type(exc).__name__)
@@ -379,8 +386,8 @@ class PrivateJobs:
 
     async def _tick(self) -> None:
         waiting, self._unsaved = self._unsaved, []
-        for job_id, chat_id, profile_id, content in waiting:
-            await self._deliver(job_id, chat_id, profile_id, content)
+        for job_id, chat_id, profile_id, content, made in waiting:
+            await self._deliver(job_id, chat_id, profile_id, content, made)
         if not self._may_start():
             return
         now = self._now()
@@ -437,8 +444,14 @@ class PrivateJobs:
                 why = AFTER_RESTART if waited else "It couldn't start at that time."
                 late = f"Late: it was due {due:%b} {due.day} at {due:%H:%M}. {why}"
             self._waited.discard(job_id)
-            status, text, reason = await self._answer(job)
-            if self._jobs.get(job_id) is not job:       # deleted meanwhile
+            shelf = None
+            if self._files_for is not None:
+                context = self._context.get(job["chat_id"])
+                shelf = self._files_for(job["chat_id"], job["profile_id"], context[2] if context else [])
+            status, text, reason = await self._answer(job, shelf)
+            if self._jobs.get(job_id) is not job:       # deleted meanwhile: it saves nothing
+                if shelf is not None:
+                    await asyncio.to_thread(shelf.discard)
                 return
             if status == "ok":
                 body = text or "(No reply.)"
@@ -446,7 +459,8 @@ class PrivateJobs:
                 body = f"{text}\n\n(Stopped.)".strip()
             else:
                 body = f"{text}\n\nThis job didn't finish. {reason}".strip()
-            await self._deliver(job_id, job["chat_id"], job["profile_id"], self._headed(job, late, body))
+            await self._deliver(job_id, job["chat_id"], job["profile_id"], self._headed(job, late, body),
+                                shelf.made if shelf is not None else None)
             job.update(running_since=None, last_run_at=self._now().isoformat(), last_status=status, last_error=reason)
             # Times that passed while this ran are skipped, not queued up.
             if self._repeats(job) and self._due({**job, "enabled": True}, self._now()):
@@ -455,7 +469,7 @@ class PrivateJobs:
             self._claimed.discard(job_id)       # over: what is said now must say so
             self._changed(job)
 
-    async def _answer(self, job: dict) -> tuple[str, str, Optional[str]]:
+    async def _answer(self, job: dict, shelf: Any = None) -> tuple[str, str, Optional[str]]:
         """(status, what the agent said, why it failed)."""
         job_id, said = job["id"], []
         if job_id in self._stop_asked:
@@ -466,10 +480,10 @@ class PrivateJobs:
             self._tell("job.delta", {"id": job_id, "chat_id": job["chat_id"], "profile_id": job["profile_id"],
                                      "instance_id": job["instance_id"], "text": "".join(said)})
 
-        messages, attachments = self._context.get(job["chat_id"], ([], []))
+        messages, attachments, _ = self._context.get(job["chat_id"], ([], [], []))
 
         async def ask() -> str:
-            room = self._room_for(job["profile_id"], _JobChat(messages))
+            room = self._room_for(job["profile_id"], _JobChat(messages, shelf))
             return await room.reply(job["chat_id"], job["prompt"], delta, attachments)
 
         call = self._calls[job_id] = asyncio.ensure_future(ask())
@@ -507,20 +521,23 @@ class PrivateJobs:
         title = job["name"] or job["prompt"].strip().splitlines()[0][:60]
         return "\n\n".join(p for p in (f"Job “{title}”", late, body) if p)
 
-    async def _deliver(self, job_id: str, chat_id: str, profile_id: str, content: str) -> None:
-        """A result into its chat, locked or not."""
+    async def _deliver(self, job_id: str, chat_id: str, profile_id: str, content: str,
+                       made: Optional[dict] = None) -> None:
+        """A result into its chat, locked or not, with the files the run made."""
         try:
             async with self._writing:
                 if job_id not in self._jobs:
                     return
                 record = await self._history_call(
-                    lambda: self._history.append(chat_id, profile_id, "assistant",
-                                                 {"text": content, "job_id": job_id}, kind="result"))
+                    lambda: self._history.append(
+                        chat_id, profile_id, "assistant",
+                        {"text": content, "job_id": job_id, **({"files": list(made)} if made else {})},
+                        kind="result"))
         except PrivateHistoryError as exc:
             log.warning("Lekora: a private job's result isn't saved yet (%s)", exc.code)
-            self._unsaved.append((job_id, chat_id, profile_id, content))
+            self._unsaved.append((job_id, chat_id, profile_id, content, made))
             return
-        self._tell("job.result", {**record, "job_id": job_id})
+        self._tell("job.result", {**record, "job_id": job_id, **({"made": dict(made)} if made else {})})
 
     # ---- times ----------------------------------------------------------------------------------
 

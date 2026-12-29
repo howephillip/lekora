@@ -527,7 +527,8 @@ async def test_files_reach_the_agent_and_can_be_read_back(world):
     assert (await world.ask(conn, "private.project.file.remove", project_id=project_id,
                             file_id=attached["file_id"]))["code"] == "UNKNOWN_FILE"   # a chat's, not the project's
     await world.ask(conn, "private.project.file.remove", project_id=project_id, file_id=shared["file_id"])
-    assert (await world.ask(conn, "private.project.get", project_id=project_id))["files"] == []
+    left = (await world.ask(conn, "private.project.get", project_id=project_id))["files"]
+    assert left == [{**attached, "added": False}]                             # what was sent in its chats
     assert (await world.ask(conn, "private.file.read", file_id=shared["file_id"], offset=0))["code"] == "UNKNOWN_FILE"
 
 

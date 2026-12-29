@@ -9,6 +9,7 @@ Additions must be optional fields or new types.
 - A **private chat** (`<agent>.p-<32 hex>`, lowercase) always belongs to one private project. The **app** makes
   the id and creates the chat with its first `private.send`, `private.file.begin` or `private.job.create`.
 - An ordinary chat can be copied into a private project as a read-only file. The original stays where it was.
+- An agent can make and change files there (`private.md`, "Files the agent makes").
 - Nothing here is ever cached, saved or put in a draft on the phone. No replay cursor: after connecting and
   unlocking, the app asks again (`private.list`, `private.history`).
 
@@ -43,7 +44,13 @@ part of the store can't be read and what could be is shown.
   `title` is the user's name for it, else the first words said. `preview`: last words, up to 160 characters.
   `agent_deleted?: true`: the agent it was with has been deleted (`private.history.result` carries it too).
   It can be read, renamed and deleted; sending, uploading to it and new jobs answer `UNKNOWN_PROFILE`.
-- **file:** `{file_id, name, mime, size, kind: "image"|"video"|"audio"|"document", source: "upload"|"chat_copy", created_at}`
+- **file:** `{file_id, name, mime, size, kind: "image"|"video"|"audio"|"document", source: "upload"|"chat_copy"|"agent",
+  created_at, made_by?, updated_at?}`
+  - `source: "agent"` with `made_by: <profile_id>`: a file an agent made. Always text.
+  - `added?: false`: only in `private.project.get`, on a file you attached in one of the project's chats (not added
+    to the project itself), as normal projects mark them: show it and open it; no Remove or Edit.
+  - `updated_at?`: its content was replaced since `created_at` (same `file_id`): read it again, and drop any copy
+    held in memory.
 - **message:** `{seq: int, chat_id, profile_id, role: "user"|"assistant"|"notice", text, at, client_id?, reply_to?: int,
   files?: [file], notice?: "interrupted"|"failed"|"stopped", code?: string, draft_id?: string, job_id?: string}`
   - `seq` only goes up. A reply has `reply_to` = its question's `seq`.
@@ -51,6 +58,9 @@ part of the store can't be read and what could be is shown.
     again.") has the same `seq` as its question; key rows by `(seq, role)`. `failed` carries `code`.
   - A job's report is an `assistant` message with `job_id` (and no `reply_to`). A call's report is an
     `assistant` message too.
+  - `files` on an `assistant` message (job reports too): what the agent made, changed or sent with it, at most 10.
+    `text` may be "" when the reply failed after making a file; the `notice` follows as its own message.
+    A file since removed is simply absent. The `.draft` pushes carry no files: they come with the saved message.
   - Dates are ISO 8601 UTC.
 
 ## PIN (allowed while locked)
@@ -82,11 +92,11 @@ Unlocking belongs to the one connection; a new connection or a Hermes restart is
 | Request | `data` | `.result` `data` |
 |---|---|---|
 | `private.project.create` | `{name, goal?}` | `{project}`. `name` 1 to 80 characters, `goal` up to 2000 |
-| `private.project.get` | `{project_id}` | `{project, chats: [chat], files: [file]}` (the project's files, oldest first) |
+| `private.project.get` | `{project_id}` | `{project, chats: [chat], files: [file]}` (oldest first: the project's files, what was sent in its chats and what agents made in them) |
 | `private.project.update` | `{project_id, name?, goal?}` | `{project}` |
 | `private.project.delete` | `{project_id}` | `{project_id}`. Its chats and files are erased; running replies are stopped |
 | `private.project.chat.copy` | `{project_id, profile_id, session_id}` | `{file}` (`source: "chat_copy"`). `session_id`: an ordinary conversation, as in `chats.list`. `UNKNOWN_CHAT` |
-| `private.project.file.remove` | `{project_id, file_id}` | `{project_id, file_id}` |
+| `private.project.file.remove` | `{project_id, file_id}` | `{project_id, file_id}`. A project file, or one an agent made (which also leaves its message). One you sent in a chat (`added: false`) is `UNKNOWN_FILE`: it goes with its chat |
 
 ## Chats (unlocked)
 | Request | `data` | `.result` `data` |
@@ -107,12 +117,16 @@ Unlocking belongs to the one connection; a new connection or a Hermes restart is
 ## Files (unlocked)
 | Request | `data` | `.result` `data` |
 |---|---|---|
-| `private.file.begin` | `{chat_id? , project_id?, name, mime?, size}` | `{upload_id, chunk_size}` |
+| `private.file.begin` | `{chat_id? , project_id?, name, mime?, size, replaces?: file_id}` | `{upload_id, chunk_size}` |
 | `private.file.chunk` | `{upload_id, offset, data: base64}` | `{upload_id, received}`. In order, at most `chunk_size` bytes each |
 | `private.file.end` | `{upload_id}` | `{file}` |
 | `private.file.read` | `{file_id, offset}` | `{file_id, offset, data: base64, size, done}` |
 
 - A chat attachment: `chat_id` (plus `project_id` if the chat is new). A project file: `project_id` alone.
+- `replaces`: new content (and `name`, `mime`) for a file **the user added**, under the same `file_id`, swapped on
+  `.end`, all or nothing. `chat_id`/`project_id` may be left out; if sent they must be the file's. `UNKNOWN_FILE`:
+  not there (also if it went before `.end`). `INVALID_FILE`: not one the user added (`chat_copy` and `agent`
+  files can't be replaced). `.end` answers the file with `updated_at`; other phones get `private.changed`.
 - An unfinished upload is lost when the connection ends or locks: start again.
 - The app keeps no plain temporary copy of a private file.
 
@@ -149,7 +163,7 @@ saved as a message in the chat: on `private.call.changed`, ask `private.history`
 | `private.message` | `{message}`. A user message goes to the other phones (the sender has its `.result`); replies and notices go to all. A reply's `draft_id` names the draft it replaces |
 | `private.draft` | `{chat_id, draft_id, text}`: the whole reply so far |
 | `private.typing` | `{chat_id, active: bool}` |
-| `private.changed` | `{what: "projects"|"chats", project_id?, chat_id?}`: ask `private.list` again (and drop an open chat that is gone). Not sent to the phone that asked for the change |
+| `private.changed` | `{what: "projects"|"chats", project_id?, chat_id?}`: ask `private.list` again (and drop an open chat that is gone). Not sent to the phone that asked for the change. When a project's files change through a chat (an agent made or changed one, a message with files was sent, a chat with files was deleted), `what: "projects"` with `project_id` goes to all, the sender too: ask an open project's `private.project.get` again |
 | `private.locked` | `{}`: another phone's PIN change or reset just locked this one |
 | `private.job.changed` | `{job}` |
 | `private.job.delta` | `{job_id, chat_id, profile_id, text}`: the run's whole report so far |

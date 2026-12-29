@@ -28,11 +28,20 @@ struct PrivatePicked: Identifiable {
 
     /// From the photo library. HEIC photos become JPEG, which every model and tool reads.
     static func photo(_ item: PhotosPickerItem, index: Int) async throws -> PrivatePicked {
-        guard let data = try await item.loadTransferable(type: Data.self) else {
-            throw PrivateError(code: "CLIENT", reason: "That item couldn’t be read.")
-        }
         let type = item.supportedContentTypes.first
         let isMovie = type?.conforms(to: .movie) ?? false
+        var loaded: Data?
+        if isMovie {
+            // Its size is looked at before it's read: a long video read whole into memory could end the app.
+            let video = try await item.loadTransferable(type: PrivateVideo.self)
+            if video?.tooLarge == true { throw PrivateError.tooLarge }
+            loaded = video?.data
+        } else {
+            loaded = try await item.loadTransferable(type: Data.self)
+        }
+        guard let data = loaded else {
+            throw PrivateError(code: "CLIENT", reason: "That item couldn’t be read.")
+        }
         let base = (isMovie ? "Video " : "Photo ") + stamp() + (index > 0 ? " \(index + 1)" : "")
         #if canImport(UIKit)
         if let type, type.conforms(to: .heic) || type.conforms(to: .heif),
@@ -54,6 +63,21 @@ struct PrivatePicked: Identifiable {
                         type: UTType(filenameExtension: url.pathExtension))
     }
 
+    /// From Files, off the main thread and through the file coordinator, which fetches a file that's only in the
+    /// cloud. No copy is made: it's read straight into memory.
+    static func read(_ url: URL) async throws -> PrivatePicked {
+        try await withCheckedThrowingContinuation { done in
+            DispatchQueue.global(qos: .userInitiated).async {
+                var result: Result<PrivatePicked, Error> = .failure(CocoaError(.fileReadUnknown))
+                var refused: NSError?
+                NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &refused) { readable in
+                    result = Result { try file(readable) }
+                }
+                done.resume(with: refused.map { .failure($0) } ?? result)
+            }
+        }
+    }
+
     #if canImport(UIKit)
     /// A picture just taken.
     static func camera(_ image: UIImage) throws -> PrivatePicked {
@@ -66,5 +90,20 @@ struct PrivatePicked: Identifiable {
 
     static func words(_ error: Error) -> String {
         (error as? PrivateError)?.reason ?? "That item couldn’t be read."
+    }
+}
+
+/// A video from the photo library, read into memory from the picker's handover file, which is then removed.
+private struct PrivateVideo: Transferable {
+    var data: Data?
+    var tooLarge = false
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { received in
+            defer { if !received.isOriginalFile { try? FileManager.default.removeItem(at: received.file) } }
+            let size = (try FileManager.default.attributesOfItem(atPath: received.file.path)[.size] as? NSNumber)?.intValue
+            guard (size ?? 0) <= PrivateClient.maxFileBytes else { return PrivateVideo(tooLarge: true) }
+            return PrivateVideo(data: try Data(contentsOf: received.file))
+        }
     }
 }

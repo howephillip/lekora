@@ -168,9 +168,13 @@ def _no_relay(args, kwargs):
 def _dispatch_guard(args, kwargs):
     """The last gate for a tool: anything not offered in this private chat doesn't run."""
     name = args[1] if len(args) > 1 else kwargs.get("name")
-    if name in (_PRIVATE.get() or ()):
+    if name not in (_PRIVATE.get() or ()):
+        return json.dumps({"error": "That tool isn't available in a private chat."})
+    own = _TOOLS.get(name)
+    if own is None or own.run is None:
         return _PASS
-    return json.dumps({"error": "That tool isn't available in a private chat."})
+    # The room's own, instead of whatever Hermes has under this name (a normal chat's would keep what it's given).
+    return own.run(args[2] if len(args) > 2 else kwargs.get("args"))
 
 
 _SEAMS = (
@@ -269,6 +273,10 @@ class PrivateTool:
     contained_by: str               # how the room stops that
     seams: tuple = ()
     blocker: Optional[Callable[[], Optional[str]]] = None     # why not right now; run in the agent's profile
+    # A tool of the room's own, not Hermes': listed with ``schema`` and run by ``run(args) -> str``, which must
+    # not raise. It takes a name of Hermes' registry over, in private only.
+    schema: Optional[dict] = None
+    run: Optional[Callable[[Any], str]] = None
 
 
 _TOOLS: dict[str, PrivateTool] = {}
@@ -398,12 +406,15 @@ def _set_tools(agent: Any, offered: dict[str, PrivateTool]) -> None:
     behind a search tool. Anything from outside those groups stops the chat."""
     from tools.registry import registry
     built = {t["function"]["name"] for t in agent.tools or []} | set(agent.valid_tool_names or ())
-    groups = {tool.toolset for tool in offered.values()}
+    own = sorted(name for name, tool in offered.items() if tool.run is not None)
+    groups = {tool.toolset for tool in offered.values() if tool.run is None}
     if strays := sorted(n for n in built - set(offered) - _SEARCH_TOOLS
                         if registry.get_toolset_for_tool(n) not in groups):
         raise PrivateRoomError(f"Hermes gave the private chat tools it didn't ask for ({', '.join(strays[:5])}), "
                                "so nothing was sent.", "UNAVAILABLE")
-    listed = registry.get_definitions(set(offered), quiet=True) if offered else []
+    hermes = set(offered) - set(own)
+    listed = registry.get_definitions(hermes, quiet=True) if hermes else []
+    listed += [{"type": "function", "function": dict(offered[name].schema)} for name in own]
     with contextlib.suppress(ImportError):
         from tools.schema_sanitizer import sanitize_tool_schemas     # as Hermes does, for strict models
         listed = sanitize_tool_schemas(listed)
@@ -414,6 +425,8 @@ def _set_tools(agent: Any, offered: dict[str, PrivateTool]) -> None:
 def _is_offered(name: str, offered: dict[str, PrivateTool]) -> bool:
     from tools.registry import registry
     tool = offered.get(name)
+    if tool is not None and tool.run is not None:
+        return True
     entry = registry.get_entry(name) if tool else None
     modules = (tool.module,) if tool is not None and isinstance(tool.module, str) else getattr(tool, "module", ())
     return entry is not None and getattr(entry.handler, "__module__", None) in modules
@@ -577,11 +590,12 @@ _MAX_TEXT_FILE = 100_000
 _MAX_IMAGE = 3_500_000
 _OVERFLOW = re.compile(r"context|too long|too large|maximum.{0,30}token|\b413\b", re.I)
 # The one fixed note a private chat adds to the model's instructions, with the line about the web after it
-# (AGENTS.md rule 7: the owner's private-chats exception, 2026-12-28). Changing its words needs their yes.
+# (AGENTS.md rule 7: the owner's private-chats exception, 2026-12-28, reworded 2026-12-29). Changing its words needs their yes.
 SEND_PRIVATE_NOTE = True
 _NOTE = ("This is a private chat. You can use your memory notes and what your memory recalls, but nothing said "
-         "here is saved to them or kept in your memory. Here you can't schedule anything, run commands, open "
-         "files or other chats, or message anyone, so never say you did.")
+         "here is saved to them or kept in your memory. Here you can make files and send them in this chat, "
+         "and open this project's files; you can't schedule anything, run commands, open the computer's files "
+         "or other chats, or message anyone, so never say you did.")
 
 
 class _Turn:
@@ -822,7 +836,7 @@ class PrivateRoom:
             agent = AIAgent(
                 model=model, **runtime, max_iterations=_MAX_ITERATIONS, quiet_mode=True, verbose_logging=False,
                 tool_progress_mode="off", save_trajectories=False, checkpoints_enabled=False,
-                enabled_toolsets=sorted({t.toolset for t in offered.values()}),
+                enabled_toolsets=sorted({t.toolset for t in offered.values() if t.run is None}),
                 disabled_toolsets=list(_NEVER_TOOLSETS),
                 reasoning_config=resolve_reasoning_config(config, model),
                 service_tier=_parse_service_tier_config(str(tier or "")),
@@ -950,7 +964,7 @@ def _message(text: str, files: list, recalled: str, agent: Any) -> Any:
         from agent.memory_manager import build_memory_context_block       # Hermes' own "this is recalled" fence
         words.append(build_memory_context_block(recalled))
     for name, mime, data in files:
-        if mime.startswith("image/"):
+        if mime.startswith("image/") and mime != "image/svg+xml":      # models take SVG as words, not a picture
             if not agent._model_supports_vision():
                 words.append(f"[{name} is an image; this model can't see images.]")
                 continue

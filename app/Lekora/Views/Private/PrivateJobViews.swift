@@ -1,111 +1,44 @@
 import SwiftUI
 
-// A private project's jobs: one row on the project's page, which opens the list, and a page for each job.
-// Nothing here is saved; it all goes when Private locks.
+// A private project's jobs: the Jobs tab on its page (where an ordinary project has Tasks), and a page for each
+// job. Nothing here is saved; it all goes when Private locks.
 
-/// "Jobs" on a private project's page. Not there when the instance can't run private jobs.
-struct PrivateJobsRow: View {
+/// The Jobs tab of a private project's page. A new one is made from the page's "…" menu, as tasks are added.
+struct PrivateJobsList: View {
     @ObservedObject var model: PrivateJobModel
     @ObservedObject var client: PrivateClient
     let host: PrivateHost
     let projectId: String
+    /// The list couldn't be read.
+    let failure: String?
+    let retry: () -> Void
+    let open: (String) -> Void
+    let failed: (String) -> Void
 
-    @State private var open = false
+    @State private var deleting: PrivateJob?
 
     private var jobs: [PrivateJob] { model.jobs(in: Set(client.chats(in: projectId).map(\.chat_id))) }
 
     var body: some View {
-        if client.capabilities.contains(PrivateJobModel.capability) {
-            Button { open = true } label: {
-                HStack(spacing: LK.Spacing.md) {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .foregroundStyle(LK.Palette.accent)
-                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                        .frame(width: 40, height: 40)
-                        .background(LK.Palette.accent.opacity(0.14),
-                                    in: RoundedRectangle(cornerRadius: LK.Radius.small, style: .continuous))
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Jobs").font(LK.Typography.body.weight(.semibold))
-                        Text(model.loaded ? PrivateJobWords.summary(jobs) : "Later, or on a schedule")
-                            .font(LK.Typography.caption).foregroundStyle(.secondary)
-                    }
-                    .multilineTextAlignment(.leading)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right")
-                        .font(LK.Typography.footnote.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                }
-                .lkSoftCard(padding: 12)
-                .accessibilityElement(children: .combine)
+        if !model.loaded {
+            if let failure {
+                LKEmpty.failed("Couldn’t Load the Jobs", failure, retry: retry)
+            } else {
+                LKLoading()
             }
-            .buttonStyle(.lkPressable)
-            .task { try? await model.load() }  // the list itself says so when it can't
-            .sheet(isPresented: $open) {
-                PrivateJobsSheet(model: model, client: client, host: host, projectId: projectId)
-            }
-        }
-    }
-}
-
-struct PrivateJobsSheet: View {
-    @ObservedObject var model: PrivateJobModel
-    @ObservedObject var client: PrivateClient
-    let host: PrivateHost
-    let projectId: String
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var path: [String] = []
-    @State private var making = false
-    @State private var deleting: PrivateJob?
-    @State private var failure: String?
-    @State private var toast: LKToast?
-
-    /// The project's chats, whose jobs are listed here.
-    private var chats: [PrivateChat] { client.chats(in: projectId) }
-    private var jobs: [PrivateJob] { model.jobs(in: Set(chats.map(\.chat_id))) }
-
-    var body: some View {
-        NavigationStack(path: $path) {
-            LKPage(spacing: LK.Spacing.md) {
-                if !model.loaded {
-                    if let failure {
-                        LKEmpty.failed("Couldn’t Load the Jobs", failure) { Task { await load() } }
-                    } else {
-                        LKLoading()
-                    }
-                } else if jobs.isEmpty {
-                    LKEmpty("No Jobs Yet", client.jobChats(in: projectId).isEmpty
-                            ? "A job reports back into a chat. Start a chat in this project first."
-                            : "An agent can do something later, on a schedule, or right now while you do something else.",
-                            symbol: "clock.arrow.circlepath")
-                } else {
-                    TimelineView(.everyMinute) { context in
-                        VStack(spacing: LK.Spacing.md) {
-                            ForEach(PrivateJobWords.ordered(jobs, now: context.date)) { job in
-                                row(job, now: context.date)
-                            }
-                        }
+        } else if jobs.isEmpty {
+            LKEmpty("No Jobs Yet", client.jobChats(in: projectId).isEmpty
+                    ? "A job reports back into a chat. Start a chat in this project first."
+                    : "Add one with New Job in the “…” menu. An agent can do something later, on a schedule, or right "
+                    + "now while you do something else.",
+                    symbol: "checklist")
+        } else {
+            TimelineView(.everyMinute) { context in
+                VStack(spacing: LK.Spacing.md) {
+                    ForEach(PrivateJobWords.ordered(jobs, now: context.date)) { job in
+                        row(job, now: context.date)
                     }
                 }
-                LKSectionNote(PrivateJobWords.afterRestart)
-            }
-            .refreshable { await load() }
-            .lkBottomBar {
-                LKPrimaryButton("New Job", systemImage: "plus") { making = true }
-                    .disabled(client.jobChats(in: projectId).isEmpty || !model.loaded)
-            }
-            .lkToast($toast, above: 84)
-            .navigationTitle("Jobs")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
-            }
-            .navigationDestination(for: String.self) { id in
-                PrivateJobPage(model: model, client: client, host: host, jobId: id)
             }
             .confirmationDialog("Delete this job?",
                                 isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
@@ -114,18 +47,12 @@ struct PrivateJobsSheet: View {
             } message: { _ in
                 Text("It won’t run again. What it already reported stays in its chat.")
             }
+            LKSectionNote(PrivateJobWords.afterRestart)
         }
-        .sheet(isPresented: $making) {
-            PrivateJobEditor(model: model, client: client, host: host, projectId: projectId) { job in
-                path = [job.id]
-            }
-        }
-        .task { await load() }
-        .privateTyping()
     }
 
     private func row(_ job: PrivateJob, now: Date) -> some View {
-        Button { path.append(job.id) } label: {
+        Button { open(job.id) } label: {
             PrivateJobCard(job: job, agent: host.name(job.profile_id), palette: host.palette(job.profile_id), now: now)
         }
         .buttonStyle(.lkPressable)
@@ -141,21 +68,7 @@ struct PrivateJobsSheet: View {
 
     private func act(_ work: @escaping () async throws -> Void) {
         Task {
-            do { try await work() } catch { toast = LKToast(text: PrivateWords.reason(error)) }
-        }
-    }
-
-    private func load() async {
-        failure = nil
-        do {
-            try await model.load()
-        } catch {
-            guard !Task.isCancelled else { return }
-            if model.loaded {
-                toast = LKToast(text: "Couldn’t refresh: \(PrivateWords.reason(error))")
-            } else {
-                failure = PrivateWords.reason(error)
-            }
+            do { try await work() } catch { failed(PrivateWords.reason(error)) }
         }
     }
 }

@@ -361,7 +361,7 @@ class PrivateHistory:
                     "chat_id": record["chat_id"], "records": 0, "files": 0,
                     "created_at": record["created_at"], "updated_at": record["created_at"]})
                 entry["created_at"] = min(entry["created_at"], record["created_at"])
-                entry["updated_at"] = max(entry["updated_at"], record["created_at"])
+                entry["updated_at"] = max(entry["updated_at"], record.get("updated_at") or record["created_at"])
 
             counted = db.execute("SELECT chat_tag, COUNT(*), MIN(seq), MAX(seq) FROM messages "
                                  "WHERE instance_id = ? GROUP BY chat_tag", (self.instance_id,)).fetchall()
@@ -430,22 +430,13 @@ class PrivateHistory:
         _need_ids(chat_id, profile_id)
         crypto = _Crypto()
         self._require()
-        source = io.BytesIO(data) if isinstance(data, (bytes, bytearray, memoryview)) else data
         file_id = "pf_" + uuid.uuid4().hex
         file_key = secrets.token_bytes(32)   # its own, kept only inside the sealed head
         with self._session(write=True) as (db, tags):
             public = self._good_key(db)[0]
             tag = _tag(tags, "file", file_id)
             chat, profile = _tag(tags, "chat", chat_id), _tag(tags, "profile", _EVERY_AGENT)
-            size = part = 0
-            while True:
-                chunk = _read_up_to(source, CHUNK_BYTES)
-                if not chunk:
-                    break
-                db.execute("INSERT INTO chunks (file_tag, part, instance_id, profile_tag, data) VALUES (?,?,?,?,?)",
-                           (tag, part, self.instance_id, profile,
-                            crypto.encrypt(file_key, chunk, "chunk", self.instance_id, tag, part)))
-                size, part = size + len(chunk), part + 1
+            size = self._write_chunks(db, crypto, file_key, tag, profile, data)
             record = {"instance_id": self.instance_id, "profile_id": profile_id, "chat_id": chat_id,
                       "file_id": file_id, "name": name, "mime": mime, "kind": kind, "info": info or {},
                       "size": size, "chunk_size": CHUNK_BYTES, "created_at": self._now()}
@@ -454,6 +445,43 @@ class PrivateHistory:
             db.execute("INSERT INTO files (file_tag, instance_id, profile_tag, chat_tag, head) VALUES (?,?,?,?,?)",
                        (tag, self.instance_id, profile, chat, head))
         return record
+
+    def replace_file(self, info: dict, data: Union[bytes, BinaryIO], *, name: Optional[str] = None,
+                     mime: Optional[str] = None) -> dict:
+        """New content under the same ``file_id``: all of it, or the old stays. Needs no PIN. ``info``: the file as
+        ``add_file``, ``file_info`` or ``list_files`` gave it. UNKNOWN_FILE if it has gone."""
+        crypto = _Crypto()
+        self._require()
+        file_key = secrets.token_bytes(32)
+        with self._session(write=True) as (db, tags):
+            public = self._good_key(db)[0]
+            tag = _tag(tags, "file", info["file_id"])
+            chat, profile = _tag(tags, "chat", info["chat_id"]), _tag(tags, "profile", _EVERY_AGENT)
+            if db.execute("SELECT 1 FROM files WHERE file_tag = ? AND instance_id = ? AND chat_tag = ?",
+                          (tag, self.instance_id, chat)).fetchone() is None:
+                raise PrivateHistoryError("UNKNOWN_FILE", "That file isn't here")
+            db.execute("DELETE FROM chunks WHERE file_tag = ?", (tag,))
+            size = self._write_chunks(db, crypto, file_key, tag, profile, data)
+            record = {k: info[k] for k in ("instance_id", "profile_id", "chat_id", "file_id", "kind", "info",
+                                           "created_at")}
+            record.update(name=name or info["name"], mime=mime or info["mime"], size=size, chunk_size=CHUNK_BYTES,
+                          updated_at=self._now())
+            head = crypto.seal_record(public, {**record, "key": file_key.hex()},
+                                      "file", self.instance_id, profile, chat, tag)
+            db.execute("UPDATE files SET profile_tag = ?, head = ? WHERE file_tag = ?", (profile, head, tag))
+        return record
+
+    def delete_file(self, chat_id: str, file_id: str) -> bool:
+        """One file of a chat, gone. Needs no PIN."""
+        if not self._exists():
+            return False
+        with self._session(write=True) as (db, tags):
+            tag, chat = _tag(tags, "file", str(file_id)), _tag(tags, "chat", chat_id)
+            gone = db.execute("DELETE FROM files WHERE file_tag = ? AND instance_id = ? AND chat_tag = ?",
+                              (tag, self.instance_id, chat)).rowcount
+            if gone:
+                db.execute("DELETE FROM chunks WHERE file_tag = ?", (tag,))
+        return bool(gone)
 
     def file_info(self, session: PrivateSession, file_id: str) -> dict:
         with self._reading(session) as (db, tags):
@@ -502,6 +530,20 @@ class PrivateHistory:
         return bytes(out)
 
     # ---- inside -------------------------------------------------------------
+
+    def _write_chunks(self, db: sqlite3.Connection, crypto: _Crypto, file_key: bytes, tag: bytes, profile: bytes,
+                      data: Union[bytes, BinaryIO]) -> int:
+        """The content, sealed in pieces. Returns its size."""
+        source = io.BytesIO(data) if isinstance(data, (bytes, bytearray, memoryview)) else data
+        size = part = 0
+        while True:
+            chunk = _read_up_to(source, CHUNK_BYTES)
+            if not chunk:
+                return size
+            db.execute("INSERT INTO chunks (file_tag, part, instance_id, profile_tag, data) VALUES (?,?,?,?,?)",
+                       (tag, part, self.instance_id, profile,
+                        crypto.encrypt(file_key, chunk, "chunk", self.instance_id, tag, part)))
+            size, part = size + len(chunk), part + 1
 
     def _now(self) -> str:
         return self._clock().isoformat()

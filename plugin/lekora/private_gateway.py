@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, Callable, Hashable, Optional
 
 from .files import CHUNK_BYTES, guess_mime, kind_of, safe_name
+from .private_files import MAX_FILE_BYTES, MAX_FILES_PER_MESSAGE, Shelf
 from .private_history import PHONE_KEY_BYTES, PrivateHistory, PrivateHistoryError, PrivateSession
 from .private_jobs import CONTEXT_CHARS, HermesTimes, PrivateJobError, PrivateJobs
 from .private_pin import PinError, PinStorage, PrivatePin
@@ -49,10 +50,8 @@ except ImportError:  # pragma: no cover - a plugin without it
 
 log = logging.getLogger(__name__)
 
-MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_PENDING_BYTES = 150 * 1024 * 1024    # uploads are held in memory: no plain copy is ever written
 MAX_UPLOADS = 10                         # unfinished, per connection
-MAX_FILES_PER_MESSAGE = 10
 MAX_TEXT = 100_000
 MAX_NAME, MAX_GOAL, MAX_TITLE = 80, 2000, 100
 CAPABILITIES = ["talk", "lookup"]
@@ -60,6 +59,7 @@ CAPABILITIES = ["talk", "lookup"]
 _CONTEXT_TEXT = 200_000                  # bytes of text files
 _CONTEXT_IMAGES = 5
 _CONTEXT_IMAGE_BYTES = 12 * 1024 * 1024
+_JOB_HELD = 4 * 1024 * 1024              # of files' text a chat's jobs can read while phones are locked
 _STOP_WAIT = 20.0
 
 INTERRUPTED = "That reply was interrupted. Send it again."
@@ -184,6 +184,7 @@ class _Turn:
         self.reply: Optional[dict] = None
         self.stopped = False
         self.task: Optional[asyncio.Task] = None
+        self.shelf: Optional[Shelf] = None         # the files this reply can see and has made
 
 
 class _RoomHistory:
@@ -206,8 +207,23 @@ class _RoomHistory:
         # The question was saved when it arrived; a deleted chat gets nothing more.
         if role != "assistant" or turn is None or chat_id in self._gateway._gone:
             return
-        turn.reply = self._gateway.history.append(chat_id, self._agent, "assistant",
-                                                  {"text": str(content), "reply_to": turn.seq})
+        made = list(turn.shelf.made) if turn.shelf else []
+        turn.reply = self._gateway.history.append(
+            chat_id, self._agent, "assistant",
+            {"text": str(content), "reply_to": turn.seq, **({"files": made} if made else {})})
+
+    def files(self, chat_id: str) -> Optional[Shelf]:
+        """This reply's file tools. Without this the room offers none."""
+        turn = self._gateway._current.get(chat_id)
+        if turn is None:
+            return None
+        if turn.shelf is None:
+            gateway, session, project_id = self._gateway, turn.session, turn.project_id
+            turn.shelf = gateway._shelf(
+                chat_id, self._agent,
+                records=lambda: [f for part in gateway._held(session, project_id, chat_id) for f in part],
+                read=lambda record: gateway.history.read_file(session, record["file_id"]))
+        return turn.shelf
 
     def keep_helper(self, chat_id: str, found: dict) -> None:
         """What a helper found. Without this the room offers no helpers."""
@@ -278,6 +294,7 @@ class PrivateGateway:
         self._current: dict[str, _Turn] = {}
         self._chat_locks: dict[str, asyncio.Lock] = {}
         self._gone: set[str] = set()                   # deleted chats: a late reply is dropped
+        self._job_projects: dict[str, str] = {}        # chat -> project, to say whose files a job changed
         self._uploads: dict[str, dict] = {}
         self._cache: dict[str, tuple] = {}             # chat or project id -> (stamp, what was read)
         self._pin_lock = asyncio.Lock()
@@ -290,7 +307,7 @@ class PrivateGateway:
         if times is not None:
             self.jobs = PrivateJobs(history, self._job_room, times, context_for=self._job_context,
                                     emit=self._job_event, may_start=self._may_start_jobs,
-                                    orphaned=self._orphaned)
+                                    orphaned=self._orphaned, files_for=self._job_shelf)
         self.actions: Any = None
         if private_actions is not None:
             self.actions = private_actions.PrivateActions(history, emit=self._push, **(calls or {}))
@@ -590,9 +607,14 @@ class PrivateGateway:
 
     @staticmethod
     def _file(record: dict) -> dict:
-        return {"file_id": record["file_id"], "name": record["name"], "mime": record["mime"],
-                "size": record["size"], "kind": kind_of(record["mime"]),
-                "source": record["info"].get("source", "upload"), "created_at": record["created_at"]}
+        out = {"file_id": record["file_id"], "name": record["name"], "mime": record["mime"],
+               "size": record["size"], "kind": kind_of(record["mime"]),
+               "source": record["info"].get("source", "upload"), "created_at": record["created_at"]}
+        if record["info"].get("made_by"):
+            out["made_by"] = record["info"]["made_by"]
+        if record.get("updated_at"):
+            out["updated_at"] = record["updated_at"]
+        return out
 
     def _read_chat_records(self, session: PrivateSession, chat_id: str) -> tuple[dict, list, bool]:
         """(meta, what was said, damaged). meta is {} for a chat that isn't here."""
@@ -630,6 +652,8 @@ class PrivateGateway:
                 files.setdefault(match[1], []).extend(value)
             else:
                 chats[ident] = dict(value)
+                if shared := chats[ident].pop("shared"):   # listed with their project's files
+                    files.setdefault(chats[ident]["project_id"], []).extend(shared)
         for held in files.values():
             held.sort(key=lambda f: f["created_at"])
         for project_id, project in projects.items():
@@ -637,7 +661,7 @@ class PrivateGateway:
             held = files.get(project_id, [])
             project["chats"], project["files"] = len(mine), len(held)
             project["updated_at"] = max([project["updated_at"], *(c["updated_at"] for c in mine),
-                                         *(f["created_at"] for f in held)])
+                                         *(f.get("updated_at") or f["created_at"] for f in held)])
         gone = self._gone_agents(session) if chats else {}
         for chat in chats.values():
             chat["working"] = bool(self._turns.get(chat["chat_id"]))
@@ -659,12 +683,21 @@ class PrivateGateway:
         if not (said or meta.get("title")) or not _CHAT.fullmatch(ident) or not meta.get("project_id"):
             return None            # only a file was uploaded so far: not a chat yet
         words = [r for r in said if r["role"] != "notice" and r["content"].get("text")]
+        held = _readable(self.history.list_files, session, ident)[0] if row["files"] else []
+        shared = [{**self._file(f), **({} if f["info"].get("made_by") else {"added": False})}
+                  for f in self._in_project(held, said)]
         asked = " ".join(first["content"].get("text", "").split())[:60] if first else ""
-        return {"chat_id": ident, "profile_id": row["profile_id"], "project_id": meta["project_id"],
+        return {"shared": shared, "chat_id": ident, "profile_id": row["profile_id"], "project_id": meta["project_id"],
                 "title": meta.get("title") or asked or "Private chat",
                 "preview": " ".join(words[-1]["content"]["text"].split())[:160] if words else "",
                 "created_at": said[0]["created_at"] if said else row["created_at"],
                 "updated_at": said[-1]["created_at"] if said else row["updated_at"]}
+
+    @staticmethod
+    def _in_project(held: list, said: list) -> list:
+        """A chat's files that its project's list has too: what was sent in it and what agents made."""
+        sent = {f for r in said for f in r["content"].get("files") or []}
+        return [f for f in held if f["info"].get("made_by") or f["file_id"] in sent]
 
     async def _index(self, conn) -> tuple[dict, dict, dict, bool]:
         return await asyncio.to_thread(self._read_index, self._sessions[conn])
@@ -830,11 +863,20 @@ class PrivateGateway:
         session = self._sessions[conn]
         await self._need_project(conn, project_id)
         info = await asyncio.to_thread(self.history.file_info, session, str(file_id))
-        match = _PROJECT_FILE.fullmatch(info["chat_id"])
-        if match is None or match[1] != project_id:
-            raise _Refuse("UNKNOWN_FILE", "That file isn't in this project.")
-        await asyncio.to_thread(self.history.delete_chat, info["chat_id"])
-        self._cache.pop(info["chat_id"], None)
+        holder = info["chat_id"]
+        if match := _PROJECT_FILE.fullmatch(holder):
+            if match[1] != project_id:
+                raise _Refuse("UNKNOWN_FILE", "That file isn't in this project.")
+            await asyncio.to_thread(self.history.delete_chat, holder)
+        else:           # one of a chat's: what an agent made can go, what was sent in it stays with the chat
+            meta = (await asyncio.to_thread(self._read_chat_records, session, holder))[0] \
+                if _CHAT.fullmatch(holder) else {}
+            if meta.get("project_id") != project_id:
+                raise _Refuse("UNKNOWN_FILE", "That file isn't in this project.")
+            if not info["info"].get("made_by"):
+                raise _Refuse("UNKNOWN_FILE", "That file was sent in a chat. Delete the chat to erase it.")
+            await asyncio.to_thread(self.history.delete_file, holder, info["file_id"])
+        self._cache.pop(holder, None)
         await self._regather(session)
         self._result(conn, msg_id, "private.project.file.remove", {"project_id": project_id, "file_id": file_id})
         self._changed("projects", but=conn, project_id=project_id)
@@ -846,9 +888,13 @@ class PrivateGateway:
         if not isinstance(limit, int) or (before is not None and not isinstance(before, int)):
             raise _invalid()
         limit = min(max(limit, 1), 200)
-        agent, _, said, damaged = await self._chat(conn, chat_id)
+        agent, meta, said, damaged = await self._chat(conn, chat_id)
         held, _ = await asyncio.to_thread(_readable, self.history.list_files, self._sessions[conn], chat_id)
         files = {f["file_id"]: self._file(f) for f in held}
+        if any(f not in files for r in said for f in r["content"].get("files") or []):
+            # A reply can send one of the project's files, or change one made in another of its chats.
+            _, project = await asyncio.to_thread(self._held, self._sessions[conn], meta["project_id"], chat_id)
+            files.update((f["file_id"], self._file(f)) for f in project)
         answered = {r["content"].get("reply_to") for r in said if r["role"] != "user"}
         pending = {t.seq for t in self._turns.get(chat_id, ())}
         older = [r for r in said if before is None or r["seq"] < before]
@@ -920,6 +966,8 @@ class PrivateGateway:
         self._push("private.message", {"message": message}, agent, but=conn)
         if new_chat:
             self._changed("chats", but=conn, project_id=project_id, chat_id=chat_id)
+        if file_ids:       # they are in the project's files now, on this phone too
+            self._changed("projects", project_id=project_id)
         # ``session`` from before: if another phone's PIN change locked this one meanwhile, the turn still runs.
         turn = _Turn(chat_id, agent, record["seq"], text, file_ids, project_id, session)
         self._turns.setdefault(chat_id, []).append(turn)
@@ -961,7 +1009,7 @@ class PrivateGateway:
     async def _delete(self, conn, msg_id, data) -> None:
         chat_id = data.get("chat_id")
         session = self._sessions[conn]
-        agent, meta, _, _ = await self._chat(conn, chat_id)
+        agent, meta, said, _ = await self._chat(conn, chat_id)
         await self._end_turns([chat_id])
         for upload_id in [u for u, up in self._uploads.items() if up["chat_id"] == chat_id]:
             del self._uploads[upload_id]
@@ -970,6 +1018,8 @@ class PrivateGateway:
         self._cache.pop(chat_id, None)
         await self._regather(session)
         self._result(conn, msg_id, "private.delete", {"chat_id": chat_id}, agent)
+        if any(r["content"].get("files") for r in said):       # they left the project's files with it
+            self._changed("projects", project_id=meta["project_id"])
         self._changed("chats", but=conn, project_id=meta["project_id"], chat_id=chat_id)
 
     async def _forget_work(self, chat_id: str) -> None:
@@ -1006,7 +1056,7 @@ class PrivateGateway:
         return self._make_room(agent, home, chat_history, lambda query: self._memory.recall(home, query),
                                lambda: self._memory.notes(home))
 
-    def _job_context(self, session: PrivateSession, chat_id: str) -> tuple[list, list]:
+    def _job_context(self, session: PrivateSession, chat_id: str) -> tuple[list, list, list]:
         """What a job in this chat is given, read while Private is open: the latest of the chat, and the
         project's goal and files. Called off the event loop."""
         meta, _, _ = self._read_chat_records(session, chat_id)
@@ -1018,8 +1068,21 @@ class PrivateGateway:
             if used > CONTEXT_CHARS:
                 break
             past.append(message)
-        files = self._about_and_files(session, meta["project_id"], chat_id, []) if meta.get("project_id") else []
-        return past[::-1], files
+        if not meta.get("project_id"):
+            return past[::-1], [], []
+        self._job_projects[chat_id] = meta["project_id"]
+        files = self._about_and_files(session, meta["project_id"], chat_id, [])
+        held, room = [], _JOB_HELD
+        for record in sorted((f for part in self._held(session, meta["project_id"], chat_id) for f in part),
+                             key=lambda f: (not f.get("elsewhere"), f.get("updated_at") or f["created_at"]),
+                             reverse=True):
+            data = None
+            picture = record["mime"].startswith("image/") and record["mime"] != "image/svg+xml"
+            if not picture and record["size"] <= room:        # whole or not at all: a job may change it
+                data = self.history.read_file(session, record["file_id"])
+                room -= len(data)
+            held.append({**record, "data": data})
+        return past[::-1], files, held
 
     def _job_event(self, event: str, data: dict) -> None:
         """From the scheduler, on the event loop: to unlocked phones only."""
@@ -1033,7 +1096,10 @@ class PrivateGateway:
         elif event == "job.deleted":
             self._push("private.job.deleted", {"job_id": data["id"], "chat_id": chat_id, "profile_id": agent}, agent)
         elif event == "job.result":
-            self._push("private.message", {"message": self._message(chat_id, agent, data, {})}, agent)
+            made = {i: self._file(r) for i, r in data.get("made", {}).items()}
+            self._push("private.message", {"message": self._message(chat_id, agent, data, made)}, agent)
+            if made and (project_id := self._job_projects.get(chat_id)):
+                self._push("private.changed", {"what": "projects", "project_id": project_id})
 
     async def _job_create(self, conn, data: dict) -> dict:
         """In a chat that's here, or (as ``private.send`` does) a new one of ``project_id``."""
@@ -1133,6 +1199,12 @@ class PrivateGateway:
                 if not turn.stopped:
                     with self._calling(turn):
                         await room.reply(chat_id, turn.text, delta, attachments)
+            except asyncio.CancelledError:      # the plugin is stopping: what was made is still shown
+                if self._keep_made(turn):
+                    with contextlib.suppress(Exception):
+                        self.history.append(chat_id, turn.agent, "notice",
+                                            {"text": INTERRUPTED, "notice": "interrupted", "reply_to": turn.seq})
+                raise
             except PrivateRoomError as exc:
                 failed = (exc.code, exc.reason)
             except PrivateHistoryError as exc:
@@ -1142,14 +1214,32 @@ class PrivateGateway:
                 failed = ("ERROR", "The private chat couldn't answer. Send it again.")
             finally:
                 self._current.pop(chat_id, None)
+            # A reply that failed after making a file still shows the file, then says what happened.
+            only_files = turn.reply is None and await asyncio.to_thread(self._keep_made, turn)
+            made = {i: self._file(r) for i, r in turn.shelf.made.items()} if turn.shelf else {}
             if turn.reply is not None:
-                message = self._message(chat_id, turn.agent, turn.reply, {})
+                message = self._message(chat_id, turn.agent, turn.reply, made)
                 self._push("private.message", {"message": {**message, "draft_id": turn.draft_id}}, turn.agent)
-            elif chat_id not in self._gone and not self._closing:
+            if (turn.reply is None or only_files) and chat_id not in self._gone and not self._closing:
                 if failed and not turn.stopped:
                     await self._notice(turn, "failed", failed[1], failed[0])
                 else:
                     await self._notice(turn, "stopped", "Stopped.")
+            if made and chat_id not in self._gone and not self._closing:
+                self._changed("projects", project_id=turn.project_id)
+                await self._regather(turn.session)        # so jobs have the new content
+
+    def _keep_made(self, turn: _Turn) -> bool:
+        """The room saved no reply, but files were made: a reply of just those, so they aren't lost from view."""
+        if turn.reply is not None or not (turn.shelf and turn.shelf.made) or turn.chat_id in self._gone:
+            return False
+        try:
+            turn.reply = self.history.append(turn.chat_id, turn.agent, "assistant",
+                                             {"text": "", "reply_to": turn.seq, "files": list(turn.shelf.made)})
+        except Exception as exc:
+            log.warning("Lekora: a private reply's files weren't noted (%s)", type(exc).__name__)
+            return False
+        return True
 
     async def _notice(self, turn: _Turn, notice: str, text: str, code: Optional[str] = None) -> None:
         content = {"text": text, "notice": notice, "reply_to": turn.seq, **({"code": code} if code else {})}
@@ -1174,29 +1264,57 @@ class PrivateGateway:
             self._push("private.typing", {"chat_id": turn.chat_id, "active": False}, turn.agent)
         turn.session = None
 
+    def _shelf(self, chat_id: str, agent: str, **how: Any) -> Shelf:
+        return Shelf(self.history, chat_id, agent, alive=lambda: chat_id not in self._gone,
+                     wrote=lambda holder: self._cache.pop(holder, None), **how)
+
+    def _job_shelf(self, chat_id: str, agent: str, held: list) -> Shelf:
+        """A job run's file tools. It can't read the store, so it reads what was gathered at the last unlock."""
+        def read(record: dict) -> bytes:
+            if record.get("data") is None:
+                raise PrivateHistoryError("LOCKED", "A job can't open that file. Ask in the chat instead.")
+            return record["data"]
+        return self._shelf(chat_id, agent, records=lambda: list(held), read=read, held=held)
+
+    def _held(self, session: PrivateSession, project_id: str, chat_id: str) -> tuple[list, list]:
+        """(this chat's files; the project's: what the user added to it, and what was sent or made in its other
+        chats). What was sent in another chat is marked ``elsewhere``: an agent can open it, it isn't sent along."""
+        mine = list(_readable(self.history.list_files, session, chat_id)[0])
+        project: list = []
+        for row in _readable(self.history.list_chats, session)[0]:
+            ident = row["chat_id"]
+            if ident.startswith(project_id + ".f-"):
+                project += _readable(self.history.list_files, session, ident)[0]
+            elif ident != chat_id and row["files"] and _CHAT.fullmatch(ident):
+                meta, said, _ = self._read_chat_records(session, ident)
+                if meta.get("project_id") != project_id:
+                    continue
+                found = [f if f["info"].get("made_by") else {**f, "elsewhere": True}
+                         for f in self._in_project(_readable(self.history.list_files, session, ident)[0], said)]
+                if found and self._orphaned(session, ident):       # a new agent of the name mustn't change them
+                    found = [{**f, "orphaned": True} for f in found]
+                project += found
+        return mine, project
+
     def _attachments(self, turn: _Turn) -> list[dict]:
         return self._about_and_files(turn.session, turn.project_id, turn.chat_id, turn.files)
 
     def _about_and_files(self, session: PrivateSession, project_id: str, chat_id: str, sent: list) -> list[dict]:
         """What goes with the words: the project's goal and files, and the files of this chat (``sent``: with
-        this message). The agent has no file tools here, so what it should know has to be handed to it."""
+        this message), so the agent knows them without looking."""
         meta = self._read_chat_records(session, project_id)[0]
-        mine = _readable(self.history.list_files, session, chat_id)[0]
+        mine, project = self._held(session, project_id, chat_id)
         now = [f for f in mine if f["file_id"] in sent]
         earlier = [f for f in mine if f["file_id"] not in sent]
-        project = []
-        for row in _readable(self.history.list_chats, session)[0]:
-            if row["chat_id"].startswith(project_id + ".f-"):
-                project += _readable(self.history.list_files, session, row["chat_id"])[0]
         newest = lambda files: sorted(files, key=lambda f: f["created_at"], reverse=True)  # noqa: E731
         out: list[dict] = []
         left_out: list[str] = []
         text_room, images, image_room = _CONTEXT_TEXT, _CONTEXT_IMAGES, _CONTEXT_IMAGE_BYTES
         wanted = [(f, f["name"]) for f in now]
         wanted += [(f, f"Earlier in this chat - {f['name']}") for f in newest(earlier)]
-        wanted += [(f, f"Project file - {f['name']}") for f in newest(project)]
+        wanted += [(f, f"Project file - {f['name']}") for f in newest(project) if not f.get("elsewhere")]
         for record, name in wanted:
-            image = record["mime"].startswith("image/")
+            image = record["mime"].startswith("image/") and record["mime"] != "image/svg+xml"
             current = record["file_id"] in sent
             fits = (images > 0 and record["size"] <= image_room) if image else record["size"] <= text_room
             if not fits and not current:
@@ -1232,6 +1350,9 @@ class PrivateGateway:
             raise _invalid()
         if size > MAX_FILE_BYTES:
             raise _Refuse("FILE_TOO_LARGE", "Private files can be up to 50 MB.")
+        replaces = data.get("replaces")
+        if replaces is not None:
+            chat_id, project_id = await self._replaced(conn, replaces, chat_id, project_id)
         agent = "*"
         if chat_id is not None:
             agent = self._agent_of(chat_id)
@@ -1249,8 +1370,22 @@ class PrivateGateway:
         name = safe_name(name)
         self._uploads[upload_id] = {"conn": conn, "chat_id": chat_id, "project_id": project_id, "agent": agent,
                                     "name": name, "mime": guess_mime(name, mime), "size": size,
-                                    "data": bytearray()}
+                                    "data": bytearray(), "replaces": replaces}
         self._result(conn, msg_id, "private.file.begin", {"upload_id": upload_id, "chunk_size": CHUNK_BYTES})
+
+    async def _replaced(self, conn, file_id: Any, chat_id: Any, project_id: Any) -> tuple:
+        """(chat_id, project_id) of the file an upload is to take the place of: one the user added."""
+        if not isinstance(file_id, str):
+            raise _invalid()
+        info = await asyncio.to_thread(self.history.file_info, self._sessions[conn], file_id)
+        if info["info"].get("source", "upload") != "upload":
+            raise _Refuse("INVALID_FILE", "Only files you added can be edited.")
+        holder = info["chat_id"]
+        match = _PROJECT_FILE.fullmatch(holder)
+        if (chat_id is not None and chat_id != holder) or \
+                (match and project_id is not None and project_id != match[1]):
+            raise _Refuse("UNKNOWN_FILE", "That file isn't there.")
+        return (None, match[1]) if match else (holder, project_id)
 
     def _upload(self, conn, upload_id: Any) -> dict:
         upload = self._uploads.get(upload_id) if isinstance(upload_id, str) else None
@@ -1276,6 +1411,9 @@ class PrivateGateway:
             raise _Refuse("INVALID_FILE", "The file didn't arrive completely; send it again.")
         project_id, chat_id, agent = upload["project_id"], upload["chat_id"], upload["agent"]
         await self._need_project(conn, project_id)
+        if upload["replaces"] is not None:
+            await self._file_replace(conn, msg_id, data["upload_id"], upload)
+            return
         if chat_id is None:
             holder = f"{project_id}.f-{_new_id()}"
         else:
@@ -1290,6 +1428,21 @@ class PrivateGateway:
         self._result(conn, msg_id, "private.file.end", {"file": self._file(record)})
         if chat_id is None:
             self._changed("projects", but=conn, project_id=project_id)
+
+    async def _file_replace(self, conn, msg_id, upload_id: str, upload: dict) -> None:
+        """The new content under the same ``file_id``, all of it or the old stays."""
+        session = self._sessions[conn]
+        info = await asyncio.to_thread(self.history.file_info, session, upload["replaces"])
+        record = await asyncio.to_thread(self.history.replace_file, info, bytes(upload["data"]),
+                                         name=upload["name"], mime=upload["mime"])
+        self._uploads.pop(upload_id, None)
+        self._cache.pop(info["chat_id"], None)
+        await self._regather(session)             # so jobs have the new content
+        self._result(conn, msg_id, "private.file.end", {"file": self._file(record)})
+        if upload["chat_id"] is None:
+            self._changed("projects", but=conn, project_id=upload["project_id"])
+        else:
+            self._changed("chats", but=conn, project_id=upload["project_id"], chat_id=upload["chat_id"])
 
     async def _file_read(self, conn, msg_id, data) -> None:
         file_id, offset = data.get("file_id"), data.get("offset", 0)

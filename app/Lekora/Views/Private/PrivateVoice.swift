@@ -5,18 +5,19 @@ import Combine
 import UIKit
 #endif
 
-// Voice in a private chat (docs/private-voice.md): dictate a message, have a reply read aloud, or talk back and
-// forth hands-free. The iPhone turns speech into text and text into speech by itself. No audio is recorded to a
-// file or sent anywhere: what leaves this file is text, through `send` and `onText`. It never touches the gateway,
-// and it logs nothing you say.
+// Voice in a private chat (docs/private-voice.md): a voice memo, replies read aloud, or a hands-free call, looking
+// and working like an ordinary chat's. The iPhone turns speech into text and text into speech by itself. A memo's
+// recording stays in memory, on this iPhone: no audio is written to a file or sent anywhere. What leaves this file
+// is text, through `send` and `onText`, and the memo, to be sent as its words. It never touches the gateway, and
+// it logs nothing you say.
 
 // MARK: - The rules
 
 /// What voice is doing and what comes next. No audio and no clocks of its own, so it can be tested.
 struct PrivateVoiceMachine: Equatable {
     enum Kind: Equatable {
-        /// Speaking one message into the message box.
-        case dictation
+        /// A voice memo: recorded, then played back, added to or sent.
+        case memo
         /// Hands-free: you talk, it's sent, the reply is read, and it listens again.
         case conversation
         /// One reply read aloud.
@@ -27,8 +28,8 @@ struct PrivateVoiceMachine: Equatable {
         case off
         /// Asking for the microphone, setting up recognition.
         case starting
-        case dictating
-        /// Dictation is over and its last words are being worked out.
+        case recording
+        /// The recording is over and its last words are being worked out.
         case finishing
         case listening
         case hearing
@@ -75,7 +76,7 @@ struct PrivateVoiceMachine: Equatable {
     }
 
     enum Event: Equatable {
-        case dictate, converse
+        case record, converse
         case read(Reply)
         /// The microphone and recognition are on.
         case ready
@@ -86,7 +87,7 @@ struct PrivateVoiceMachine: Equatable {
         case talking, quiet, noise
         /// You tapped Done.
         case done
-        /// The final words of a turn (or of the dictation).
+        /// The final words of a turn (or of the recording).
         case heard(String)
         case sent(Bool)
         case reply(Reply)
@@ -111,15 +112,16 @@ struct PrivateVoiceMachine: Equatable {
         case hush
         /// Into the message box.
         case offer(String)
+        /// The recording is done, and these are its words: it waits to be sent.
+        case keep(String)
         /// Microphone, recognition and audio off.
         case release
     }
 
     /// Nothing said while listening: the conversation ends (an unattended phone doesn't go on listening).
     static let quietLimit: TimeInterval = 90
-    /// Dictation: this long without a new word finishes it, and it's never longer than the second.
-    static let dictationQuietLimit: TimeInterval = 45
-    static let dictationLimit: TimeInterval = 300
+    /// A voice memo is never longer, as in an ordinary chat.
+    static let memoLimit: TimeInterval = VoiceRecorder.maxDuration
     /// Recognition that doesn't answer: the words so far are taken.
     static let decideLimit: TimeInterval = 6
     static let replyLimit: TimeInterval = 300
@@ -151,7 +153,7 @@ struct PrivateVoiceMachine: Equatable {
 
     mutating func handle(_ event: Event) -> [Effect] {
         switch event {
-        case .dictate: return begin(.dictation)
+        case .record: return begin(.memo)
         case .converse: return begin(.conversation)
 
         case .read(let reply):
@@ -168,7 +170,7 @@ struct PrivateVoiceMachine: Equatable {
 
         case .ready:
             guard phase == .starting else { return [] }
-            move(to: kind == .dictation ? .dictating : .listening)
+            move(to: kind == .memo ? .recording : .listening)
             return []
 
         case .failed(let problem):
@@ -176,13 +178,12 @@ struct PrivateVoiceMachine: Equatable {
                 notice = problem
                 return []
             }
-            let unsent = unsentWords
-            return (unsent.isEmpty ? [] : [.offer(unsent)]) + end(problem)
+            let salvaged = salvage
+            return salvaged + end(problem)
 
         case .words(let said):
-            guard [.dictating, .finishing, .hearing, .deciding].contains(phase), said != words, !said.isEmpty else { return [] }
+            guard [.recording, .finishing, .hearing, .deciding].contains(phase), said != words, !said.isEmpty else { return [] }
             words = said
-            if phase == .dictating { idle = 0 }
             return []
 
         case .talking:
@@ -201,14 +202,14 @@ struct PrivateVoiceMachine: Equatable {
             return listen()
 
         case .done:
-            if phase == .dictating { return close(.finishing) }
+            if phase == .recording { return close(.finishing) }
             if phase == .hearing { return close(.deciding) }
             return []
 
         case .heard(let said):
             let text = said.trimmingCharacters(in: .whitespacesAndNewlines)
             if phase == .finishing {
-                return (text.isEmpty ? [] : [.offer(text)]) + end(text.isEmpty ? .nothingHeard : nil)
+                return [.keep(text)] + end(text.isEmpty ? .nothingHeard : nil)
             }
             guard phase == .deciding else { return [] }
             guard !text.isEmpty else {
@@ -261,15 +262,18 @@ struct PrivateVoiceMachine: Equatable {
                 if why == .locked { notice = nil }
                 return []
             }
-            let unsent = why == .interrupted ? unsentWords : ""
-            let effects = end(why == .interrupted ? .interrupted : nil)
-            return (unsent.isEmpty ? [] : [.offer(unsent)]) + effects
+            let salvaged = why == .interrupted ? salvage : []
+            return salvaged + end(why == .interrupted ? .interrupted : nil)
         }
     }
 
-    /// Heard and not on its way yet.
-    private var unsentWords: String {
-        [.dictating, .finishing, .hearing, .deciding].contains(phase) ? words : ""
+    /// What to do with words heard and not on their way yet, when voice has to stop.
+    private var salvage: [Effect] {
+        switch phase {
+        case .recording, .finishing: return [.keep(words)]
+        case .hearing, .deciding: return words.isEmpty ? [] : [.offer(words)]
+        default: return []
+        }
     }
 
     private mutating func begin(_ new: Kind) -> [Effect] {
@@ -331,8 +335,8 @@ struct PrivateVoiceMachine: Equatable {
         idle += seconds
         length += seconds
         switch phase {
-        case .dictating:
-            if idle >= Self.dictationQuietLimit || length >= Self.dictationLimit { return close(.finishing) }
+        case .recording:
+            if length >= Self.memoLimit { return close(.finishing) }
         case .finishing, .deciding:
             if idle >= Self.decideLimit { return handle(.heard(words)) }
         case .listening:
@@ -393,10 +397,16 @@ protocol PrivateVoiceEars: AnyObject {
     func restart() throws
     /// Whether what the microphone picks up is recognised (not while a reply is read).
     var listens: Bool { get set }
+    /// Every piece of sound, for a voice memo (which keeps it in memory). Set before `start`.
+    func record(_ sink: @escaping (AVAudioPCMBuffer) -> Void)
     func beginTurn()
     var words: String { get }
     func finishTurn() async -> String
     func stop()
+}
+
+extension PrivateVoiceEars {
+    func record(_ sink: @escaping (AVAudioPCMBuffer) -> Void) {}
 }
 
 @MainActor
@@ -409,14 +419,18 @@ protocol PrivateVoiceMouth: AnyObject {
 }
 
 /// The call's microphone and recognizer (Services/HandsFree.swift). `beginTurn` is never asked of the
-/// microphone, so it keeps only the last moment in memory and writes no file. The recognizer is
+/// microphone, so it keeps only the last moment in memory and writes no file (a voice memo takes its sound from
+/// `record`). The recognizer is
 /// `SpeechAnalyzer`, which works on the iPhone; with none, voice is off (no recording is sent instead).
 @MainActor
 final class PrivateVoicePhoneEars: PrivateVoiceEars {
     private let microphone = HandsFreeMicrophone()
     private let transcriber = LiveTranscriber()
     private var started = false
+    private var sink: ((AVAudioPCMBuffer) -> Void)?
     var listens = true
+
+    func record(_ sink: @escaping (AVAudioPCMBuffer) -> Void) { self.sink = sink }
 
     func allowed() async -> Bool { await AVAudioApplication.requestRecordPermission() }
     func prepare() async -> Bool { await transcriber.prepare() }
@@ -424,7 +438,9 @@ final class PrivateVoicePhoneEars: PrivateVoiceEars {
     func start(onLevel: @escaping (Float, TimeInterval) -> Void) throws {
         microphone.onLevel = onLevel
         microphone.onBuffer = { [weak self] buffer in
-            guard let self, self.listens else { return }
+            guard let self else { return }
+            self.sink?(buffer)
+            guard self.listens else { return }
             self.transcriber.feed(buffer)
         }
         started = true
@@ -442,6 +458,7 @@ final class PrivateVoicePhoneEars: PrivateVoiceEars {
 
     func stop() {
         transcriber.stop()
+        sink = nil
         microphone.onLevel = nil
         microphone.onBuffer = nil
         guard started else { return }
@@ -509,6 +526,87 @@ final class PrivateVoicePhoneMouth: PrivateVoiceMouth {
     }
 }
 
+// MARK: - A voice memo
+
+/// A private voice memo: its sound and its words, in memory only. It's sent as its words; the sound stays here,
+/// to be played until Private locks.
+struct PrivateMemo: Equatable, Sendable, PrivateValue {
+    /// 16-bit, one channel.
+    private(set) var samples = Data()
+    let rate: Double
+    /// 20 a second, for the waveform.
+    private(set) var levels: [Double] = []
+    var words = ""
+    /// Sound since the last level.
+    private var sum: Float = 0
+    private var counted = 0
+
+    init(rate: Double) { self.rate = rate }
+
+    var duration: TimeInterval { Double(samples.count / 2) / rate }
+    var waveform: [Double] { VoiceWaveform.bars(levels) }
+    var details: VoiceDetails { VoiceDetails(duration: duration, waveform: waveform) }
+
+    /// The memo a microphone's sound makes: half its rate is plenty for a voice, and half the memory.
+    init(for format: AVAudioFormat) { self.init(rate: format.sampleRate / Double(Self.step(format.sampleRate))) }
+
+    private static func step(_ rate: Double) -> Int { rate >= 40_000 ? 2 : 1 }
+
+    mutating func add(_ buffer: AVAudioPCMBuffer) {
+        guard let channel = buffer.floatChannelData?[0] else { return }
+        let step = Self.step(buffer.format.sampleRate)
+        let window = max(Int(rate / 20), 1)
+        var kept: [Int16] = []
+        kept.reserveCapacity(Int(buffer.frameLength) / step + 1)
+        var at = 0
+        while at + step <= Int(buffer.frameLength) {
+            var value: Float = 0
+            for i in at..<at + step { value += channel[i * buffer.stride] }
+            value = max(-1, min(1, value / Float(step)))
+            kept.append(Int16(value * 32_767).littleEndian)
+            sum += value * value
+            counted += 1
+            if counted >= window {
+                levels.append(VoiceWaveform.level(fromDecibels: 20 * log10(max(sqrt(sum / Float(counted)), 0.000_001))))
+                sum = 0
+                counted = 0
+            }
+            at += step
+        }
+        kept.withUnsafeBytes { samples.append(contentsOf: $0) }
+    }
+
+    /// "+": `more` after what's here. A new microphone can run at another rate; then only its words are added.
+    mutating func append(_ more: PrivateMemo) {
+        if more.rate == rate {
+            samples.append(more.samples)
+            levels += more.levels
+        }
+        words = [words, more.words].filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    /// As a sound file in memory, for the player.
+    func wav() -> Data {
+        var file = Data("RIFF".utf8)
+        func put<T: FixedWidthInteger>(_ value: T) {
+            withUnsafeBytes(of: value.littleEndian) { file.append(contentsOf: $0) }
+        }
+        put(UInt32(36 + samples.count))
+        file.append(Data("WAVEfmt ".utf8))
+        put(UInt32(16))
+        put(UInt16(1))  // plain samples
+        put(UInt16(1))  // one channel
+        put(UInt32(rate))
+        put(UInt32(rate) * 2)
+        put(UInt16(2))
+        put(UInt16(16))
+        file.append(Data("data".utf8))
+        put(UInt32(samples.count))
+        file.append(samples)
+        return file
+    }
+}
+
 // MARK: - Putting them together
 
 /// One private chat's voice. The chat screen sets `send` and `onText`, hands it replies as they arrive, and
@@ -516,8 +614,20 @@ final class PrivateVoicePhoneMouth: PrivateVoiceMouth {
 @MainActor
 final class PrivateVoice: ObservableObject {
     @Published private(set) var machine = PrivateVoiceMachine()
+    /// A recorded memo waiting to be sent or thrown away.
+    @Published private(set) var memo: PrivateMemo?
+    /// In a call: the microphone is left unheard.
+    @Published private(set) var muted = false
+    /// The recording bar's length and levels, and how loud you are in a call: only what shows them follows them.
+    let meter = RecordingMeter()
+    let level = CallLevel()
+    /// Plays memos, from memory.
+    let player = VoicePlayer()
+    /// The memo being recorded.
+    private var take: PrivateMemo?
+    private var capturing = false
 
-    /// Text for the message box: what was dictated, or words that didn't send.
+    /// Text for the message box: words from a call that didn't send.
     var onText: (String) -> Void = { _ in }
     /// Sends the words as a private message; false if they didn't go.
     var send: (String) async -> Bool = { _ in false }
@@ -538,6 +648,8 @@ final class PrivateVoice: ObservableObject {
     private var claiming = false
     /// The microphone question is up: the app isn't "active" then, and that's not leaving.
     private var asking = false
+    /// Lekora isn't in front: nothing starts reading by itself.
+    private var away = false
     private var ticker: Task<Void, Never>?
     private var observers: [NSObjectProtocol] = []
     /// The newest piece of waiting work (tests wait for it).
@@ -567,8 +679,46 @@ final class PrivateVoice: ObservableObject {
 
     // MARK: What the screen asks
 
-    func dictate() { if free() { handle(.dictate) } }
+    /// The mic, and "+" on a recorded memo.
+    func record() {
+        guard (memo?.duration ?? 0) < PrivateVoiceMachine.memoLimit - 1, free() else { return }
+        player.stop()
+        handle(.record)
+    }
+
     func converse() { if free() { handle(.converse) } }
+
+    /// Voice replies are on: a reply that just arrived is read, unless voice is busy with something else.
+    func speakReply(id: String, text: String) {
+        guard !away, machine.phase == .off || (machine.kind == .reading && machine.speakingId != id) else { return }
+        if free() { handle(.read(.init(id: id, text: text))) }
+    }
+
+    /// Stops reading (voice replies were switched off).
+    func hush() { if machine.kind == .reading { end() } }
+
+    func toggleMute() {
+        muted.toggle()
+        if muted {
+            if machine.phase == .hearing { handle(.noise) }
+            level.quiet()
+        }
+        detector.reset()
+        ears?.listens = !muted && machine.phase != .speaking
+    }
+
+    /// The × on a recorded memo.
+    func discardMemo() {
+        player.stop()
+        memo = nil
+        meter.show(elapsed: 0, levels: [])
+    }
+
+    /// Send: the recorded memo, handed over.
+    func takeMemo() -> PrivateMemo? {
+        defer { discardMemo() }
+        return memo
+    }
 
     /// Reads one reply aloud; the same one again stops it.
     func toggleRead(id: String, text: String) {
@@ -577,7 +727,7 @@ final class PrivateVoice: ObservableObject {
 
     func done() {
         detector.reset()
-        if machine.phase == .dictating || machine.phase == .hearing { push(words: ears?.words) }
+        if machine.phase == .recording || machine.phase == .hearing { push(words: ears?.words) }
         handle(.done)
     }
 
@@ -588,6 +738,7 @@ final class PrivateVoice: ObservableObject {
     func lock() {
         locks += 1
         handle(.stop(.locked))
+        discardMemo()
     }
 
     /// The chat's screen is going: off, and nothing of the screen is kept (its closures hold what was typed and
@@ -626,7 +777,7 @@ final class PrivateVoice: ObservableObject {
             detector.reset()
             settling = 0.4
         }
-        ears?.listens = next.phase != .speaking
+        ears?.listens = !muted && next.phase != .speaking
         effects.forEach(perform)
     }
 
@@ -639,6 +790,7 @@ final class PrivateVoice: ObservableObject {
         case .openTurn:
             ears?.beginTurn()
         case .closeTurn:
+            capturing = false  // the recording ends here, whatever the recognizer still has to do
             let turn = machine.turn
             guard let ears else { return }
             work = Task { [weak self] in
@@ -674,6 +826,8 @@ final class PrivateVoice: ObservableObject {
             mouth.stop()
         case .offer(let text):
             onText(text)
+        case .keep(let text):
+            keep(text)
         case .release:
             release()
         }
@@ -688,7 +842,35 @@ final class PrivateVoice: ObservableObject {
         claiming = false
     }
 
+    /// A memo with no words can't be sent (Private sends text), so it isn't kept.
+    private func keep(_ text: String) {
+        capturing = false
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var new = take, !words.isEmpty else { return }
+        take = nil
+        new.words = words
+        if memo == nil { memo = new } else { memo?.append(new) }
+    }
+
+    private func capture(_ buffer: AVAudioPCMBuffer) {
+        guard capturing else { return }
+        var now = take ?? PrivateMemo(for: buffer.format)
+        take = nil  // one copy while it grows
+        let before = now.levels.count
+        now.add(buffer)
+        take = now
+        let elapsed = (memo?.duration ?? 0) + now.duration
+        if now.levels.count != before {
+            meter.show(elapsed: elapsed, levels: Array(((memo?.levels.suffix(60) ?? []) + now.levels.suffix(60)).suffix(60)))
+        }
+        if elapsed >= PrivateVoiceMachine.memoLimit { done() }
+    }
+
     private func release() {
+        capturing = false
+        take = nil
+        muted = false
+        level.quiet()
         ticker?.cancel()
         ticker = nil
         ears?.stop()
@@ -720,8 +902,13 @@ final class PrivateVoice: ObservableObject {
     private func startListening(run: Int) {
         let ears = makeEars()
         self.ears = ears
+        let memo = machine.kind == .memo
+        if memo {
+            ears.record { [weak self] buffer in self?.capture(buffer) }
+            meter.show(elapsed: self.memo?.duration ?? 0, levels: Array(self.memo?.levels.suffix(60) ?? []))
+        }
         detector.remeasure()
-        settling = 0.5
+        settling = memo ? 0 : 0.5
         restarts = 0
         work = Task { [weak self] in
             self?.asking = true
@@ -733,6 +920,7 @@ final class PrivateVoice: ObservableObject {
             // Stopped or locked meanwhile: the microphone never starts.
             guard self.machine.run == run else { return ears.stop() }
             guard can else { return self.handle(.failed(.noRecognition)) }
+            self.capturing = memo
             do {
                 try ears.start { [weak self] level, duration in self?.heard(level: level, duration: duration) }
             } catch {
@@ -751,6 +939,8 @@ final class PrivateVoice: ObservableObject {
         }
         switch machine.phase {
         case .listening, .hearing:
+            guard !muted else { return self.level.quiet() }
+            self.level.heard(VoiceWaveform.level(fromDecibels: level))
             let was = detector.talking
             switch detector.feed(level: level, duration: duration) {
             case .started: handle(.talking)
@@ -761,10 +951,10 @@ final class PrivateVoice: ObservableObject {
                 if was, !detector.talking { handle(.noise) }
             }
             if machine.phase == .hearing { push(words: ears?.words) }
-        case .dictating:
+        case .recording:
             push(words: ears?.words)
         default:
-            break
+            self.level.quiet()
         }
     }
 
@@ -781,7 +971,7 @@ final class PrivateVoice: ObservableObject {
             detector.remeasure()
         }
         // Words can arrive after the last of the sound.
-        if [.dictating, .finishing, .deciding].contains(machine.phase) { push(words: ears?.words) }
+        if [.recording, .finishing, .deciding].contains(machine.phase) { push(words: ears?.words) }
         handle(.tick(seconds))
     }
 
@@ -804,19 +994,27 @@ final class PrivateVoice: ObservableObject {
         #if os(iOS)
         on(UIApplication.didEnterBackgroundNotification) { voice, _ in voice.lock() }
         on(UIApplication.protectedDataWillBecomeUnavailableNotification) { voice, _ in voice.lock() }
+        on(UIApplication.didBecomeActiveNotification) { voice, _ in voice.away = false }
         // A phone call's banner, Siri, the app switcher.
         on(UIApplication.willResignActiveNotification) { voice, _ in
-            if !voice.asking { voice.handle(.stop(.interrupted)) }
+            if voice.asking { return }
+            voice.away = true
+            voice.player.pause()
+            voice.handle(.stop(.interrupted))
         }
         on(AVAudioSession.interruptionNotification, queue: .main) { voice, note in
             let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
-            if type == .began { voice.handle(.stop(.interrupted)) }
+            if type == .began {
+                voice.player.pause()
+                voice.handle(.stop(.interrupted))
+            }
         }
         // Headphones taken out, or a car connecting: a private reply doesn't come out of the speaker.
         on(AVAudioSession.routeChangeNotification, queue: .main) { voice, note in
             let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init)
             let car = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .carAudio }
             if reason == .oldDeviceUnavailable || (reason == .newDeviceAvailable && car) {
+                voice.player.pause()
                 voice.handle(.stop(.interrupted))
             }
         }
@@ -826,87 +1024,98 @@ final class PrivateVoice: ObservableObject {
 
 // MARK: - Views
 
-/// Above the message box, only while voice is on or has something to say: what it's doing. The message bar's mic
-/// (dictation) and the phone button in the top bar (hands-free) start it.
-struct PrivateVoiceBar: View {
+/// Above the message box, when voice has something to say: why it stopped, or why it can't.
+struct PrivateVoiceNotice: View {
     @ObservedObject var voice: PrivateVoice
 
-    private var state: PrivateVoiceMachine { voice.machine }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: LK.Spacing.sm) {
-            if let notice = state.notice {
+        VStack(alignment: .leading) {
+            if let notice = voice.machine.notice, !voice.machine.isActive {
                 Text(notice.words)
                     .font(LK.Typography.footnote)
                     .foregroundStyle(LK.Palette.quietText)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, LK.Spacing.lg)
             }
-            if state.isActive { card }
         }
-        .onChange(of: state.notice) { _, notice in
+        .onChange(of: voice.machine.notice) { _, notice in
             if let notice { LKSpoken.now(notice.words) }
-        }
-        .onDisappear { voice.end() }
-    }
-
-    private var card: some View {
-        VStack(alignment: .leading, spacing: LK.Spacing.sm) {
-            HStack(spacing: LK.Spacing.sm) {
-                Image(systemName: state.phase == .speaking ? "speaker.wave.2.fill" : "mic.fill")
-                    .foregroundStyle(LK.Palette.accent)
-                    .symbolEffect(.pulse, isActive: state.phase == .hearing || state.phase == .dictating)
-                    .accessibilityHidden(true)
-                Text(status).font(LK.Typography.headline)
-                Spacer(minLength: 0)
-            }
-            if !state.words.isEmpty {
-                Text(state.words)
-                    .font(LK.Typography.callout)
-                    .lineLimit(4)
-                    .truncationMode(.head)
-            }
-            HStack(spacing: LK.Spacing.sm) {
-                switch state.kind {
-                case .dictation:
-                    LKPillButton("Cancel") { voice.end() }
-                    Spacer(minLength: 0)
-                    if state.phase == .dictating {
-                        LKPillButton("Done", systemImage: "checkmark", filled: true) { voice.done() }
-                    }
-                case .conversation:
-                    LKPillButton("End", tint: LK.Palette.danger) { voice.end() }
-                    Spacer(minLength: 0)
-                    if state.phase == .hearing {
-                        LKPillButton("Send Now", filled: true) { voice.done() }
-                    } else if state.phase == .speaking {
-                        LKPillButton("Skip", systemImage: "forward.fill") { voice.skip() }
-                    }
-                case .reading, nil:
-                    Spacer(minLength: 0)
-                    LKPillButton("Stop", systemImage: "stop.fill") { voice.end() }
-                }
-            }
-        }
-        .padding(LK.Spacing.md)
-        .background(LK.Canvas.card, in: RoundedRectangle(cornerRadius: LK.Radius.card, style: .continuous))
-    }
-
-    private var status: String {
-        switch state.phase {
-        case .off: return ""
-        case .starting: return "Getting ready…"
-        case .dictating, .listening: return "Listening…"
-        case .finishing: return "One moment…"
-        case .hearing: return "Hearing you…"
-        case .deciding, .sending: return "Sending…"
-        case .waiting: return "Waiting for the reply…"
-        case .speaking: return "Reading aloud"
         }
     }
 }
 
-#Preview("Private voice") {
-    PrivateVoiceBar(voice: PrivateVoice())
-        .padding(LK.Spacing.lg)
-        .background(LK.Canvas.page)
+extension PrivateVoiceMachine {
+    /// The call as the ordinary call screen shows one.
+    var callPhase: HandsFreeSession.Phase {
+        switch phase {
+        case .starting: return .starting
+        case .listening: return .listening
+        case .hearing: return .hearing
+        case .finishing, .deciding, .sending, .waiting: return .thinking
+        case .speaking: return .speaking
+        case .off, .recording: return .failed(callOver)
+        }
+    }
+
+    /// Why the call isn't on. "The call ended…" shows as Call Ended, anything else as Call Didn't Start.
+    var callOver: String {
+        switch notice {
+        case nil: return "The call ended."
+        case .quiet: return "The call ended after a quiet spell."
+        case .interrupted: return "The call ended: something else needed the sound."
+        case .notSent: return "The call ended: that didn’t send. Your words are in the message box."
+        case .noReply: return "The call ended: no reply yet. It will show in the chat when it comes."
+        case let other?: return other.words
+        }
+    }
+}
+
+/// The ordinary call screen (`LKCallScreen`), driven by the iPhone's own ears and voice. There's no choice of
+/// live voice here: those send the sound away.
+struct PrivateCallView: View {
+    @ObservedObject var voice: PrivateVoice
+    let agentId: String
+    let agentName: String
+    let palette: Int?
+    @State private var started = false
+    @Environment(\.dismiss) private var dismiss
+
+    static let words = "Your words become text on this iPhone, and replies are read by the iPhone’s voice."
+
+    private var state: LKCallState {
+        let phase = started ? voice.machine.callPhase : .starting
+        // `liveVoice`: you can't talk over a reply here, so it isn't offered.
+        return LKCallState(phase: phase, muted: voice.muted, connected: true, agentName: agentName, liveVoice: true,
+                           microphoneOff: voice.machine.notice == .noMicrophone)
+    }
+
+    var body: some View {
+        LKCallScreen(agentId: agentId, agentName: agentName, palette: palette, state: state, level: voice.level,
+                     muted: voice.muted, mute: { voice.toggleMute() },
+                     end: {
+                         voice.end()
+                         dismiss()
+                     },
+                     callAgain: { voice.converse() }) {
+            VStack(spacing: LK.Spacing.sm) {
+                if voice.machine.phase == .hearing {
+                    LKPillButton("Send Now", filled: true) { voice.done() }
+                } else if voice.machine.phase == .speaking {
+                    LKPillButton("Skip", systemImage: "forward.fill") { voice.skip() }
+                }
+                Text(Self.words)
+                    .font(LK.Typography.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, LK.Spacing.xl)
+        }
+        .sensoryFeedback(.impact(weight: .light), trigger: voice.machine.phase)
+        .onAppear {
+            voice.converse()
+            started = true
+        }
+        .onDisappear { voice.end() }
+    }
 }

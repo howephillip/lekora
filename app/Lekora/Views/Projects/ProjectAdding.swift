@@ -583,6 +583,9 @@ private struct ChoosingFiles: ViewModifier {
 /// "Add" at the top of the Files tab.
 struct ProjectAddMenu: View {
     @Binding var request: ProjectAddRequest
+    /// A private project can also take a copy of an earlier chat (an ordinary project's chats are added from the
+    /// chat itself).
+    var addChat: (() -> Void)? = nil
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
@@ -595,6 +598,7 @@ struct ProjectAddMenu: View {
             }
             #endif
             Button("New Text File", systemImage: "doc.badge.plus") { request.note = ProjectNoteTarget(file: nil) }
+            if let addChat { Button("A Chat", systemImage: "text.bubble", action: addChat) }
         } label: {
             HStack(spacing: LK.Spacing.sm) {
                 Image(systemName: "plus").accessibilityHidden(true)

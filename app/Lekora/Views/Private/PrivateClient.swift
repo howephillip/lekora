@@ -153,7 +153,7 @@ extension PrivateError {
 
 @MainActor
 final class PrivateClient: ObservableObject {
-    static let maxFileBytes = 50 * 1024 * 1024
+    nonisolated static let maxFileBytes = 50 * 1024 * 1024
     /// File bytes kept in memory while unlocked, so a picture isn't fetched again for every look.
     static let maxKeptBytes = 100 * 1024 * 1024
 
@@ -173,6 +173,11 @@ final class PrivateClient: ObservableObject {
     @Published private(set) var projectFiles: [String: [PrivateFile]] = [:]
     /// By profile id, once `agent(_:)` has asked.
     @Published private(set) var agents: [String: PrivateAgentInfo] = [:]
+    /// Voice memos sent from here since unlocking, by client id (PrivateVoice.swift).
+    @Published private(set) var memos: [String: PrivateMemo] = [:]
+    /// The chats whose replies are read aloud. Kept through a lock, so coming back finds them as they were;
+    /// never written down, so closing Lekora turns them off.
+    @Published var spokenChats: Set<String> = []
 
     /// A reply or notice pushed just now (never one read from history), for voice to read aloud.
     let arrivals = PassthroughSubject<PrivateMessage, Never>()
@@ -183,6 +188,8 @@ final class PrivateClient: ObservableObject {
     fileprivate let transport: any PrivateTransport
     /// Work a private agent does later or on a schedule (docs/private.md, `private.job.*`).
     private(set) lazy var jobs = PrivateJobModel(transport: transport, client: self)
+    /// Files on their way into a private project (PrivateUploads.swift).
+    private(set) lazy var uploads = PrivateUploads(client: self)
     /// The confirm cards and live calls of private chats (docs/private-calls.md).
     private(set) lazy var calls = PrivateCallModel(transport: LockWatchingTransport(self)) { [weak self] chatId in
         Task { if self?.threads[chatId] != nil { try? await self?.open(chatId) } }
@@ -244,6 +251,16 @@ final class PrivateClient: ObservableObject {
         let id = "\(profileId).p-\(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())"
         newChats[id] = projectId
         return id
+    }
+
+    /// Takes a new chat with nothing said in it up again after a lock, which forgets every one.
+    func resumeNewChat(_ id: String, in projectId: String) {
+        if unlocked, chat(id) == nil { newChats[id] = projectId }
+    }
+
+    /// Keeps a sent voice memo, so it can be seen and played until Private locks.
+    func keep(_ memo: PrivateMemo, for clientId: String) {
+        if unlocked { memos[clientId] = memo }
     }
 
     // MARK: - PIN and lock
@@ -406,6 +423,11 @@ final class PrivateClient: ObservableObject {
         let others = chats.filter { $0.project_id != projectId || (touched.contains($0.chat_id) && !ids.contains($0.chat_id)) }
         let here = detail.chats.filter { !removed.contains($0.chat_id) }
         chats = (others + here).sorted { $0.updated_at > $1.updated_at }
+        // A file the user wrote can be written over under its id (here or on another phone): read it again.
+        let before = projectFiles[projectId] ?? []
+        for file in detail.files where file.isEditableText || before.contains(where: { $0.file_id == file.file_id && $0 != file }) {
+            forgetBytes(file.file_id)
+        }
         projectFiles[projectId] = detail.files.filter { !removed.contains($0.file_id) }
     }
 
@@ -523,7 +545,8 @@ final class PrivateClient: ObservableObject {
 
     /// Says something in the chat. It shows in `thread(_:).pending` until the instance has saved it; if that
     /// fails it stays there with why (`retry`, `discard`). `/stop` stops the reply and says nothing.
-    func send(_ chatId: String, text: String, files: [PrivateFile] = []) async throws {
+    func send(_ chatId: String, text: String, files: [PrivateFile] = [],
+              id: String = UUID().uuidString.lowercased()) async throws {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if words.lowercased() == "/stop" && files.isEmpty {
             try await stop(chatId)
@@ -531,7 +554,7 @@ final class PrivateClient: ObservableObject {
         }
         guard unlocked else { throw PrivateError.locked }
         guard !words.isEmpty || !files.isEmpty else { return }
-        let message = PrivateOutgoing(client_id: UUID().uuidString.lowercased(), text: words, files: files, at: Date())
+        let message = PrivateOutgoing(client_id: id, text: words, files: files, at: Date())
         threads[chatId, default: PrivateThread()].pending.append(message)
         try await deliver(message, to: chatId)
     }
@@ -584,12 +607,13 @@ final class PrivateClient: ObservableObject {
                          progress: progress)
     }
 
-    /// A file of the project's own.
+    /// A file of the project's own. With `replacing` (one the user added), the new content takes its place under
+    /// the same id.
     @discardableResult
     func upload(_ data: Data, name: String, mime: String? = nil, toProject projectId: String,
-                progress: (Double) -> Void = { _ in }) async throws -> PrivateFile {
+                replacing: String? = nil, progress: (Double) -> Void = { _ in }) async throws -> PrivateFile {
         let file = try await upload(data, name: name, mime: mime, chatId: nil, projectId: projectId,
-                                    progress: progress)
+                                    replacing: replacing, progress: progress)
         added(file, to: projectId)
         return file
     }
@@ -749,11 +773,12 @@ final class PrivateClient: ObservableObject {
     }
 
     private func upload(_ data: Data, name: String, mime: String?, chatId: String?, projectId: String?,
-                        progress: (Double) -> Void) async throws -> PrivateFile {
+                        replacing: String? = nil, progress: (Double) -> Void) async throws -> PrivateFile {
         guard unlocked else { throw PrivateError.locked }
         guard data.count <= Self.maxFileBytes else { throw PrivateError.tooLarge }
         let begun = try await call("private.file.begin", Wire.FileBegin(
-            chat_id: chatId, project_id: projectId, name: name, mime: mime, size: data.count), Wire.Begun.self)
+            chat_id: chatId, project_id: projectId, name: name, mime: mime, size: data.count, replaces: replacing),
+            Wire.Begun.self)
         var offset = 0
         progress(0)
         while offset < data.count {
@@ -775,6 +800,10 @@ final class PrivateClient: ObservableObject {
     }
 
     private func added(_ file: PrivateFile, to projectId: String) {
+        if let index = projectFiles[projectId]?.firstIndex(where: { $0.file_id == file.file_id }) {
+            projectFiles[projectId]?[index] = file
+            return
+        }
         projectFiles[projectId]?.append(file)
         change(project: projectId) { $0.files += 1 }
     }
@@ -850,6 +879,7 @@ final class PrivateClient: ObservableObject {
         threads = [:]
         projectFiles = [:]
         agents = [:]
+        memos = [:]
         newChats = [:]
         removed = []
         touched = []
@@ -996,6 +1026,7 @@ private enum Wire {
         let name: String
         let mime: String?
         let size: Int
+        var replaces: String? = nil
     }
     struct Begun: Codable { let upload_id: String; let chunk_size: Int }
     struct FileChunk: Codable { let upload_id: String; let offset: Int; let data: String }

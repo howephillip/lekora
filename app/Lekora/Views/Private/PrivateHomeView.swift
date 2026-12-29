@@ -1,7 +1,7 @@
 import SwiftUI
 
-// "Private, unlocked" (docs/designs/next/private-projects.png, 10): the private projects, their chats, Change
-// Private PIN and Lock.
+// "Private, unlocked" (docs/designs/next/private-projects.png, 10): the private projects, listed as on the Projects
+// page, then their chats, Change Private PIN and Lock.
 
 struct PrivateHomeView: View {
     @ObservedObject var client: PrivateClient
@@ -16,41 +16,41 @@ struct PrivateHomeView: View {
     @State private var toast: LKToast?
 
     var body: some View {
-        LKPage(spacing: LK.Spacing.md) {
-            Text("Private")
-                .font(LK.Typography.largeTitle)
-                .padding(.horizontal, LK.Spacing.xs)
-                .accessibilityAddTraits(.isHeader)
-            if !client.loaded {
-                if let failure {
-                    LKEmpty.failed("Couldn’t Load Private", failure) { Task { await load() } }
+        ZStack(alignment: .bottomTrailing) {
+            LKPage(spacing: LK.Spacing.md, bottom: 96) {
+                if !client.loaded {
+                    if let failure {
+                        LKEmpty.failed("Couldn’t Load Private", failure) { Task { await load() } }
+                    } else {
+                        LKLoading()
+                    }
+                } else if client.projects.isEmpty {
+                    LKEmpty("No Projects Yet", "A private project keeps its chats, jobs and files behind your private PIN.",
+                            symbol: "lock", button: "New Project") { making = true }
                 } else {
-                    LKLoading()
-                }
-            } else if client.projects.isEmpty {
-                LKEmpty("Nothing Here Yet", "A private project keeps its chats and files behind your private PIN.",
-                        symbol: "lock", button: "New Private Project") { making = true }
-            } else {
-                ForEach(client.projects) { project in
-                    Button { path.append(.project(project.project_id)) } label: { PrivateProjectCard(project: project) }
-                        .buttonStyle(.lkPressable)
-                }
-                if !client.chats.isEmpty {
-                    Text("Chats")
-                        .font(LK.Typography.captionStrong)
-                        .textCase(.uppercase)
-                        .foregroundStyle(LK.Palette.quietText)
-                        .padding(.horizontal, LK.Spacing.xs)
-                        .padding(.top, LK.Spacing.sm)
-                        .accessibilityAddTraits(.isHeader)
-                    PrivateChatList(client: client, host: host, chats: client.chats,
-                                    open: { path.append(.chat($0)) }, failed: { toast = LKToast(text: $0) })
+                    ForEach(client.projects) { project in
+                        Button { path.append(.project(project.project_id)) } label: { PrivateProjectCard(project: project) }
+                            .buttonStyle(.lkPressable)
+                    }
+                    // Home leaves private chats out, so they're listed here.
+                    if !client.chats.isEmpty {
+                        LKSectionTitle("Chats").accessibilityAddTraits(.isHeader)
+                        PrivateChatList(client: client, host: host, chats: client.chats,
+                                        open: { path.append(.chat($0)) }, failed: { toast = LKToast(text: $0) })
+                    }
                 }
             }
+            .refreshable { await load() }
+            if !client.projects.isEmpty {
+                LKComposeButton("New Project", symbol: "plus") { making = true }
+                    .padding(LK.Spacing.xl)
+            }
         }
-        .refreshable { await load() }
+        .background(LK.Canvas.page.ignoresSafeArea())
         .lkBottomBar { pin }
         .lkToast($toast, above: 110)
+        .navigationTitle("Private")
+        .navigationSubtitle(host.computer ?? "")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -60,14 +60,6 @@ struct PrivateHomeView: View {
                     .accessibilityLabel("Back")
                     .accessibilityHint("Locks Private")
             }
-            ToolbarItem(placement: .primaryAction) {
-                Button { making = true } label: { Image(systemName: "plus") }
-                    .disabled(!client.loaded)
-                    .accessibilityLabel("New Private Project")
-            }
-            #if os(iOS)
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-            #endif
             ToolbarItem(placement: .primaryAction) {
                 // Not a Label: in the bar it would shrink to its icon.
                 Button(action: leave) {
@@ -147,35 +139,17 @@ struct PrivateHomeView: View {
     }
 }
 
-/// A private project on the Private page. It has no emoji, so a lock stands there.
+/// A private project on the Private page: the Projects page's card, with a lock where the emoji is.
 struct PrivateProjectCard: View {
     let project: PrivateProject
 
     private var line: String {
-        if !project.goal.isEmpty { return project.goal }
-        return PrivateWords.count(project.chats, "chat") + " · " + PrivateWords.count(project.files, "file")
+        PrivateWords.count(project.chats, "chat") + " · " + PrivateWords.count(project.files, "file")
     }
 
     var body: some View {
-        HStack(spacing: LK.Spacing.md) {
-            Image(systemName: "lock.fill")
-                .foregroundStyle(LK.Palette.accent)
-                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                .frame(width: 40, height: 40)
-                .background(LK.Palette.accent.opacity(0.16), in: Circle())
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(project.name).font(LK.Typography.body.weight(.semibold)).lineLimit(2)
-                Text(line).font(LK.Typography.caption).foregroundStyle(.secondary).lineLimit(2)
-            }
-            .multilineTextAlignment(.leading)
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right")
-                .font(LK.Typography.footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
+        ProjectCardFrame(name: project.name, line: line, wide: true, spoken: "\(project.name), \(line)") {
+            Image(systemName: "lock.fill").foregroundStyle(LK.Palette.accent)
         }
-        .lkSoftCard()
-        .accessibilityElement(children: .combine)
     }
 }

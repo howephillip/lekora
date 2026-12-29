@@ -22,24 +22,37 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 **Weekly phone refresh (2026-12-25):** Lekora stops opening on your phone 7 days after it was signed. It's now signed again and installed by itself every Monday and Thursday at 8 PM (Claude's Scheduled list, "Refresh Lekora on my iPhone"; it runs `tools/refresh_phone.sh`, which builds what's on `main`). The Mac has to be awake with the Claude app open, and the iPhone near it. Twice a week, so one missed run doesn't lock you out. If it ever says there's no account while Xcode shows you signed in: quit Xcode, open it again, then sign out and back in (Xcode › Settings › Apple Accounts). That fixed it on 2026-12-27.
 
 ## Waiting for your phone check: private projects (your request, 2026-12-28; spec: `docs/private.md`)
-- **What it is:** a project you create as private, kept out of sight of the rest of Lekora. Its chats, files, jobs and calls exist only inside **Private**.
+Your first try found problems; they're fixed and tested here, **not yet on your phone or Hermes** (those still have the first version).
+
+**Changed after your feedback (2026-12-29):**
+- Switch to another app and back: it asks for your private PIN, then puts you where you were (it used to drop you on the main chat page).
+- Project pages match normal ones: **Chats, Jobs and Files** are all tabs, with the same **Add** menu, including **New Text File**, which you can edit later. Files sent in the project's chats show under Files.
+- Chats have the normal message box, voice memo, voice replies (speaker button) and call.
+- Agents can **make and send files** there, such as a calculator you open and use. You approved telling them so (`AGENTS.md`, rule 7).
+
+**Different from normal chats:**
+- Voice is the iPhone's own: no agent voice, Personality Voice or live voice, and you can't talk over a reply (tap **Skip**). A voice memo sends only its words; the recording stays on that iPhone until Private locks.
+- Agents **can't run code**: they can write an app but not test it. They make text files only (no Word, PDF, Excel or pictures). No commands, the computer's files, other agents, Board or Hermes cron; no slash command except `/stop`.
+- Pages and apps they make run with no internet. Diagrams and React components show as their code.
+- Jobs are Lekora's own, projects have no emoji, and a project can't be changed between private and ordinary.
+
+**How it works and what it protects:**
 - **The way in:** in the side menu, **press and hold Projects** (about a second and a half), then tap **Private**. Nothing on screen says it's there.
 - **The lock:** a 6-digit private PIN (not your iPhone's code; Face ID never opens it) plus a key your iPhones keep for you, through iCloud Keychain. It locks when you leave the app.
-- **The key:** a new one is held on that one iPhone ("pending") until Hermes has taken it, and only then goes to iCloud Keychain, so a lost reply or two phones setting up at once can't lose it. It sits in a Keychain group of its own, so it can stay readable after the app is renamed.
-- **What you can do there:** talk with your agents, with their personality and memory; they can search and read the web. Add files, photos, or a copy of an ordinary chat. Run jobs now or on a schedule. Talk or dictate (the iPhone itself does the speech). Have an agent propose a phone call: nothing is dialled until you tap the card.
-- **What you can't:** make an existing project private, or a private one ordinary. Agents there have no commands, files, other agents, Board or Hermes cron, and no slash command except `/stop`.
 - **Protected from:** Lekora's other screens and search, Hermes' own chats and logs, and someone holding your phone. On your Hermes computer it is stored encrypted.
-- **Not protected from:**
-  - anyone who controls your Hermes computer;
-  - the AI model company, the web search, and for calls the calling service and phone company: they receive what's said. Your agents' memory service receives what you ask, to look things up;
-  - someone who has both the stored file and the phone key and tries every PIN;
-  - the files still show how much is kept and when it changed.
-- **Know before you use it:** if no iPhone of yours has the phone key any more, what's private is gone. If you forget the PIN, pairing again with a new code from the computer lets you start over, which **erases everything private**. After Hermes restarts, private jobs wait until you open Private. Calls use Fish Audio, cost money on your Fish account, and are set up inside Private (`docs/private-calls.md`). Replies read aloud play even with the ringer on silent.
-- **Checked:** plugin tests 2095 pass (106 skipped); app tests 1009 pass; a signed iPhone build succeeds. It is on your Hermes (restarted and connected, 2026-12-28) and on your phone (2026-12-29). The real-Hermes tests pass on this Mac, except one older Board check (a due date on a task, which this Mac's older Hermes refuses). On a copy of your server's Hermes, the end-to-end private test passed 64 of 64 checks, with stand-ins for the AI model, memory, web and calling services. Hermes' security check says safe.
-- **Not tried:** anything on your phone, a real AI model or memory service from a private chat, or a real phone call.
+- **Not protected from:** anyone who controls your Hermes computer; the AI model company, the web search, and for calls the calling service and phone company (they receive what's said); your agents' memory service (it receives what you ask, to look things up); someone who has both the stored file and the phone key and tries every PIN. The files still show how much is kept and when it changed.
+- **Know before you use it:** if no iPhone of yours has the key any more, what's private is gone. If you forget the PIN, pairing again with a new code lets you start over, which **erases everything private**. After Hermes restarts, private jobs wait until you open Private. Calls cost money on your Fish Audio account (`docs/private-calls.md`). Replies read aloud play even with the ringer on silent.
 - **Known issue, not fixed:** on a Hermes that runs on a Mac, if Lekora starts listening again without Hermes itself restarting, phones are refused until Hermes is restarted fully.
-- **One wording for you to settle:** the private-chat rule in `AGENTS.md` says nothing is added to your message. The model also gets, with your message, what memory recalled, the project's name and goal, and the files in that project; none of it appears in the chat.
-- **To check on your phone** (iCloud Keychain on): hold Projects, open Private, choose a PIN. Make a private project, ask an agent something, then look on Home, All Chats and search: nothing should show. Leave the app and come back: it asks for the PIN again. Add a file and ask about it. Try Talk. Run a job. Then check your ordinary chats still work as before.
+
+**Checked (2026-12-29):** plugin tests 2124 pass (129 skipped); app tests 1023, one older Vault test failed once on a busy Mac and passed on rerun; the private tests pass with real Hermes on this Mac and on a copy of your server's; Hermes' security check says safe. In the simulator, against the real plugin with a stand-in AI model: a text file typed, saved and edited; an agent made a calculator that opened and worked with no internet; leaving Lekora and coming back asked for the PIN and returned to the same chat.
+**Not tried:** these fixes on a phone (so your voice, a real reply read aloud, a call), or a real AI model, so whether your agents now readily make files is for your check.
+
+**To check on your phone, once installed:**
+1. Open a private chat, switch to another app, switch back: PIN, then the same chat.
+2. In a project: Files, Add, New Text File. Save it, open it again, change it.
+3. Ask an agent for a calculator, open it and use it.
+4. Record a voice memo, turn on voice replies, make a call.
+5. Look at Home, All Chats and search: nothing private shows. Ordinary chats still work as before.
 
 ## Waiting for your phone check: voice replies are per chat (your report, 2026-12-28)
 - **What was wrong:** turning voice on in one chat also made the agent's other chats answer out loud.
