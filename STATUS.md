@@ -21,13 +21,13 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 
 **Weekly phone refresh (2026-12-25):** Lekora stops opening on your phone 7 days after it was signed. It's now signed again and installed by itself every Monday and Thursday at 8 PM (Claude's Scheduled list, "Refresh Lekora on my iPhone"; it runs `tools/refresh_phone.sh`, which builds what's on `main`). The Mac has to be awake with the Claude app open, and the iPhone near it. Twice a week, so one missed run doesn't lock you out. If it ever says there's no account while Xcode shows you signed in: quit Xcode, open it again, then sign out and back in (Xcode › Settings › Apple Accounts). That fixed it on 2026-12-27.
 
-## Built, not yet on your phone: several chats per agent (your request, 2026-12-28; spec: `docs/multiple-chats.md`)
-- **Where it is:** your Hermes has it (2026-12-28). The phone install is waiting for Xcode to be signed in to Apple again (it lost the sign-in).
+## Waiting for your phone check: several chats per agent (your request, 2026-12-28; spec: `docs/multiple-chats.md`)
+- **Where it is:** your Hermes and your phone both have it (2026-12-28).
 - **What it is:** each agent can have any number of chats, all live at once. One can work while you talk in another. **New Chat** is instant and stops nothing. A past chat you open again is its own live chat. Today's chat stays as the agent's main one.
 - **Needs both updates:** the app on your phone and the plugin on your Hermes. With only one of them, it behaves as before.
 - **Know this:** when you use a conversation in Lekora that Telegram or another app was also on, Lekora takes it over. That app starts a new chat with its next message; nothing is lost.
 - **Also:** an older app sees only each agent's main chat. A new chat starts with your agent's own voice in calls; live voice works after its first message.
-- **Checked:** plugin tests 1528 pass; app tests 903 pass; the real-Hermes checks pass on this Mac (throwaway home), except one older Board check (a due date on a task is refused by this Mac's older Hermes; your server's accepts it); Hermes' security check says safe. Agents that didn't write it tried to break it and what they found is fixed. Not tried: your own chats, your Hermes, your phone.
+- **Checked:** plugin tests 1528 pass; app tests 903 pass; the real-Hermes checks pass on this Mac (throwaway home), except one older Board check (a due date on a task is refused by this Mac's older Hermes; your server's accepts it); Hermes' security check says safe. Agents that didn't write it tried to break it and what they found is fixed. Not tried yet: your own chats on your phone.
 - **To check on your phone:** tap New Chat while an agent is working, and talk in the new one; go back and see the first one finish. Open an old chat from All Chats. Type something in a new chat, leave, and find it marked **Draft**. Send a photo in a second chat. Ask a second chat to do something that needs your approval. Start a call in a second chat.
 
 **Your old "Hermes App" add-on (2026-12-28):** removed from your Hermes at your request and Hermes restarted. A copy is kept on the server under `lekora-backups/removed/`; say so to have it deleted for good.
