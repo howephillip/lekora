@@ -360,3 +360,174 @@ final class ModelReaderTests: XCTestCase {
         XCTAssertTrue(try self.facts(box() + [[line[0], line[0], line[1]]]).closed, "a triangle that is only a line")
     }
 }
+
+/// STEP and IGES, through the bundled OpenCascade reader in its web view (docs/file-viewer.md). The inputs are tiny
+/// ones written here: a flat plate.
+@MainActor
+final class CADReaderTests: XCTestCase {
+    private func base64<T>(_ values: [T]) -> String { values.withUnsafeBytes { Data($0) }.base64EncodedString() }
+
+    func testWhatTheWebViewHandsBackBecomesAModel() throws {
+        var mesh = CADReader.Packed(positions: base64([0, 0, 0, 10, 0, 0, 10, 20, 0, 0, 20, 0] as [Float]),
+                                    indices: base64([0, 1, 2, 0, 2, 3] as [UInt32]))
+        mesh.name = "plate"
+        mesh.color = [0.2, 0.4, 0.6]
+        let model = try CADReader.model([mesh])
+        XCTAssertEqual(model.unit, .millimeters)
+        XCTAssertEqual(model.parts.first?.name, "plate")
+        XCTAssertEqual(model.parts.first?.color, SIMD4<Float>(0.2, 0.4, 0.6, 1))
+        XCTAssertEqual(ModelFacts(model).size, SIMD3(10, 20, 0))
+        // A face with a colour of its own colours its corners, and no others.
+        mesh.faces = [[1, 1, 1, 0, 0], [5, 9, 0, 1, 0]]  // the second is past the end: left out
+        let colors = try XCTUnwrap(CADReader.model([mesh]).parts.first?.colors)
+        XCTAssertEqual(colors.map(\.x), [1, 0.2, 1, 1])
+        // Triangles that point outside the corners are no model.
+        mesh.indices = base64([0, 1, 9] as [UInt32])
+        XCTAssertThrowsError(try CADReader.model([mesh]))
+        XCTAssertThrowsError(try CADReader.model([])) { XCTAssertEqual($0 as? ModelReadError, .empty) }
+    }
+
+    /// A STEP file with one rectangle in it, `wide` by `high` in the file's own unit.
+    private func step(wide: Double, high: Double, inches: Bool = false) -> Data {
+        let unit = inches
+            ? "#8=(CONVERSION_BASED_UNIT('INCH',#81)LENGTH_UNIT()NAMED_UNIT(#82));\n"
+                + "#81=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#83);\n"
+                + "#82=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n"
+                + "#83=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));"
+            : "#8=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));"
+        let corners = [(0.0, 0.0), (wide, 0.0), (wide, high), (0.0, high)]
+        var edges = ""
+        for (i, from) in corners.enumerated() {
+            let to = corners[(i + 1) % 4]
+            let (dx, dy) = (to.0 - from.0, to.1 - from.1)
+            let length = (dx * dx + dy * dy).squareRoot()
+            edges += """
+            #\(20 + i)=CARTESIAN_POINT('',(\(from.0),\(from.1),0.));
+            #\(30 + i)=VERTEX_POINT('',#\(20 + i));
+            #\(40 + i)=DIRECTION('',(\(dx / length),\(dy / length),0.));
+            #\(50 + i)=VECTOR('',#\(40 + i),1.);
+            #\(60 + i)=LINE('',#\(20 + i),#\(50 + i));
+            #\(70 + i)=EDGE_CURVE('',#\(30 + i),#\(30 + (i + 1) % 4),#\(60 + i),.T.);
+            #\(90 + i)=ORIENTED_EDGE('',*,*,#\(70 + i),.T.);
+
+            """
+        }
+        return Data("""
+        ISO-10303-21;
+        HEADER;
+        FILE_DESCRIPTION((''),'2;1');
+        FILE_NAME('plate.step','2026-01-01T00:00:00',(''),(''),'','','');
+        FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));
+        ENDSEC;
+        DATA;
+        #1=APPLICATION_CONTEXT('automotive design');
+        #2=PRODUCT_CONTEXT('',#1,'mechanical');
+        #3=PRODUCT('plate','plate','',(#2));
+        #4=PRODUCT_DEFINITION_FORMATION('','',#3);
+        #5=PRODUCT_DEFINITION_CONTEXT('part definition',#1,'design');
+        #6=PRODUCT_DEFINITION('design','',#4,#5);
+        #7=PRODUCT_DEFINITION_SHAPE('','',#6);
+        \(unit)
+        #9=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+        #10=(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT());
+        #11=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-05),#8,'distance_accuracy_value','');
+        #12=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#11))GLOBAL_UNIT_ASSIGNED_CONTEXT((#8,#9,#10))REPRESENTATION_CONTEXT('',''));
+        #13=CARTESIAN_POINT('',(0.,0.,0.));
+        #14=DIRECTION('',(0.,0.,1.));
+        #15=DIRECTION('',(1.,0.,0.));
+        #16=AXIS2_PLACEMENT_3D('',#13,#14,#15);
+        #17=PLANE('',#16);
+        \(edges)#100=EDGE_LOOP('',(#90,#91,#92,#93));
+        #101=FACE_OUTER_BOUND('',#100,.T.);
+        #102=ADVANCED_FACE('',(#101),#17,.T.);
+        #103=OPEN_SHELL('',(#102));
+        #104=SHELL_BASED_SURFACE_MODEL('',(#103));
+        #105=MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#16,#104),#12);
+        #106=SHAPE_DEFINITION_REPRESENTATION(#7,#105);
+        #110=COLOUR_RGB('',0.2,0.4,0.6);
+        #111=FILL_AREA_STYLE_COLOUR('',#110);
+        #112=FILL_AREA_STYLE('',(#111));
+        #113=SURFACE_STYLE_FILL_AREA(#112);
+        #114=SURFACE_SIDE_STYLE('',(#113));
+        #115=SURFACE_STYLE_USAGE(.BOTH.,#114);
+        #116=PRESENTATION_STYLE_ASSIGNMENT((#115));
+        #117=STYLED_ITEM('color',(#116),#102);
+        #118=MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(#117),#12);
+        ENDSEC;
+        END-ISO-10303-21;
+
+        """.utf8)
+    }
+
+    /// An IGES file with one flat surface, 10 by 20 mm. Its lines are 80 columns: the section's letter in the 73rd.
+    private var iges: Data {
+        func line(_ text: String, _ section: String, _ number: Int) -> String {
+            let count = String(number)
+            return text.padding(toLength: 72, withPad: " ", startingAt: 0) + section
+                + String(repeating: " ", count: 7 - count.count) + count + "\n"
+        }
+        func fields(_ values: [String]) -> String {
+            values.map { String(repeating: " ", count: 8 - $0.count) + $0 }.joined()
+        }
+        let global = ["1H,,1H;,5Hplate,9Hplate.igs,6HLekora,3H1.0,32,38,6,308,15,5Hplate,", "1.,2,2HMM,1,0.01,15H20260101.000000,1E-07,100.,1HA,1HA,11,0,",
+                      "15H20260101.000000;"]
+        // A B-spline surface (128) of degree one each way: its knots, weights and four corners.
+        let numbers = ["128,1,1,1,1,0,0,1,0,0,", "0.,0.,1.,1.,0.,0.,1.,1.,1.,1.,1.,1.,",
+                       "0.,0.,0.,10.,0.,0.,0.,20.,0.,10.,20.,0.,", "0.,1.,0.,1.;"]
+        var file = line("A plate", "S", 1)
+        for (i, text) in global.enumerated() { file += line(text, "G", i + 1) }
+        file += line(fields(["128", "1", "0", "0", "0", "0", "0", "0", "00000000"]), "D", 1)
+        file += line(fields(["128", "0", "0", "4", "0", "", "", "", "0"]), "D", 2)
+        for (i, text) in numbers.enumerated() {
+            file += line(text.padding(toLength: 64, withPad: " ", startingAt: 0) + "       1", "P", i + 1)
+        }
+        file += line("S      1G      3D      2P      4", "T", 1)
+        return Data(file.utf8)
+    }
+
+    func testAStepFileOpensAtItsRealSizeWithItsColour() async throws {
+        let model = try await CADReader.read(step(wide: 10, high: 20), ext: "step")
+        let size = ModelFacts(model).size
+        XCTAssertEqual(size.x, 10, accuracy: 0.01)
+        XCTAssertEqual(size.y, 20, accuracy: 0.01)
+        XCTAssertEqual(model.unit, .millimeters)
+        let part = try XCTUnwrap(model.parts.first)
+        let color = try XCTUnwrap(part.colors.first ?? part.color)
+        XCTAssertEqual(color.x, 0.2, accuracy: 0.03)
+        XCTAssertEqual(color.y, 0.4, accuracy: 0.03)
+        XCTAssertEqual(color.z, 0.6, accuracy: 0.03)
+    }
+
+    func testAStepFileInInchesIsRead() async throws {
+        let model = try await CADReader.read(step(wide: 1, high: 2, inches: true), ext: "stp")
+        XCTAssertEqual(ModelFacts(model).size.x, 25.4, accuracy: 0.01)
+        XCTAssertEqual(ModelFacts(model).size.y, 50.8, accuracy: 0.01)
+    }
+
+    func testAnIgesFileIsRead() async throws {
+        let model = try await CADReader.read(iges, ext: "igs")
+        XCTAssertEqual(ModelFacts(model).size.x, 10, accuracy: 0.01)
+        XCTAssertEqual(ModelFacts(model).size.y, 20, accuracy: 0.01)
+    }
+
+    func testABrokenOrSlowFileEndsInASentence() async throws {
+        do {
+            _ = try await CADReader.read(Data("not a CAD file".utf8), ext: "step")
+            XCTFail("nothing to read")
+        } catch {
+            XCTAssertEqual(error as? ModelReadError, CADReader.unreadable)
+        }
+        do {
+            _ = try await CADReader.read(step(wide: 10, high: 20), ext: "step", timeLimit: .milliseconds(1))
+            XCTFail("no time to read it")
+        } catch {
+            XCTAssertEqual(error as? ModelReadError, CADReader.tooSlow)
+        }
+        do {
+            _ = try await CADReader.read(Data(), ext: "step")
+            XCTFail("empty")
+        } catch {
+            XCTAssertEqual(error as? ModelReadError, .empty)
+        }
+    }
+}

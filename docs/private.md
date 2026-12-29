@@ -33,6 +33,13 @@ messages: `private-chats-wire.md` (`protocol.md` §36).
 - **You can edit** a text file you added (`private.file.begin` with `replaces`): the same file, swapped whole or
   not at all. Agents read the new content from then on.
 
+## Opening a file
+- As in a normal chat where Lekora draws it itself, from memory: 3D models and STEP/IGES in the 3D viewer (without
+  See It in Your Room, which writes a copy), code, text, tables, documents, drawings and web pages in a sealed page
+  with no network; a Mermaid diagram as its text. A link in a document asks first. Nothing is shared or selected.
+- Photos and PDFs too. Office files, video, audio, USDZ and other CAD files say they can't be shown yet: the
+  iPhone would need a copy.
+
 ## What a private chat can't do
 - The agent has no other tools there: no terminal or running code, the computer's files, memory writing, other
   agents, Board or Hermes cron. It can write an app, but can't run or try it.

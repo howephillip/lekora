@@ -408,11 +408,93 @@ final class PrivateWiringTests: XCTestCase {
         XCTAssertEqual(seen, "none")
     }
 
-    func testADrawingAnAgentMadeOpensAsAPage() {
-        XCTAssertTrue(PrivateWebPage.shows(name: "map.svg", mime: "image/svg+xml"))
-        XCTAssertTrue(PrivateWebPage.shows(name: "calculator.html", mime: "text/html"))
-        XCTAssertFalse(PrivateWebPage.shows(name: "photo.png", mime: "image/png"))
-        XCTAssertFalse(PrivateWebPage.shows(name: "notes.md", mime: "text/markdown"))
+    /// What a private file with these words in it opens as.
+    private func opened(_ name: String, _ text: String, mime: String = "application/octet-stream",
+                        kind: String = "document") -> PrivateShown {
+        let data = Data(text.utf8)
+        return PrivateShown.of(PrivateFile(file_id: "f1", name: name, mime: mime, size: data.count, kind: kind),
+                               data: data)
+    }
+
+    private let triangle = """
+    solid part
+    facet normal 0 0 1
+    outer loop
+    vertex 0 0 0
+    vertex 10 0 0
+    vertex 0 10 0
+    endloop
+    endfacet
+    endsolid part
+    """
+
+    func testAPrivate3DFileOpensInThe3DViewerFromMemory() throws {
+        guard case .model(let file, let data) = opened("lid.stl", triangle) else { return XCTFail("not a model") }
+        XCTAssertEqual(file.ext, "stl")
+        XCTAssertEqual(try ModelReader.read(data, ext: file.ext).parts.count, 1)
+        // A type says it when the name doesn't.
+        guard case .model(let named, _) = opened("lid", triangle, mime: "model/stl") else { return XCTFail("not a model") }
+        XCTAssertEqual(named.name, "lid.stl")
+        // The copy for the iPhone's AR view would be a file on the phone.
+        XCTAssertFalse(ModelViewer.offersRoom(unit: .millimeters, inMemory: true))
+        XCTAssertTrue(ModelViewer.offersRoom(unit: .millimeters, inMemory: false))
+        XCTAssertFalse(ModelViewer.offersRoom(unit: .unknown, inMemory: false))
+    }
+
+    func testAPrivateFileOpensAsTheOrdinaryViewerWouldOpenIt() throws {
+        for (name, text, wanted) in [("map.svg", "<svg xmlns='http://www.w3.org/2000/svg'/>", "svg"),
+                                     ("calculator.html", "<p>1</p>", "html"), ("notes.md", "# Notes", "markdown"),
+                                     ("guests.csv", "name,age\nAmber,3\n", "table"), ("run.py", "print(1)", "code"),
+                                     ("flow.mmd", "graph TD; a-->b", "mermaid"), ("notes", "plain words", "text")] {
+            guard case .page(let kind, _, _) = opened(name, text) else { XCTFail(name); continue }
+            XCTAssertEqual(kind, wanted, name)
+        }
+        // STEP and IGES open in the 3D viewer too.
+        for name in ["bracket.step", "bracket.stp", "bracket.igs"] {
+            guard case .model = opened(name, "ISO-10303-21;") else { XCTFail(name); continue }
+        }
+        // Another CAD program's own file: nothing shows it, and it isn't fetched to find that out.
+        for name in ["bracket.sldprt", "bracket.f3d", "drawing.dwg"] {
+            let file = PrivateFile(file_id: "c", name: name, size: 20)
+            XCTAssertEqual(PrivateShown.never(file), PrivateShown.unknownKind, name)
+        }
+        XCTAssertNil(PrivateShown.never(PrivateFile(file_id: "s", name: "lid.stl", size: 20)))
+        // What the iPhone's preview would show needs a copy on the phone.
+        guard case .cannot(let why) = opened("list.docx", "PK\u{3}\u{4}\u{0}\u{0}") else { return XCTFail("docx") }
+        XCTAssertEqual(why, PrivateShown.needsACopy)
+    }
+
+    func testAPrivateTableAndDiagramAreLaidOutFromMemory() throws {
+        let table = try PrivateShown.layOut(Data("name,age\nAmber,3\n".utf8), kind: "table", language: nil,
+                                            source: false, wrap: false, codeSize: 13)
+        XCTAssertTrue(table.html.contains("<th scope=\"col\">name</th>"))
+        let diagram = try PrivateShown.layOut(Data("graph TD; a-->b".utf8), kind: "mermaid", language: nil,
+                                              source: false, wrap: false, codeSize: 13)
+        XCTAssertFalse(diagram.html.contains("cdn.jsdelivr.net"), "nothing is loaded to draw it")
+        XCTAssertTrue(diagram.html.contains("graph TD"))
+    }
+
+    func testALinkInAPrivateDocumentAsksBeforeItOpens() async throws {
+        let window = try show(Color.clear)
+        defer { window.isHidden = true }
+        await wait { window.rootViewController?.viewIfLoaded?.window != nil }
+        let page = PrivateWebPage(asksAboutLinks: true)
+        page.webView.frame = CGRect(x: 0, y: 0, width: 300, height: 400)
+        window.addSubview(page.webView)
+        let made = try PrivateShown.layOut(Data("[out](https://example.com/surprise)".utf8), kind: "markdown",
+                                           language: nil, source: false, wrap: false, codeSize: 13)
+        await page.show(made.html)
+        for _ in 0..<200 {
+            if (try? await page.webView.evaluateJavaScript("!!document.querySelector('a')") as? Bool) == true { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        _ = try? await page.webView.evaluateJavaScript("document.querySelector('a').click(); true")
+        var top: UIViewController? { window.rootViewController?.presentedViewController }
+        await wait { top is UIAlertController }
+        let question = try XCTUnwrap(top as? UIAlertController)
+        XCTAssertEqual(question.title, PrivateLinks.title)
+        XCTAssertEqual(page.webView.url?.host, PrivateWebPage.home.host, "and it's still the page")
+        question.dismiss(animated: false)
     }
 
     func testAPageCanOnlyStayOnItself() {

@@ -1,11 +1,31 @@
 import SwiftUI
 import QuickLook
 
-/// A 3D file inside the file viewer: the model, its size, and a few controls floating over its lower part
+/// A 3D or CAD file inside the file viewer: the model, its size, and a few controls floating over its lower part
 /// (docs/file-viewer.md). Calm at rest: what a control brings (a slider, a distance) shows only while it's on.
 struct ModelViewer: View {
     let file: FileToView
-    let url: URL
+    private let from: From
+
+    init(file: FileToView, url: URL) {
+        self.file = file
+        from = .disk(url)
+    }
+
+    /// A model that is only in memory (Private's): nothing of it is written anywhere, so there's no copy for the
+    /// iPhone's AR view either.
+    init(file: FileToView, memory data: Data) {
+        self.file = file
+        from = .memory(data)
+    }
+
+    /// See It in Your Room writes a copy, and needs a real size to show it at.
+    nonisolated static func offersRoom(unit: Model3D.Unit, inMemory: Bool) -> Bool { !inMemory && unit != .unknown }
+
+    private enum From: Sendable {
+        case disk(URL)
+        case memory(Data)
+    }
 
     private enum Phase {
         case opening
@@ -15,24 +35,31 @@ struct ModelViewer: View {
 
     private struct Source: Equatable {
         let id: String
-        let url: URL
+        /// nil: in memory.
+        let url: URL?
     }
 
     @State private var phase = Phase.opening
     /// What `phase` is about. Coming back from the iPhone's AR view doesn't read the file again.
     @State private var opened: Source?
 
-    private var source: Source { Source(id: file.id, url: url) }
+    private var source: Source {
+        if case .disk(let url) = from { return Source(id: file.id, url: url) }
+        return Source(id: file.id, url: nil)
+    }
+
+    private var inMemory: Bool { source.url == nil }
 
     var body: some View {
         ZStack {  // not a Group: that would start the task again each time the phase changes
             switch phase {
             case .opening:
-                LKPage { LKLoading("Opening…") }
+                // A CAD file takes a while: its shapes have to be turned into triangles first.
+                LKPage { LKLoading(CADReader.extensions.contains(file.ext) ? "Reading the CAD file…" : "Opening…") }
             case .failed(let why):
                 LKPage { LKEmpty("Couldn't Open It", why, symbol: "exclamationmark.triangle", tint: LK.Palette.warning) }
             case .open(let stage):
-                ModelOnStage(name: file.name, stage: stage)
+                ModelOnStage(name: file.name, stage: stage, inMemory: inMemory)
                     .id(ObjectIdentifier(stage))  // another file starts with everything off
             }
         }
@@ -44,9 +71,14 @@ struct ModelViewer: View {
         guard opened != source else { return }
         opened = nil
         phase = .opening
-        let (url, name) = (url, file.name)
+        let (from, name, ext) = (self.from, file.name, file.ext)
         let reading = Task.detached(priority: .userInitiated) {
-            let model = try ModelReader.read(url, name: name)
+            let model: Model3D
+            let cad = CADReader.extensions.contains(ext)
+            switch from {
+            case .disk(let url): model = cad ? try await CADReader.read(url, ext: ext) : try ModelReader.read(url, name: name)
+            case .memory(let data): model = cad ? try await CADReader.read(data, ext: ext) : try ModelReader.read(data, ext: ext)
+            }
             try Task.checkCancellation()
             return (model: model, facts: ModelFacts(model))
         }
@@ -65,6 +97,7 @@ struct ModelViewer: View {
 private struct ModelOnStage: View {
     let name: String
     @ObservedObject var stage: ModelStage
+    let inMemory: Bool
 
     @State private var looksInside = false
     @State private var colour = ModelColour.gray
@@ -181,8 +214,7 @@ private struct ModelOnStage: View {
     private var more: some View {
         Section {
             Button("Details", systemImage: "info.circle") { showsDetails = true }
-            // Without a unit there's no real size to show it at.
-            if unit != .unknown {
+            if ModelViewer.offersRoom(unit: unit, inMemory: inMemory) {
                 Button("See It in Your Room", systemImage: "arkit", action: seeInRoom).disabled(making != nil)
             }
         }
@@ -259,7 +291,7 @@ private struct ModelOnStage: View {
 
     /// Makes a copy the iPhone's AR view can open, at its real size.
     private func seeInRoom() {
-        guard making == nil else { return }
+        guard making == nil, ModelViewer.offersRoom(unit: unit, inMemory: inMemory) else { return }
         LKSpoken.now("Getting it ready for your room")
         let (model, facts, title) = (stage.model, stage.facts, (name as NSString).deletingPathExtension)
         making = Task {

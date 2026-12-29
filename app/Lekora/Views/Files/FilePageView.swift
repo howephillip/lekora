@@ -33,14 +33,23 @@ struct FileText: Equatable, Sendable {
         defer { try? handle.close() }
         let size = try handle.seekToEnd()
         try handle.seek(toOffset: 0)
+        return try read(size: Int(size), kind: kind) { try handle.read(upToCount: $0) ?? Data() }
+    }
+
+    /// The same for a file that is only in memory (Private's).
+    static func read(_ data: Data, kind: String) throws -> FileText {
+        try read(size: data.count, kind: kind) { Data(data.prefix($0)) }
+    }
+
+    private static func read(size: Int, kind: String, start: (Int) throws -> Data) throws -> FileText {
         let whole = ["html", "svg", "mermaid"].contains(kind)
-        if whole, size > UInt64(pageLimit) { throw Problem.tooBig }
+        if whole, size > pageLimit { throw Problem.tooBig }
         let table = kind == "table"
-        let data = try handle.read(upToCount: whole || table ? pageLimit : limit * 4) ?? Data()  // a character is at most 4 bytes, nearly always
-        guard let text = decode(data, more: size > UInt64(data.count), anyway: true) else { throw Problem.notText }
+        let data = try start(whole || table ? pageLimit : limit * 4)  // a character is at most 4 bytes, nearly always
+        guard let text = decode(data, more: size > data.count, anyway: true) else { throw Problem.notText }
         if whole { return FileText(text: text) }
         var first = table ? FileText(text: text) : FileText(text: text).firstPart()
-        if size > UInt64(data.count) { first.cut = true }
+        if size > data.count { first.cut = true }
         return first
     }
 

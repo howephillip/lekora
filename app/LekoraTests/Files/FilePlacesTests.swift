@@ -97,6 +97,8 @@ final class FilePlacesTests: XCTestCase {
         XCTAssertEqual(kind("a.heic"), .photo, "whatever type it was sent as")
         XCTAssertNil(kind("a.svg", "image/svg+xml"))
         XCTAssertNil(kind("a.dwg", "image/vnd.dwg"))
+        XCTAssertNil(kind("a.step"), "reading a CAD file is too much work for a row's picture")
+        XCTAssertNil(kind("a", "model/iges"))
         XCTAssertNil(kind("a.pdf", "application/pdf"))
         XCTAssertNil(kind("a.stl", "model/stl", FilePicture.maxBytes + 1), "too big to fetch for a picture")
         XCTAssertNil(kind("a.stl", "model/stl", 0))

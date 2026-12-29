@@ -3,23 +3,47 @@ import PDFKit
 import WebKit
 import Network
 
-// A private file, shown from memory. The ordinary file viewer keeps copies on the phone, so it is never used
-// here: pictures, PDFs, text and web pages (a small app an agent made) only, and nothing is written anywhere. A
-// web page runs with no network of any kind.
+// A private file, shown from memory. The ordinary file viewer keeps copies on the phone, so it is never used here
+// and nothing is written anywhere. What the ordinary one draws itself is drawn here too (3D models, code, text,
+// tables, documents, drawings, web pages), from the bytes; of what it leaves to the iPhone's preview only photos and
+// PDFs can be. No page has a network of any kind, and nothing is shared.
 
 struct PrivateFileViewer: View {
     @ObservedObject var client: PrivateClient
     let file: PrivateFile
 
     @Environment(\.dismiss) private var dismiss
-    @State private var data: Data?
+    @State private var shown: PrivateShown?
     @State private var failure: String?
+    /// A page's own text instead of the page.
+    @State private var source = false
+    /// The same choices as for artifacts.
+    @AppStorage("artifactWrapLines") private var wrapLines = false
+    @AppStorage("artifactCodeSize") private var codeSize = 13
 
-    private var isWebPage: Bool { !file.isChatCopy && PrivateWebPage.shows(name: file.name, mime: file.mime) }
+    /// A model turns and a page scrolls under the finger: only Done closes those.
+    private var keepsDrags: Bool {
+        switch shown {
+        case .model?, .page?: true
+        default: false
+        }
+    }
 
-    private var isText: Bool {
-        file.isChatCopy || file.mime.hasPrefix("text/") || file.mime == "application/json"
-            || ["txt", "md", "csv", "json", "log"].contains((file.name as NSString).pathExtension.lowercased())
+    /// What it is, in the ordinary viewer's words.
+    private var words: String {
+        if file.isChatCopy { return "Copy of a chat" }
+        let named = FileKind.of(name: file.name, mime: file.mime)
+        // Its name didn't say it: its content did.
+        if case .page(let kind, let language, _)? = shown, named.unsure || named.opening == .iPhone {
+            return ArtifactRendering.kindName(kind, language: language)
+        }
+        return named.words
+    }
+
+    private var options: FilePage.Options {
+        guard case .page(let kind, _, _)? = shown else { return FilePage.Options() }
+        // A diagram is always its own text here.
+        return FilePage.options(kind: kind == "mermaid" ? "code" : kind, source: source)
     }
 
     var body: some View {
@@ -29,33 +53,58 @@ struct PrivateFileViewer: View {
                 .background(LK.Canvas.page.ignoresSafeArea())
                 .navigationTitle(file.name)
                 #if os(iOS)
+                .navigationSubtitle(words)
                 .navigationBarTitleDisplayMode(.inline)
                 #endif
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                    if options != FilePage.Options() {
+                        ToolbarItem(placement: .navigation) { menu }
+                    }
                 }
         }
         .task { await load() }
-        // A page scrolls and drags inside itself: only Done closes it.
-        .interactiveDismissDisabled(isWebPage)
+        .interactiveDismissDisabled(keepsDrags)
+    }
+
+    /// The ordinary viewer's "…", without anything that leaves.
+    private var menu: some View {
+        Menu {
+            if options.source {
+                Toggle("Show Source", systemImage: "chevron.left.forwardslash.chevron.right", isOn: $source)
+            }
+            Section {
+                if options.wrap {
+                    Toggle("Wrap Long Lines", systemImage: "text.word.spacing", isOn: $wrapLines)
+                }
+                if options.size {
+                    Button("Larger Text", systemImage: "textformat.size.larger") { codeSize = min(codeSize + 1, 24) }
+                    Button("Smaller Text", systemImage: "textformat.size.smaller") { codeSize = max(codeSize - 1, 9) }
+                }
+            }
+        } label: { Label("More", systemImage: "ellipsis") }
     }
 
     @ViewBuilder
     private var content: some View {
-        if let data {
-            if file.isImage, let image = picture(data) {
+        if let shown {
+            switch shown {
+            case .empty:
+                LKEmpty("Nothing in It", "This file is empty.", symbol: "doc")
+            case .chatCopy(let text):
+                reading(text)
+            case .photo(let image):
                 image.resizable().scaledToFit().padding(LK.Spacing.md)
                     .accessibilityLabel(file.name)
-            } else if file.mime == "application/pdf", let document = PDFDocument(data: data) {
+            case .pdf(let document):
                 PrivatePDF(document: document)
-            } else if isWebPage, let html = String(data: data, encoding: .utf8) {
-                PrivateWebPageView(html: html)
-            } else if isText, let text = String(data: data, encoding: .utf8) {
-                reading(text)
-            } else {
-                LKEmpty("Can’t Show This Here",
-                        "Private shows pictures, PDFs, text and web pages. Your agent can still be asked about it.",
-                        symbol: "doc")
+            case .model(let model, let data):
+                ModelViewer(file: model, memory: data)
+            case .page(let kind, let language, let data):
+                PrivatePageView(data: data, kind: kind, language: language, source: source)
+                    .id(source)
+            case .cannot(let why):
+                LKEmpty("Can’t Show This Yet", why, symbol: LKFileText.symbol(name: file.name, mime: file.mime))
             }
         } else if let failure {
             LKEmpty.failed("Couldn’t Open It", failure) { Task { await load() } }
@@ -79,21 +128,135 @@ struct PrivateFileViewer: View {
         }
     }
 
-    private func picture(_ data: Data) -> Image? {
+    private func load() async {
+        failure = nil
+        // Nothing can show it, whatever is in it: it isn't even fetched.
+        if let why = PrivateShown.never(file) {
+            shown = .cannot(why)
+            return
+        }
+        do {
+            let data = try await client.data(for: file)
+            shown = PrivateShown.of(file, data: data)
+        } catch {
+            guard !Task.isCancelled else { return }
+            failure = PrivateWords.reason(error)
+        }
+    }
+}
+
+/// What a private file is shown as: the ordinary viewer's choice (`FileKind`), made from the bytes in memory.
+enum PrivateShown {
+    case empty
+    case chatCopy(String)
+    case photo(Image)
+    case pdf(PDFDocument)
+    /// The 3D viewer, under the name the model reader goes by.
+    case model(FileToView, Data)
+    /// Laid out in the sealed web view; "html" is a page that runs there.
+    case page(kind: String, language: String?, data: Data)
+    /// Why not, in plain words.
+    case cannot(String)
+
+    static let unknownKind = "Lekora can’t show this kind of file yet."
+    static let needsACopy = "Private can’t show this kind of file yet: it would have to keep a copy on this iPhone."
+    static let damaged = "Lekora couldn’t read this file. It may be damaged."
+
+    /// Why it can't be shown, when its name alone says so (STEP and other CAD files, archives…).
+    static func never(_ file: PrivateFile) -> String? {
+        guard !file.isChatCopy, !file.isImage else { return nil }
+        let kind = FileKind.of(name: file.name, mime: file.mime)
+        return kind.opening == FileOpening.none && !kind.unsure ? unknownKind : nil
+    }
+
+    static func of(_ file: PrivateFile, data: Data) -> PrivateShown {
+        if data.isEmpty { return .empty }
+        if file.isChatCopy { return String(data: data, encoding: .utf8).map { PrivateShown.chatCopy($0) } ?? .cannot(damaged) }
+        if file.isImage, let image = picture(data) { return .photo(image) }
+        let kind = FileKind.of(name: file.name, mime: file.mime)
+        let start = Data(data.prefix(262_144))
+        switch kind.settled(start: start, more: data.count > start.count, previews: { true }) {
+        case .model:
+            let name = FileKind.fullName(file.name, mime: file.mime)
+            return .model(FileToView(id: "private-\(file.file_id)", name: name, mime: file.mime, size: data.count), data)
+        case .page(let page, let language):
+            return .page(kind: page, language: language, data: data)
+        case .iPhone:
+            if kind.words == "PDF" || file.mime == "application/pdf" {
+                return PDFDocument(data: data).map { PrivateShown.pdf($0) } ?? .cannot(damaged)
+            }
+            if LKFileText.isPhoto(name: file.name, mime: file.mime) {
+                return picture(data).map { PrivateShown.photo($0) } ?? .cannot(damaged)
+            }
+            return .cannot(needsACopy)
+        case .none:
+            return .cannot(unknownKind)
+        }
+    }
+
+    /// A page's HTML, laid out as the ordinary viewer lays it out. A diagram is shown as its own text: drawing it
+    /// would take the internet.
+    static func layOut(_ data: Data, kind: String, language: String?, source: Bool, wrap: Bool,
+                       codeSize: Int) throws -> FilePage.Made {
+        let source = source || kind == "mermaid"
+        let text = try FileText.read(data, kind: kind)
+        if kind == "html", !source { return FilePage.Made(html: text.text) }
+        return FilePage.make(text, size: data.count, kind: kind, language: language, source: source, wrap: wrap,
+                             codeSize: codeSize)
+    }
+
+    private static func picture(_ data: Data) -> Image? {
         #if canImport(UIKit)
         return UIImage(data: data).map { Image(uiImage: $0) }
         #else
         return NSImage(data: data).map { Image(nsImage: $0) }
         #endif
     }
+}
 
-    private func load() async {
-        failure = nil
-        do {
-            data = try await client.data(for: file)
-        } catch {
-            guard !Task.isCancelled else { return }
-            failure = PrivateWords.reason(error)
+/// A file laid out as a page, in the sealed web view.
+private struct PrivatePageView: View {
+    let data: Data
+    let kind: String
+    let language: String?
+    let source: Bool
+
+    @State private var made: FilePage.Made?
+    @State private var failure: String?
+    @AppStorage("artifactWrapLines") private var wrapLines = false
+    @AppStorage("artifactCodeSize") private var codeSize = 13
+
+    var body: some View {
+        ZStack {  // not a Group: that would start the task again when the page is there
+            if let made {
+                VStack(spacing: 0) {
+                    if let partly = made.partly {
+                        Label(partly, systemImage: "text.page")
+                            .font(LK.Typography.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(LK.Spacing.sm)
+                    }
+                    PrivateWebPageView(html: made.html, kind: kind, source: source || kind == "mermaid")
+                }
+            } else if let failure {
+                LKEmpty("Couldn’t Open It", failure, symbol: "exclamationmark.triangle", tint: LK.Palette.warning)
+            } else {
+                LKLoading("Opening…")
+            }
+        }
+        .task {
+            guard made == nil else { return }
+            let (data, kind, language, source, wrap, codeSize) = (data, kind, language, source, wrapLines, codeSize)
+            do {
+                made = try await Task.detached(priority: .userInitiated) {
+                    try PrivateShown.layOut(data, kind: kind, language: language, source: source, wrap: wrap,
+                                            codeSize: codeSize)
+                }.value
+            } catch FileText.Problem.tooBig {
+                failure = "This page is too big to show on an iPhone."
+            } catch {
+                failure = error.localizedDescription
+            }
         }
     }
 }
@@ -181,7 +344,9 @@ final class PrivateWebPage: NSObject, ObservableObject, WKNavigationDelegate, WK
     private var opening = false
     private var shown = false
 
-    override init() {
+    /// - Parameter asksAboutLinks: a tapped link asks before it leaves Private. Only for a document Lekora laid out
+    ///   itself, where nothing but Lekora's own words can run.
+    init(asksAboutLinks: Bool = false) {
         let configuration = WKWebViewConfiguration()
         let store = WKWebsiteDataStore.nonPersistent()
         // Should the rule list ever miss something, it goes to a port nothing can listen on, its name unlooked-up.
@@ -199,6 +364,7 @@ final class PrivateWebPage: NSObject, ObservableObject, WKNavigationDelegate, WK
         #endif
         configuration.userContentController.addUserScript(
             WKUserScript(source: Self.guardScript, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        if asksAboutLinks { configuration.userContentController.add(PrivateLinkAsker(), name: "lekoraPrivateLink") }
         webView = PrivateSealedWebView(frame: .zero, configuration: configuration)
         super.init()
         webView.navigationDelegate = self
@@ -225,11 +391,9 @@ final class PrivateWebPage: NSObject, ObservableObject, WKNavigationDelegate, WK
         webView.loadHTMLString(Self.sealed(html), baseURL: Self.home)
     }
 
-    /// What is run here: a web page, or an SVG drawing (which a picture can't be made of any other way).
-    static func shows(name: String, mime: String) -> Bool {
-        let mime = mime.lowercased()
-        return mime.hasPrefix("text/html") || mime == "image/svg+xml"
-            || ["html", "htm", "svg"].contains((name as NSString).pathExtension.lowercased())
+    /// Our own page functions (wrapping and text size), never a file's.
+    func run(_ script: String) {
+        webView.evaluateJavaScript(script, completionHandler: nil)
     }
 
     /// Nothing loads but what's written into the page itself.
@@ -277,7 +441,11 @@ final class PrivateWebPage: NSObject, ObservableObject, WKNavigationDelegate, WK
         if (on && on.tagName === 'INPUT' && on.type === 'file') e.preventDefault();
         // A link out is stopped before it starts: WebKit can reach for its address even as the move is refused.
         var link = e.composedPath().find(function (n) { return /^(a|area)$/i.test(n.tagName) && n.hasAttribute('href'); });
-        if (link && !/^(#|javascript:)/i.test(String(link.getAttribute('href')).trim())) e.preventDefault();
+        if (!link || /^(#|javascript:)/i.test(String(link.getAttribute('href')).trim())) return;
+        e.preventDefault();
+        // Only a laid-out document has someone to tell (`asksAboutLinks`): the app then asks.
+        var asks = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.lekoraPrivateLink;
+        if (asks) asks.postMessage(String(link.getAttribute('href')).trim());
       }, true);
       window.addEventListener('focusin', function (e) {
         var field = e.target;
@@ -328,9 +496,32 @@ private final class PrivateSealedWebView: WKWebView {
     #endif
 }
 
+/// A link tapped in a laid-out document: it asks, like a link in a private chat.
+private final class PrivateLinkAsker: NSObject, WKScriptMessageHandler {
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let text = message.body as? String, let url = URL(string: text) else { return }
+        PrivateLinks.ask(url)
+    }
+}
+
 private struct PrivateWebPageView: View {
     let html: String
-    @StateObject private var page = PrivateWebPage()
+    let kind: String
+    /// Its own text is shown, not the page.
+    let source: Bool
+    @StateObject private var page: PrivateWebPage
+    @AppStorage("artifactWrapLines") private var wrapLines = false
+    @AppStorage("artifactCodeSize") private var codeSize = 13
+
+    init(html: String, kind: String, source: Bool) {
+        self.html = html
+        self.kind = kind
+        self.source = source
+        _page = StateObject(wrappedValue: PrivateWebPage(asksAboutLinks: kind == "markdown" && !source))
+    }
+
+    /// A web page or a drawing as it was made, not Lekora's own layout of a file.
+    private var asMade: Bool { ["html", "svg"].contains(kind) && !source }
 
     var body: some View {
         if page.failed {
@@ -338,13 +529,30 @@ private struct PrivateWebPageView: View {
         } else {
             VStack(spacing: 0) {
                 PrivateWebSurface(view: page.webView)
-                Label("Works offline: this page can’t reach the internet.", systemImage: "lock.fill")
-                    .font(LK.Typography.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(LK.Spacing.sm)
+                if asMade {
+                    Label("Works offline: this page can’t reach the internet.", systemImage: "lock.fill")
+                        .font(LK.Typography.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(LK.Spacing.sm)
+                }
             }
-            .task { await page.show(html) }
+            .task {
+                #if os(iOS)
+                // As in the ordinary viewer: a page that names no background counts on white, and drawings are made
+                // for paper.
+                page.webView.isOpaque = asMade
+                page.webView.overrideUserInterfaceStyle = kind == "svg" && !source ? .light : .unspecified
+                #endif
+                await page.show(html)
+            }
+            .onChange(of: wrapLines) { restyle() }
+            .onChange(of: codeSize) { restyle() }
         }
+    }
+
+    private func restyle() {
+        guard FilePage.showsLines(kind: kind, source: source) else { return }
+        page.run(FilePage.look(wrap: wrapLines || kind == "text", codeSize: codeSize))
     }
 }
 

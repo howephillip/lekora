@@ -78,7 +78,11 @@ struct FilePicture: View {
 
     static func kind(of file: FileToView) -> Kind? {
         guard file.size > 0, file.size <= maxBytes else { return nil }
-        if FileOpening.of(name: file.name, mime: file.mime) == .model { return .model }
+        if FileOpening.of(name: file.name, mime: file.mime) == .model {
+            // A CAD file takes a web view and seconds to read: too much for a row's picture.
+            let ending = (FileKind.fullName(file.name, mime: file.mime) as NSString).pathExtension.lowercased()
+            return CADReader.extensions.contains(ending) ? nil : .model
+        }
         return LKFileText.isPhoto(name: file.name, mime: file.mime) ? .photo : nil
     }
 

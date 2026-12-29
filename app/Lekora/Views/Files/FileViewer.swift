@@ -170,9 +170,10 @@ struct FileKind: Equatable {
         code("gcode gco", "text", "3D printing instructions")
 
         let model = "an STL or 3MF copy to see it"
-        nobody("step iges sldprt sldasm f3d f3z ipt iam catpart catproduct x_t x_b 3dm brep fcstd skp", "CAD file", ask: model)
-        add("stp") { _ in FileKind(opening: .none, words: "CAD file (STEP)", ask: model) }
-        add("igs") { _ in FileKind(opening: .none, words: "CAD file (IGES)", ask: model) }
+        // STEP and IGES open in the 3D viewer (`CADReader`); other CAD programs' own files don't.
+        add("step stp") { _ in FileKind(opening: .model, words: "CAD file (STEP)") }
+        add("iges igs") { _ in FileKind(opening: .model, words: "CAD file (IGES)") }
+        nobody("sldprt sldasm f3d f3z ipt iam catpart catproduct x_t x_b 3dm brep fcstd skp", "CAD file", ask: model)
         nobody("fbx blend dae 3ds c4d amf x3d wrl", "3D file", ask: model)
         nobody("dwg dxf slddrw", "CAD drawing", ask: "a PDF copy to see it")
         add("zip") { _ in FileKind(opening: .none, words: "Zip archive", ask: "the files inside it to see them") }

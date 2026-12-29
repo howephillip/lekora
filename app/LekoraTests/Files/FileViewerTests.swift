@@ -25,7 +25,7 @@ final class FileViewerTests: XCTestCase {
     }
 
     func testModels() {
-        for ending in ModelReader.extensions {
+        for ending in ModelReader.extensions.union(CADReader.extensions) {
             XCTAssertEqual(opening("part.\(ending)"), .model, ending)
             XCTAssertEqual(opening("PART.\(ending.uppercased())"), .model, ending)
         }
@@ -35,7 +35,7 @@ final class FileViewerTests: XCTestCase {
         XCTAssertEqual(opening("bottle.stl", "application/vnd.ms-pki.stl"), .model)
         XCTAssertEqual(opening("bottle.stl", "text/plain"), .model)
         XCTAssertEqual(opening("app.ts", "video/mp2t"), .page(kind: "code", language: "typescript"))
-        XCTAssertEqual(opening("part.step", "text/plain"), FileOpening.none)
+        XCTAssertEqual(opening("part.step", "text/plain"), .model)
         XCTAssertEqual(opening("notes.md", "application/pdf"), .page(kind: "markdown", language: nil))
     }
 
@@ -75,7 +75,7 @@ final class FileViewerTests: XCTestCase {
     }
 
     func testNobodyShowsThese() {
-        for name in ["a.step", "a.STP", "a.iges", "a.sldprt", "a.dwg", "a.fbx", "a.zip", "a.tar.gz", "a.7z", "a.ttf", "a.woff2", "a.exe"] {
+        for name in ["a.sldprt", "a.dwg", "a.fbx", "a.zip", "a.tar.gz", "a.7z", "a.ttf", "a.woff2", "a.exe"] {
             XCTAssertEqual(opening(name), FileOpening.none, name)
             XCTAssertFalse(FileKind.of(name: name, mime: generic).unsure, "\(name) isn't fetched just to say so")
         }
@@ -97,7 +97,7 @@ final class FileViewerTests: XCTestCase {
 
     func testWhatToAskFor() {
         func sentence(_ name: String) -> String { FileWords.cannotShow(FileKind.of(name: name, mime: generic)) }
-        XCTAssertEqual(sentence("a.step"), "Your iPhone and Lekora can't show this kind of file. Ask your agent for an STL or 3MF copy to see it here.")
+        XCTAssertEqual(sentence("a.sldprt"), "Your iPhone and Lekora can't show this kind of file. Ask your agent for an STL or 3MF copy to see it here.")
         XCTAssertTrue(sentence("a.zip").hasSuffix("Ask your agent for the files inside it to see them here."))
         XCTAssertTrue(sentence("a.mkv").hasSuffix("Ask your agent for an MP4 copy to play it here."))
         XCTAssertTrue(sentence("a.exe").contains("Share it"))
@@ -136,7 +136,7 @@ final class FileViewerTests: XCTestCase {
         XCTAssertEqual(settled("talk.key", Data([0x50, 0x4B, 3, 4, 0, 0]), previews: true), .iPhone)
         XCTAssertEqual(settled("photo.jpg", Data([0xFF, 0xD8, 0]), previews: true), .iPhone)
         XCTAssertEqual(settled("photo.jpg", binary), FileOpening.none)
-        XCTAssertEqual(settled("part.step", Data("ISO-10303-21;".utf8), previews: true), FileOpening.none)
+        XCTAssertEqual(settled("part.step", Data("ISO-10303-21;".utf8), previews: true), .model)
         XCTAssertEqual(settled("part.stl", Data("solid".utf8)), .model)
     }
 
