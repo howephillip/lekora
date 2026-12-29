@@ -1164,3 +1164,37 @@ async def test_the_real_room_can_propose_a_call(world):
     await world.until(lambda: conn.of("private.card"))
     assert "Nothing has been dialled" in CallingRoom.said[0] and service.placed == []
     assert conn.of("private.card")[0]["card"]["chat_id"] == chat_id
+
+
+# ---- what a project's card says --------------------------------------------
+
+async def test_a_project_has_an_emoji_kept_only_encrypted(world):
+    conn = await world.phone()
+    made = (await world.ask(conn, "private.project.create", name="Trip", icon="🦩"))["project"]
+    assert made["icon"] == "🦩" and not world.on_disk("🦩")
+    plain = (await world.ask(conn, "private.project.create", name="Other", icon="words"))["project"]
+    assert plain["icon"] == "📁"                       # as an ordinary project, and when none is sent
+    project_id = made["project_id"]
+    renamed = await world.ask(conn, "private.project.update", project_id=project_id, name="Japan")
+    assert renamed["project"]["icon"] == "🦩"          # an app from before this keeps it
+    changed = await world.ask(conn, "private.project.update", project_id=project_id, icon="🗼")
+    assert changed["project"]["icon"] == "🗼" and changed["project"]["name"] == "Japan"
+    listed = (await world.ask(conn, "private.list"))["projects"]
+    assert {p["icon"] for p in listed} == {"🗼", "📁"}
+    assert not world.on_disk("🗼") and not world.on_disk("🦩")
+
+
+async def test_the_lists_say_what_waits_for_the_user(world):
+    conn = await world.phone()
+    project_id, chat_id = await world.project(conn), chat()
+    await world.send(conn, chat_id, "hello", project_id)
+    await world.settle()
+    assert not {"waiting", "waiting_until", "calling"} & set((await world.ask(conn, "private.list"))["chats"][0])
+    card = {"card_id": "c1", "chat_id": chat_id, "expires_at": 4_000_000_000.0}
+    world.gateway.actions.calls._cards = {"c1": card}
+    listed = (await world.ask(conn, "private.list"))["chats"][0]
+    assert listed["waiting"] == 1 and listed["waiting_until"] == 4_000_000_000.0
+    opened = await world.ask(conn, "private.project.get", project_id=project_id)
+    assert opened["chats"][0]["waiting"] == 1
+    world.gateway.actions.calls.cancel("c1")
+    assert "waiting" not in (await world.ask(conn, "private.list"))["chats"][0]

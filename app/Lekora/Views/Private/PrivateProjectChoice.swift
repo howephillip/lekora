@@ -4,7 +4,7 @@ import SwiftUI
 /// existing project private, or back. Show it only for a new project, on a plugin that has Private.
 ///
 /// With it on, don't call `createProject`: close the sheet and set a `PrivateRoomRequest(creating:)`, which asks for
-/// (or chooses) the private PIN and makes the project inside Private. Private projects have no emoji.
+/// (or chooses) the private PIN and makes the project inside Private.
 struct PrivateProjectChoice: View {
     @Binding var isOn: Bool
 

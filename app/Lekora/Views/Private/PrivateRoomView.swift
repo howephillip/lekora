@@ -12,11 +12,12 @@ import UIKit
 struct PrivateNewProject: Equatable {
     var name: String
     var goal: String = ""
+    var icon: String? = nil
     /// "New Project from This Chat": that chat is copied in. The original stays where it was.
     var chat: ProjectChatRef? = nil
 
     static func == (a: PrivateNewProject, b: PrivateNewProject) -> Bool {
-        a.name == b.name && a.goal == b.goal && a.chat?.session_id == b.chat?.session_id
+        a.name == b.name && a.goal == b.goal && a.icon == b.icon && a.chat?.session_id == b.chat?.session_id
     }
 }
 
@@ -238,7 +239,8 @@ struct PrivateRoomView: View {
             making = true
             defer { making = false }
             do {
-                let project = try await client.createProject(name: creating.name, goal: creating.goal)
+                let project = try await client.createProject(name: creating.name, goal: creating.goal,
+                                                             icon: creating.icon)
                 path = [.project(project.project_id)]
                 if let chat = creating.chat {
                     try await client.copyChat(sessionId: chat.session_id, of: chat.profile_id, into: project.project_id)

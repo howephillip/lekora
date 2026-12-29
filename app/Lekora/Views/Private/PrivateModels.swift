@@ -75,6 +75,8 @@ struct PrivateProject: Codable, Equatable, Hashable, Identifiable, Sendable, Pri
     let project_id: String
     var name: String
     var goal: String
+    /// Its emoji, as an ordinary project's.
+    var icon: String
     var created_at: String
     var updated_at: String
     /// How many chats and files it has.
@@ -84,24 +86,28 @@ struct PrivateProject: Codable, Equatable, Hashable, Identifiable, Sendable, Pri
     var id: String { project_id }
     var updated: Date? { PrivateDate.parse(updated_at) }
 
-    init(project_id: String, name: String, goal: String = "", created_at: String = "", updated_at: String = "",
-         chats: Int = 0, files: Int = 0) {
+    init(project_id: String, name: String, goal: String = "", icon: String = ProjectText.defaultIcon,
+         created_at: String = "", updated_at: String = "", chats: Int = 0, files: Int = 0) {
         self.project_id = project_id
         self.name = name
         self.goal = goal
+        self.icon = icon
         self.created_at = created_at
         self.updated_at = updated_at
         self.chats = chats
         self.files = files
     }
 
-    private enum Key: String, CodingKey { case project_id, name, goal, created_at, updated_at, chats, files }
+    private enum Key: String, CodingKey { case project_id, name, goal, icon, created_at, updated_at, chats, files }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Key.self)
         project_id = try c.decode(String.self, forKey: .project_id)
         name = try c.decode(String.self, forKey: .name)
         goal = try c.decodeIfPresent(String.self, forKey: .goal) ?? ""
+        // An older plugin keeps no emoji.
+        let kept = try c.decodeIfPresent(String.self, forKey: .icon) ?? ""
+        icon = kept.isEmpty ? ProjectText.defaultIcon : kept
         created_at = try c.decodeIfPresent(String.self, forKey: .created_at) ?? ""
         updated_at = try c.decodeIfPresent(String.self, forKey: .updated_at) ?? ""
         chats = try c.decodeIfPresent(Int.self, forKey: .chats) ?? 0
@@ -124,9 +130,19 @@ struct PrivateChat: Codable, Equatable, Hashable, Identifiable, Sendable, Privat
     var working: Bool
     /// Its agent is gone: it can be read, renamed and deleted, not continued.
     var agent_deleted = false
+    /// Call cards waiting for the user's OK, and when the last of them runs out (seconds since 1970).
+    var waiting = 0
+    var waiting_until: Double? = nil
+    /// A call is being made for it.
+    var calling = false
 
     var id: String { chat_id }
     var updated: Date? { PrivateDate.parse(updated_at) }
+    /// Cards that can still be answered: one runs out without the instance saying so.
+    func waiting(at now: Date) -> Int {
+        if let waiting_until, waiting_until <= now.timeIntervalSince1970 { return 0 }
+        return waiting
+    }
 
     init(chat_id: String, profile_id: String, project_id: String, title: String = "", preview: String = "",
          created_at: String = "", updated_at: String = "", working: Bool = false) {
@@ -142,6 +158,7 @@ struct PrivateChat: Codable, Equatable, Hashable, Identifiable, Sendable, Privat
 
     private enum Key: String, CodingKey {
         case chat_id, profile_id, project_id, title, preview, created_at, updated_at, working, agent_deleted
+        case waiting, waiting_until, calling
     }
 
     init(from decoder: Decoder) throws {
@@ -155,6 +172,47 @@ struct PrivateChat: Codable, Equatable, Hashable, Identifiable, Sendable, Privat
         updated_at = try c.decodeIfPresent(String.self, forKey: .updated_at) ?? ""
         working = try c.decodeIfPresent(Bool.self, forKey: .working) ?? false
         agent_deleted = try c.decodeIfPresent(Bool.self, forKey: .agent_deleted) ?? false
+        waiting = try c.decodeIfPresent(Int.self, forKey: .waiting) ?? 0
+        waiting_until = try c.decodeIfPresent(Double.self, forKey: .waiting_until)
+        calling = try c.decodeIfPresent(Bool.self, forKey: .calling) ?? false
+    }
+}
+
+/// A private project's status line, at a glance, as an ordinary project's card says it: what waits for the user,
+/// else who is working, else what's in it and when it was last used.
+struct PrivateProjectStatus: Equatable, PrivateValue {
+    let line: String
+    var needsYou = false
+
+    /// `chats`: the project's. `jobs`: the chats a job is running in. `name`: an agent's.
+    init(_ project: PrivateProject, chats: [PrivateChat], jobs: Set<String> = [], name: (String) -> String,
+         now: Date = .now, calendar: Calendar = .current) {
+        let waiting = chats.reduce(0) { $0 + $1.waiting(at: now) }
+        let busy = chats.filter { $0.working || $0.calling || jobs.contains($0.chat_id) }
+        if waiting > 0 {
+            line = "\(waiting) need\(waiting == 1 ? "s" : "") you"
+            needsYou = true
+        } else if let first = busy.first {
+            let agents = Set(busy.map(\.profile_id))
+            if agents.count > 1 {
+                line = "\(agents.count) working"
+            } else if busy.contains(where: \.working) {
+                line = "\(name(first.profile_id)) is working"
+            } else if busy.contains(where: \.calling) {
+                line = "\(name(first.profile_id)) is on a call"
+            } else {
+                line = "\(name(first.profile_id)) is running a job"
+            }
+        } else if project.chats == 0 && project.files == 0 {
+            line = "No chats yet"
+        } else {
+            let held = [project.chats > 0 ? PrivateWords.count(project.chats, "chat") : nil,
+                        project.files > 0 ? PrivateWords.count(project.files, "file") : nil]
+            // Something said since the list was read is newer than the project's own time.
+            let last = ([project.updated] + chats.map(\.updated)).compactMap { $0 }.max()
+            let when = last.map { LKTime.listLabel($0, now: now, calendar: calendar) }
+            line = (held + [when]).compactMap { $0 }.joined(separator: " · ")
+        }
     }
 }
 

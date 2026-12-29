@@ -6,7 +6,7 @@ push ever sees a private thing. Projects, chats and files live only in the encry
 
 In the store, told apart by the shape of their id:
 
-- ``pp_<hex>``: a project. Its records are its name and goal (the last one counts).
+- ``pp_<hex>``: a project. Its records are its name, emoji and goal (the last one counts).
 - ``pp_<hex>.f-<hex>``: one project file, alone, so that it can be removed.
 - ``~gone``: one "gone" record per deleted agent (its ``profile_id``). A chat of that agent begun before it
   belongs to the deleted one: it can be read and deleted, not carried on by a new agent of the same name.
@@ -42,6 +42,7 @@ from .private_history import PHONE_KEY_BYTES, PrivateHistory, PrivateHistoryErro
 from .private_jobs import CONTEXT_CHARS, HermesTimes, PrivateJobError, PrivateJobs
 from .private_pin import PinError, PinStorage, PrivatePin
 from .private_room import PrivateRoomError
+from .projects import DEFAULT_ICON, _icon
 
 try:                                    # real outbound calls (docs/private-calls.md)
     from . import private_actions
@@ -665,6 +666,8 @@ class PrivateGateway:
         gone = self._gone_agents(session) if chats else {}
         for chat in chats.values():
             chat["working"] = bool(self._turns.get(chat["chat_id"]))
+            if self.actions is not None:       # cards waiting for a tap, calls being made
+                chat.update(self.actions.now(chat["chat_id"]))
             if chat["profile_id"] in gone and self._orphaned(session, chat["chat_id"]):
                 chat["agent_deleted"] = True
         return projects, chats, files, damaged
@@ -678,6 +681,7 @@ class PrivateGateway:
             if not meta.get("name"):
                 return None
             return {"project_id": ident, "name": meta["name"], "goal": meta.get("goal", ""),
+                    "icon": meta.get("icon") or DEFAULT_ICON,
                     "created_at": meta["created_at"], "updated_at": meta["updated_at"]}
         first = next((r for r in said if r["role"] == "user"), None)
         if not (said or meta.get("title")) or not _CHAT.fullmatch(ident) or not meta.get("project_id"):
@@ -765,15 +769,16 @@ class PrivateGateway:
                            else f"The {what} needs 1 to {limit} characters.")
         return value.strip()
 
-    async def _save_project(self, project_id: str, name: str, goal: str, created_at: str) -> None:
-        meta = {"name": name, "goal": goal, "created_at": created_at, "updated_at": self._clock().isoformat()}
+    async def _save_project(self, project_id: str, name: str, goal: str, icon: str, created_at: str) -> None:
+        meta = {"name": name, "goal": goal, "icon": icon, "created_at": created_at,
+                "updated_at": self._clock().isoformat()}
         await asyncio.to_thread(self.history.append, project_id, "*", "meta", meta)
 
     async def _project_create(self, conn, msg_id, data) -> None:
         name = self._words(data.get("name"), "name", MAX_NAME)
         goal = self._words(data.get("goal", ""), "goal", MAX_GOAL, empty=True)
         project_id = "pp_" + _new_id()
-        await self._save_project(project_id, name, goal, self._clock().isoformat())
+        await self._save_project(project_id, name, goal, _icon(data.get("icon")), self._clock().isoformat())
         projects, *_ = await self._index(conn)
         self._result(conn, msg_id, "private.project.create", {"project": projects[project_id]})
         self._changed("projects", but=conn, project_id=project_id)
@@ -794,7 +799,8 @@ class PrivateGateway:
         now = projects[project_id]
         name = self._words(data["name"], "name", MAX_NAME) if "name" in data else now["name"]
         goal = self._words(data["goal"], "goal", MAX_GOAL, empty=True) if "goal" in data else now["goal"]
-        await self._save_project(project_id, name, goal, now["created_at"])
+        icon = _icon(data["icon"]) if "icon" in data else now["icon"]
+        await self._save_project(project_id, name, goal, icon, now["created_at"])
         await self._regather(session)
         projects, *_ = await self._index(conn)
         self._result(conn, msg_id, "private.project.update", {"project": projects[project_id]})

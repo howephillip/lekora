@@ -158,26 +158,7 @@ struct ProjectEditorSheet: View {
                         PrivateProjectChoice(isOn: $isPrivate)
                     }
                     HStack(spacing: LK.Spacing.md) {
-                        if isPrivate {
-                            // Private projects have no emoji.
-                            Image(systemName: "lock.fill")
-                                .font(.title2)
-                                .foregroundStyle(LK.Palette.accent)
-                                .frame(width: 52, height: 52)
-                                .background(LK.Palette.accent.opacity(0.18), in: Circle())
-                                .accessibilityHidden(true)
-                        } else {
-                            TextField(ProjectText.defaultIcon, text: $icon)
-                                .multilineTextAlignment(.center)
-                                .font(.title2)
-                                .frame(width: 52, height: 52)
-                                .background(LK.Palette.accent.opacity(0.18), in: Circle())
-                                .onChange(of: icon) { _, new in
-                                    let kept = ProjectText.emoji(in: new) ?? ""
-                                    if kept != new { icon = kept }
-                                }
-                                .accessibilityLabel("Emoji")
-                        }
+                        ProjectEmojiField(icon: $icon)
                         TextField("Project name", text: $name)
                             .font(LK.Typography.title)
                             .focused($focused)
@@ -232,6 +213,7 @@ struct ProjectEditorSheet: View {
         // A private name half typed: not in the app switcher, and not there for whoever picks the phone up.
         .privateLeaving(isPrivate && project == nil && privateRequest == nil) {
             focused = false
+            icon = ""
             name = ""
             goal = ""
             dismiss()
@@ -243,9 +225,10 @@ struct ProjectEditorSheet: View {
     private func save() {
         if isPrivate && project == nil {
             let wanted = PrivateNewProject(name: trimmed, goal: goal.trimmingCharacters(in: .whitespacesAndNewlines),
-                                           chat: chat)
+                                           icon: icon.isEmpty ? ProjectText.defaultIcon : icon, chat: chat)
             // Nothing of a private project stays behind in this sheet.
             focused = false
+            icon = ""
             name = ""
             goal = ""
             privateRequest = PrivateRoomRequest(creating: wanted)
@@ -271,6 +254,24 @@ struct ProjectEditorSheet: View {
                 problem = (error as? HostError)?.reason ?? error.localizedDescription
             }
         }
+    }
+}
+
+/// The round emoji field before a project's name (private ones too): one emoji, or empty for the folder.
+struct ProjectEmojiField: View {
+    @Binding var icon: String
+
+    var body: some View {
+        TextField(ProjectText.defaultIcon, text: $icon)
+            .multilineTextAlignment(.center)
+            .font(.title2)
+            .frame(width: 52, height: 52)
+            .background(LK.Palette.accent.opacity(0.18), in: Circle())
+            .onChange(of: icon) { _, new in
+                let kept = ProjectText.emoji(in: new) ?? ""
+                if kept != new { icon = kept }
+            }
+            .accessibilityLabel("Emoji")
     }
 }
 

@@ -38,12 +38,14 @@ struct PrivateHost {
     func name(_ id: String) -> String { everyone.first { $0.id == id }?.name ?? id }
     func palette(_ id: String) -> Int? { everyone.first { $0.id == id }?.palette }
 
-    /// A private chat as Home draws a chat.
-    func card(_ chat: PrivateChat) -> LKFeedCard.Content {
+    /// A private chat as Home draws a chat. `job`: one is running in it. `project`: the chip saying which it's in.
+    func card(_ chat: PrivateChat, job: Bool = false, project: String? = nil) -> LKFeedCard.Content {
         LKFeedCard.Content(
             id: chat.chat_id, agentId: chat.profile_id, palette: palette(chat.profile_id), agentName: name(chat.profile_id),
             title: PrivateWords.title(chat), preview: chat.preview.isEmpty ? nil : LKChatText.preview(chat.preview),
-            app: "Lekora", source: "lekora", date: chat.updated, working: chat.working ? "Working…" : nil)
+            app: "Lekora", source: "lekora", date: chat.updated,
+            working: chat.working ? "Working…" : chat.calling ? "On a call…" : job ? "Running a job…" : nil,
+            attention: chat.waiting(at: .now) > 0 ? "Needs your approval" : nil, project: project)
     }
 }
 
@@ -108,6 +110,10 @@ struct PrivateChatList: View {
     let chats: [PrivateChat]
     let open: (String) -> Void
     let failed: (String) -> Void
+    /// The chats a job is running in.
+    var jobs: Set<String> = []
+    /// Which project a chat is in, where the list spans them.
+    var project: (PrivateChat) -> String? = { _ in nil }
 
     @State private var renaming: PrivateChat?
     @State private var deleting: PrivateChat?
@@ -115,7 +121,9 @@ struct PrivateChatList: View {
 
     var body: some View {
         ForEach(chats) { chat in
-            Button { open(chat.chat_id) } label: { LKFeedCard(host.card(chat)) }
+            Button { open(chat.chat_id) } label: {
+                LKFeedCard(host.card(chat, job: jobs.contains(chat.chat_id), project: project(chat)))
+            }
                 .buttonStyle(.lkPressable)
                 .contextMenu {
                     if client.agentDeleted(chat.chat_id) {
@@ -160,14 +168,15 @@ struct PrivateChatList: View {
     }
 }
 
-/// A new private project, or its name and goal. Private projects have no emoji.
+/// A new private project, or its emoji, name and goal.
 struct PrivateNameSheet: View {
     /// nil: a new one.
     var project: PrivateProject? = nil
     /// Returns what went wrong, or nil.
-    let save: (_ name: String, _ goal: String) async -> String?
+    let save: (_ name: String, _ goal: String, _ icon: String) async -> String?
 
     @Environment(\.dismiss) private var dismiss
+    @State private var icon = ""
     @State private var name = ""
     @State private var goal = ""
     @State private var busy = false
@@ -181,13 +190,7 @@ struct PrivateNameSheet: View {
             ScrollView {
                 VStack(spacing: LK.Spacing.lg) {
                     HStack(spacing: LK.Spacing.md) {
-                        // Private projects have no emoji.
-                        Image(systemName: "lock.fill")
-                            .font(.title2)
-                            .foregroundStyle(LK.Palette.accent)
-                            .frame(width: 52, height: 52)
-                            .background(LK.Palette.accent.opacity(0.18), in: Circle())
-                            .accessibilityHidden(true)
+                        ProjectEmojiField(icon: $icon)
                         TextField("Project name", text: $name)
                             .font(LK.Typography.title)
                             .focused($focused)
@@ -220,6 +223,7 @@ struct PrivateNameSheet: View {
             }
             .onAppear {
                 if let project {
+                    icon = project.icon
                     name = project.name
                     goal = project.goal
                 } else {
@@ -235,7 +239,8 @@ struct PrivateNameSheet: View {
         problem = nil
         Task {
             defer { busy = false }
-            problem = await save(trimmed, goal.trimmingCharacters(in: .whitespacesAndNewlines))
+            problem = await save(trimmed, goal.trimmingCharacters(in: .whitespacesAndNewlines),
+                                 icon.isEmpty ? ProjectText.defaultIcon : icon)
             if problem == nil { dismiss() }
         }
     }

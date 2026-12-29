@@ -43,7 +43,7 @@ struct ProjectCardView: View {
     }
 }
 
-/// The card itself. Private projects are drawn with it too, from plain words, with a lock for the emoji.
+/// The card itself. Private projects are drawn with it too, from plain words.
 struct ProjectCardFrame<Icon: View>: View {
     let name: String
     let line: String

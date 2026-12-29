@@ -4,7 +4,7 @@ The contract between the app and `plugin/lekora/private_gateway.py`; `protocol.m
 Additions must be optional fields or new types.
 
 ## Model
-- A **private project** (`pp_<32 hex>`) has a name, a goal, chats and files, all only in the encrypted store.
+- A **private project** (`pp_<32 hex>`) has a name, an emoji, a goal, chats and files, all only in the encrypted store.
   A project is private only if created private. There is no Make Private, Move In or Stop Being Private.
 - A **private chat** (`<agent>.p-<32 hex>`, lowercase) always belongs to one private project. The **app** makes
   the id and creates the chat with its first `private.send`, `private.file.begin` or `private.job.create`.
@@ -39,11 +39,14 @@ is optional on requests and, on pushes about a chat, is the chat's agent. A requ
 part of the store can't be read and what could be is shown.
 
 ## Objects
-- **project:** `{project_id, name, goal, created_at, updated_at, chats: int, files: int}`
+- **project:** `{project_id, name, goal, icon?, created_at, updated_at, chats: int, files: int}`. `icon`: one emoji,
+  "📁" when none was chosen (an older plugin sends none; the app shows the folder).
 - **chat:** `{chat_id, profile_id, project_id, title, preview, created_at, updated_at, working: bool}`
   `title` is the user's name for it, else the first words said. `preview`: last words, up to 160 characters.
   `agent_deleted?: true`: the agent it was with has been deleted (`private.history.result` carries it too).
   It can be read, renamed and deleted; sending, uploading to it and new jobs answer `UNKNOWN_PROFILE`.
+  `waiting?: int` with `waiting_until?` (seconds since 1970): call cards not yet answered, and when the last of them
+  runs out. `calling?: true`: a call is being made. Left out when there is nothing.
 - **file:** `{file_id, name, mime, size, kind: "image"|"video"|"audio"|"document", source: "upload"|"chat_copy"|"agent",
   created_at, made_by?, updated_at?}`
   - `source: "agent"` with `made_by: <profile_id>`: a file an agent made. Always text.
@@ -91,9 +94,9 @@ Unlocking belongs to the one connection; a new connection or a Hermes restart is
 ## Projects (unlocked)
 | Request | `data` | `.result` `data` |
 |---|---|---|
-| `private.project.create` | `{name, goal?}` | `{project}`. `name` 1 to 80 characters, `goal` up to 2000 |
+| `private.project.create` | `{name, goal?, icon?}` | `{project}`. `name` 1 to 80 characters, `goal` up to 2000. `icon`: one emoji; anything else is "📁" |
 | `private.project.get` | `{project_id}` | `{project, chats: [chat], files: [file]}` (oldest first: the project's files, what was sent in its chats and what agents made in them) |
-| `private.project.update` | `{project_id, name?, goal?}` | `{project}` |
+| `private.project.update` | `{project_id, name?, goal?, icon?}` | `{project}` |
 | `private.project.delete` | `{project_id}` | `{project_id}`. Its chats and files are erased; running replies are stopped |
 | `private.project.chat.copy` | `{project_id, profile_id, session_id}` | `{file}` (`source: "chat_copy"`). `session_id`: an ordinary conversation, as in `chats.list`. `UNKNOWN_CHAT` |
 | `private.project.file.remove` | `{project_id, file_id}` | `{project_id, file_id}`. A project file, or one an agent made (which also leaves its message). One you sent in a chat (`added: false`) is `UNKNOWN_FILE`: it goes with its chat |
@@ -169,5 +172,8 @@ saved as a message in the chat: on `private.call.changed`, ask `private.history`
 | `private.job.delta` | `{job_id, chat_id, profile_id, text}`: the run's whole report so far |
 | `private.job.deleted` | `{job_id, chat_id, profile_id}` |
 | `private.card`, `private.call.changed` | calls: `private-calls.md` |
+
+The app keeps the lists current from these: `working` from `private.typing`, a running job from
+`private.job.changed`, and on `private.card` or `private.call.changed` it asks `private.list` again.
 
 Locking or disconnecting doesn't stop a reply: it finishes and is saved; the phone just hears nothing.

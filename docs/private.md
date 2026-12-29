@@ -14,6 +14,14 @@ messages: `private-chats-wire.md` (`protocol.md` §36).
 - They can **make files and send them**: a document, a web page, a small app as one HTML file, code, a table.
 - An ordinary chat can be **copied in** as a file. The original stays where it was.
 
+## The Private page
+- Projects look and work like ordinary ones: a card with its emoji (chosen when it's made, changed in Rename and
+  Goal), name and one status line: "1 needs you" (a call waiting for your OK), else who is working ("Ted is working",
+  "2 working"), else how many chats and files and when it was last used.
+- Under the cards, **Now**: only the chats that are working or waiting for you, each saying which project it's in.
+  Nothing there when all is quiet; every chat is inside its project.
+- Back locks (there is no Lock button). **Change Private PIN** is in the "…" menu.
+
 ## Files the agent makes
 - The same tools, by name, as in a normal chat (`private_files.py`): send a file, make, change and rewrite a
   document or app, read and list them, and the project's files. Every agent has them, whatever plugins it has.

@@ -392,7 +392,11 @@ final class PrivateClient: ObservableObject {
 
     func refresh() async throws {
         touched = []
+        let before = pushed
         let list = try await call("private.list", EmptyData(), PrivateOverview.self)
+        // Started or stopped replying while the list was on its way: what's here is newer than what it says.
+        let working = Dictionary(chats.filter { pushed[$0.chat_id] != before[$0.chat_id] }.map { ($0.chat_id, $0.working) },
+                                 uniquingKeysWith: { first, _ in first })
         let projectIds = Set(list.projects.map(\.project_id))
         let chatIds = Set(list.chats.map(\.chat_id))
         let gone = chats.map(\.chat_id).filter { !chatIds.contains($0) && !touched.contains($0) }
@@ -400,6 +404,7 @@ final class PrivateClient: ObservableObject {
         let saidSince = chats.filter { touched.contains($0.chat_id) && !chatIds.contains($0.chat_id) }
         projects = (madeSince + list.projects).filter { !removed.contains($0.project_id) }
         chats = (saidSince + list.chats).filter { !removed.contains($0.chat_id) }
+        for (id, now) in working { change(chat: id) { $0.working = now } }
         capabilities = list.capabilities
         for id in gone {
             forgetChat(id)
@@ -432,9 +437,9 @@ final class PrivateClient: ObservableObject {
     }
 
     @discardableResult
-    func createProject(name: String, goal: String = "") async throws -> PrivateProject {
+    func createProject(name: String, goal: String = "", icon: String? = nil) async throws -> PrivateProject {
         let made = try await call("private.project.create",
-                                  Wire.ProjectCreate(name: name, goal: goal.isEmpty ? nil : goal),
+                                  Wire.ProjectCreate(name: name, goal: goal.isEmpty ? nil : goal, icon: icon),
                                   Wire.ProjectResult.self).project
         touched.insert(made.project_id)
         replace(made)
@@ -442,9 +447,10 @@ final class PrivateClient: ObservableObject {
         return made
     }
 
-    func updateProject(_ projectId: String, name: String? = nil, goal: String? = nil) async throws {
+    func updateProject(_ projectId: String, name: String? = nil, goal: String? = nil,
+                       icon: String? = nil) async throws {
         let project = try await call("private.project.update",
-                                     Wire.ProjectUpdate(project_id: projectId, name: name, goal: goal),
+                                     Wire.ProjectUpdate(project_id: projectId, name: name, goal: goal, icon: icon),
                                      Wire.ProjectResult.self).project
         replace(project)
     }
@@ -652,6 +658,7 @@ final class PrivateClient: ObservableObject {
         switch type {
         case "private.card", "private.call.changed":
             calls.receive(frame)
+            readAgain()  // the lists say what's waiting for you
         case "private.message":
             if let push: Wire.MessagePush = Self.body(frame) { arrived(push.message) }
         case "private.draft":
@@ -1004,8 +1011,13 @@ private enum Wire {
     struct PinReset: Codable { let new: String; let erase: Bool; let phone_key: String }
     struct Profile: Codable { let profile_id: String }
     struct Project: Codable { let project_id: String }
-    struct ProjectCreate: Codable { let name: String; let goal: String? }
-    struct ProjectUpdate: Codable { let project_id: String; let name: String?; let goal: String? }
+    struct ProjectCreate: Codable { let name: String; let goal: String?; let icon: String? }
+    struct ProjectUpdate: Codable {
+        let project_id: String
+        let name: String?
+        let goal: String?
+        let icon: String?
+    }
     struct ProjectResult: Codable { let project: PrivateProject }
     struct ChatCopy: Codable { let project_id: String; let profile_id: String; let session_id: String }
     struct FileInProject: Codable { let project_id: String; let file_id: String }

@@ -161,6 +161,21 @@ class PrivateActions:
         with private_calls.calling(self.calls, chat_id, profile_id, on_card=card):
             yield
 
+    def now(self, chat_id: str) -> dict:
+        """What this chat has waiting for the user or under way, for the lists; {} when nothing."""
+        out: dict = {}
+        if cards := self.calls.pending(chat_id):
+            out.update(waiting=len(cards), waiting_until=max(c["expires_at"] for c in cards))
+        if self._live(chat_id):
+            out["calling"] = True
+        return out
+
+    def _live(self, chat_id: str) -> list[dict]:
+        with self.calls._lock:          # the calls being followed: PrivateCalls has no listing of its own
+            return [{"card_id": j.card["card_id"], "chat_id": chat_id, "number": j.card["number"]}
+                    for j in self.calls._jobs.values() if j.card["chat_id"] == chat_id
+                    and not (j.forgotten or j.saved) and j.card["card_id"] not in self._over]
+
     def forget(self, chat_id: Optional[str] = None) -> None:
         """A chat is being deleted, or (None) everything private."""
         self.calls.forget(chat_id)
@@ -342,11 +357,7 @@ class PrivateActions:
 
     async def _list(self, session: PrivateSession, data: dict) -> dict:
         chat_id = self._text(data, "chat_id")
-        with self.calls._lock:          # the calls being followed: PrivateCalls has no listing of its own
-            live = [{"card_id": j.card["card_id"], "chat_id": chat_id, "number": j.card["number"]}
-                    for j in self.calls._jobs.values() if j.card["chat_id"] == chat_id
-                    and not (j.forgotten or j.saved) and j.card["card_id"] not in self._over]
-        return {"chat_id": chat_id, "cards": self.calls.pending(chat_id), "calls": live}
+        return {"chat_id": chat_id, "cards": self.calls.pending(chat_id), "calls": self._live(chat_id)}
 
     async def _approve(self, session: PrivateSession, data: dict) -> dict:
         card_id = self._text(data, "card_id")

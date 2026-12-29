@@ -594,6 +594,63 @@ final class PrivateClientTests: XCTestCase {
         XCTAssertEqual(client.chat(chatId)?.title, "Rings")
     }
 
+    func testAProjectHasAnEmojiAsAnOrdinaryOne() async throws {
+        try await unlockAndLoad()
+        XCTAssertEqual(client.projects.first?.icon, ProjectText.defaultIcon, "an older plugin keeps none")
+
+        var made = projectJSON("Trip", id: "pp_" + String(repeating: "c", count: 32), chats: 0)
+        made["icon"] = "🏝"
+        let answer = made
+        fake.answers["private.project.create"] = { _ in ["project": answer] }
+        let project = try await client.createProject(name: "Trip", icon: "🏝")
+        XCTAssertEqual(fake.last("private.project.create")?["icon"] as? String, "🏝")
+        XCTAssertEqual(project.icon, "🏝")
+
+        fake.answers["private.project.update"] = { _ in ["project": answer] }
+        try await client.updateProject(project.project_id, icon: "🏝")
+        XCTAssertEqual(fake.last("private.project.update")?["icon"] as? String, "🏝")
+    }
+
+    func testAProjectsStatusLineSaysWhatIsHappening() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let project = PrivateProject(project_id: projectId, name: "Trip", updated_at: "2026-12-28T10:00:00+00:00",
+                                     chats: 2, files: 1)
+        var one = PrivateChat(chat_id: chatId, profile_id: "harbor", project_id: projectId)
+        var two = PrivateChat(chat_id: "quill.p-" + String(repeating: "d", count: 32), profile_id: "quill",
+                              project_id: projectId)
+        func status(_ jobs: Set<String> = []) -> PrivateProjectStatus {
+            PrivateProjectStatus(project, chats: [one, two], jobs: jobs, name: { $0.capitalized }, now: now)
+        }
+        XCTAssertTrue(status().line.hasPrefix("2 chats · 1 file · "))
+        XCTAssertFalse(status().needsYou)
+        XCTAssertEqual(status([two.chat_id]).line, "Quill is running a job")
+        one.working = true
+        XCTAssertEqual(status().line, "Harbor is working")
+        XCTAssertEqual(status([two.chat_id]).line, "2 working")
+        two.waiting = 1
+        two.waiting_until = now.timeIntervalSince1970 + 60
+        XCTAssertEqual(status().line, "1 needs you")
+        XCTAssertTrue(status().needsYou)
+        two.waiting_until = now.timeIntervalSince1970 - 1
+        XCTAssertEqual(status().line, "Harbor is working", "a card that ran out waits for nothing")
+        let empty = PrivateProject(project_id: projectId, name: "New")
+        XCTAssertEqual(PrivateProjectStatus(empty, chats: [], name: { $0 }).line, "No chats yet")
+    }
+
+    func testACardMakesTheListsSayWhatIsWaiting() async throws {
+        try await unlockAndLoad()
+        var chat = chatJSON()
+        chat["waiting"] = 1
+        chat["waiting_until"] = 4_000_000_000.0
+        let waiting = chat
+        let project = projectJSON()
+        fake.answers["private.list"] = { _ in ["projects": [project], "chats": [waiting], "capabilities": []] }
+        client.receive(FakePrivateTransport.push("private.call.changed",
+                                                 ["chat_id": chatId, "card_id": "c1", "state": "replaced"]))
+        await client.refreshing?.value
+        XCTAssertEqual(client.chat(chatId)?.waiting(at: .now), 1)
+    }
+
     // MARK: - Nothing kept
 
     func testNothingPrivateReachesThePhonesStorageOrLogs() async throws {

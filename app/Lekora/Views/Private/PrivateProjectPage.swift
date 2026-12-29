@@ -75,9 +75,9 @@ struct PrivateProjectPage: View {
                 PrivateJobPage(model: jobs, client: client, host: host, jobId: id)
             }
             .sheet(item: $editing) { project in
-                PrivateNameSheet(project: project) { name, goal in
+                PrivateNameSheet(project: project) { name, goal, icon in
                     do {
-                        try await client.updateProject(projectId, name: name, goal: goal)
+                        try await client.updateProject(projectId, name: name, goal: goal, icon: icon)
                         return nil
                     } catch {
                         return PrivateWords.reason(error)
@@ -203,12 +203,7 @@ struct PrivateProjectPage: View {
 
     private func header(_ project: PrivateProject) -> some View {
         VStack(alignment: .leading, spacing: LK.Spacing.xs) {
-            // Where the emoji is: private projects have none.
-            Image(systemName: "lock.fill")
-                .font(.system(size: 30))
-                .foregroundStyle(LK.Palette.accent)
-                .frame(minHeight: 52)
-                .accessibilityLabel("Private project")
+            Text(project.icon).font(.system(size: 44)).accessibilityHidden(true)
             Text(project.name)
                 .font(LK.Typography.largeTitle)
                 .fixedSize(horizontal: false, vertical: true)
@@ -253,7 +248,8 @@ struct PrivateProjectPage: View {
                     symbol: "bubble.left.and.bubble.right")
         } else {
             PrivateChatList(client: client, host: host, chats: chats,
-                            open: { path.append(.chat($0)) }, failed: { toast = LKToast(text: $0) })
+                            open: { path.append(.chat($0)) }, failed: { toast = LKToast(text: $0) },
+                            jobs: Set(jobs.jobs.filter(\.running).map(\.chat_id)))
         }
     }
 
