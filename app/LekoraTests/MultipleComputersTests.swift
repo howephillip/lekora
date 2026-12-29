@@ -299,6 +299,34 @@ final class MultipleComputersTests: XCTestCase {
 
     // MARK: - The side menu
 
+    func testTheMenuFollowsTheFinger() {
+        XCTAssertEqual(SideMenuMotion.shown(open: false, travel: 76, width: 304), 0.25, accuracy: 0.001)
+        XCTAssertEqual(SideMenuMotion.shown(open: true, travel: -76, width: 304), 0.75, accuracy: 0.001)
+        XCTAssertEqual(SideMenuMotion.shown(open: false, travel: 500, width: 304), 1, "no further than open")
+        XCTAssertEqual(SideMenuMotion.shown(open: false, travel: -40, width: 304), 0, "dragged back past the start")
+        XCTAssertEqual(SideMenuMotion.shown(open: true, travel: 40, width: 304), 1)
+        XCTAssertEqual(SideMenuMotion.shown(open: true, travel: -10, width: 0), 1)
+    }
+
+    func testLettingTheMenuGoSettlesItByPlaceAndSpeed() {
+        XCTAssertTrue(SideMenuMotion.settlesOpen(shown: 0.6, velocity: 0))
+        XCTAssertFalse(SideMenuMotion.settlesOpen(shown: 0.4, velocity: 0))
+        XCTAssertTrue(SideMenuMotion.settlesOpen(shown: 0.1, velocity: 900), "a flick out")
+        XCTAssertFalse(SideMenuMotion.settlesOpen(shown: 0.9, velocity: -900), "a flick back")
+        XCTAssertFalse(SideMenuMotion.settlesOpen(shown: 0.4, velocity: 100), "too slow to be a flick")
+    }
+
+    func testWhichDragsAreTheMenus() {
+        XCTAssertTrue(SideMenuMotion.startsAtEdge(2))
+        XCTAssertFalse(SideMenuMotion.startsAtEdge(60))
+        XCTAssertTrue(SideMenuMotion.claims(opening: true, across: 200, down: 50))
+        XCTAssertFalse(SideMenuMotion.claims(opening: true, across: 50, down: 200), "scrolling")
+        XCTAssertFalse(SideMenuMotion.claims(opening: true, across: -200, down: 0), "a row's swipe")
+        XCTAssertTrue(SideMenuMotion.claims(opening: false, across: -200, down: 50))
+        XCTAssertFalse(SideMenuMotion.claims(opening: false, across: 200, down: 0))
+        XCTAssertFalse(SideMenuMotion.claims(opening: false, across: -50, down: -200), "scrolling the menu")
+    }
+
     func testTheMenuKeepsTheChosenInstanceWhileItsThere() {
         XCTAssertEqual(SideMenuView.chosen("inst_mac", of: ["inst_pi", "inst_mac"]), "inst_mac")
         XCTAssertEqual(SideMenuView.chosen("inst_gone", of: ["inst_pi", "inst_mac"]), "inst_pi", "forgotten: never nothing")

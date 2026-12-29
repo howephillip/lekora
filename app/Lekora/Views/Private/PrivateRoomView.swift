@@ -35,7 +35,8 @@ extension View {
         let room = { (wanted: PrivateRoomRequest) in
             Group {
                 if let client = gateway(wanted) {
-                    PrivateRoomView(client: client.privateClient, host: PrivateHost(client), creating: wanted.creating) {
+                    PrivateRoomView(client: client.privateClient, host: PrivateHost(client), creating: wanted.creating,
+                                    instanceId: client.savedHost?.instanceId) {
                         request.wrappedValue = nil
                     }
                 } else {
@@ -55,6 +56,8 @@ struct PrivateRoomView: View {
     @ObservedObject var client: PrivateClient
     let host: PrivateHost
     var creating: PrivateNewProject? = nil
+    /// Whose Private: the side menu out over it starts on this instance.
+    var instanceId: String? = nil
     let close: () -> Void
 
     private enum Stage: Equatable {
@@ -85,15 +88,27 @@ struct PrivateRoomView: View {
     @State private var returning = false
     /// The project asked for is made once, however often the PIN is typed.
     @State private var made = false
+    /// The side menu, over Private's first page (docs/multiple-instances.md, "The side menu").
+    @Environment(\.sideMenuElsewhere) private var sideMenu
+    @State private var menuOpen = false
+    @State private var menuPull = SideMenuPull()
 
     var body: some View {
         content
             .privateTyping()
             .privateSurface()
+            .accessibilityHidden(menuOpen)
+            .overlay {
+                // Only once the PIN is in: never on its screen, and gone when Private locks.
+                if stage == .open, let sideMenu {
+                    sideMenu.menu($menuOpen, menuPull, instanceId) { leave() }
+                }
+            }
             .task { await ask() }
             // Locked from outside (disconnected, another phone's PIN change): nothing private stays on screen.
             .onChange(of: client.unlocked) { was, now in if was && !now && stage == .open { lockAway() } }
             .onChange(of: path) {
+                if !path.isEmpty { putMenuAway() }
                 noteNewChats()
                 forgetTabs()
             }
@@ -137,6 +152,8 @@ struct PrivateRoomView: View {
         case .open:
             NavigationStack(path: $path) {
                 PrivateHomeView(client: client, host: host, path: $path, leave: leave)
+                    .sideMenuEdge(isOpen: $menuOpen, pull: menuPull,
+                                  enabled: sideMenu != nil && path.isEmpty && !menuOpen && !making)
                     .navigationDestination(for: PrivateRoute.self) { route in
                         switch route {
                         case .project(let id):
@@ -245,6 +262,11 @@ struct PrivateRoomView: View {
         tabs = tabs.filter { path.contains(.project($0.key)) }
     }
 
+    private func putMenuAway() {
+        menuOpen = false
+        menuPull.shown = nil
+    }
+
     /// Cancel, Back and Lock.
     private func leave() {
         guard !left else { return }
@@ -263,6 +285,7 @@ struct PrivateRoomView: View {
         var now = Transaction()
         now.disablesAnimations = true
         withTransaction(now) {
+            putMenuAway()
             switch stage {
             case .open:
                 resume = path

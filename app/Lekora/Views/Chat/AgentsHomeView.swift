@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Home (docs/home-feed.md): search every chat; your agents as circles along the top (a ring when
 /// there's something new, slowly turning while they work); then one feed of every agent's chats from
@@ -94,6 +97,9 @@ public struct AgentsHomeView: View {
     @State private var restartToast: LKToast?
     /// The left menu (docs/kanban.md), and the page opened from it.
     @State private var menuOpen = false
+    /// The finger on it, as it's dragged out or back.
+    @State private var menuPull = SideMenuPull()
+    @State private var showingAppLock = false
     @State private var currentPage = SideMenuView.Place.home
     @AppStorage("homeLayout") private var layoutChoice = Layout.recent.rawValue
 
@@ -153,6 +159,10 @@ public struct AgentsHomeView: View {
     public var body: some View {
         let home = NavigationStack(path: $path) {
             withSheets(page
+                // On a top-level page (Home, Board, Cron Jobs, Analytics, Skills, MCP, Vault, Keys), a drag in
+                // from the left edge draws the menu out (owner, 2026-12-23). Inside a chat it stays Back.
+                .sideMenuEdge(isOpen: $menuOpen, pull: menuPull,
+                              enabled: path.isEmpty && !menuOpen && shownPage != nil)
                 // A task, skill… opened from a page: there the left edge is Back, not the menu.
                 .onAppear { [id = currentPage.id] in shownPage = id }
                 .onDisappear { [id = currentPage.id] in if shownPage == id { shownPage = nil } }
@@ -163,44 +173,10 @@ public struct AgentsHomeView: View {
         }
         // A fresh title bar for each page: Home's tall one stayed, unseen, over the next page's top and took its taps.
         .id(currentPage.id)
-        // On a top-level page (Home, Board, Cron Jobs, Analytics, Skills, MCP, Vault, Keys), a swipe in from the
-        // left edge opens the menu (owner, 2026-12-23). Inside a chat the same swipe stays Back.
-        .overlay(alignment: .leading) {
-            if path.isEmpty && !menuOpen && shownPage != nil {
-                Color.clear
-                    .frame(width: 20)
-                    .frame(maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                    .ignoresSafeArea()
-                    .gesture(DragGesture(minimumDistance: 10)
-                        .onChanged { value in
-                            // Opens as soon as the swipe is clearly rightwards, not on release.
-                            if value.translation.width > 36, abs(value.translation.height) < value.translation.width {
-                                menuOpen = true
-                            }
-                        })
-                    .accessibilityHidden(true)
-            }
-        }
         // The left menu covers the whole screen, bars included; VoiceOver stays in it while it's open.
         .accessibilityHidden(menuOpen)
-        .overlay {
-            SideMenuView(hosts: hosts, isOpen: $menuOpen,
-                         openBoard: { show(.board($0.savedHost?.instanceId)) },
-                         openSchedules: { show(.schedules($0.savedHost?.instanceId)) },
-                         openAnalytics: { show(.analytics($0.savedHost?.instanceId)) },
-                         openHome: { show(.home) },
-                         openSkills: { show(.skills($0.savedHost?.instanceId)) },
-                         openMcp: { show(.mcp($0.savedHost?.instanceId)) },
-                         openVault: { show(.vault($0.savedHost?.instanceId)) },
-                         openKeys: openKeys,
-                         openProjects: { show(.projects($0.savedHost?.instanceId)) },
-                         openPrivate: { privateRequest = PrivateRoomRequest(instanceId: $0.savedHost?.instanceId) },
-                         current: currentPage,
-                         openYourName: { editingName = true },
-                         openInstances: { showingComputers = true },
-                         manageAgents: { managingAgentsOn = OnInstance($0) })
-        }
+        .overlay { sideMenu(isOpen: $menuOpen, pull: menuPull) }
+        .lkAppLockPage(isPresented: $showingAppLock)
         .sensoryFeedback(.success, trigger: newChats)
         .sensoryFeedback(.impact(weight: .medium), trigger: deletedChats)
         .privateRoom($privateRequest, gateway: { $0.instanceId.flatMap { hosts.client(for: $0) } })
@@ -226,6 +202,71 @@ public struct AgentsHomeView: View {
                 Text(restartProblem ?? "")
             }
             .lkToast($restartToast)
+            // Private's first page offers the same menu (its cover is over this one).
+            .environment(\.sideMenuElsewhere, SideMenuElsewhere { isOpen, pull, instanceId, leave in
+                sideMenu(isOpen: isOpen, pull: pull, overPrivate: (instanceId, leave))
+            })
+    }
+
+    // MARK: - The side menu
+
+    /// The left menu. `overPrivate`: it's out over Private's first page, on that instance; a choice leaves
+    /// Private (which locks it) and is then done here.
+    private func sideMenu(isOpen: Binding<Bool>, pull: SideMenuPull,
+                          overPrivate: (instanceId: String?, leave: () -> Void)? = nil) -> SideMenuView {
+        // A page can change under Private as it slides away; a sheet waits until it has gone.
+        func choose(page: Bool, _ action: @escaping () -> Void) {
+            guard let overPrivate else { return action() }
+            overPrivate.leave()
+            afterPrivate(atOnce: page, action)
+        }
+        func go(to place: SideMenuView.Place) { choose(page: true) { show(place) } }
+        return SideMenuView(
+            hosts: hosts, isOpen: isOpen, pull: pull,
+            openBoard: { go(to: .board($0.savedHost?.instanceId)) },
+            openSchedules: { go(to: .schedules($0.savedHost?.instanceId)) },
+            openAnalytics: { go(to: .analytics($0.savedHost?.instanceId)) },
+            openHome: { go(to: .home) },
+            openSkills: { go(to: .skills($0.savedHost?.instanceId)) },
+            openMcp: { go(to: .mcp($0.savedHost?.instanceId)) },
+            openVault: { go(to: .vault($0.savedHost?.instanceId)) },
+            openKeys: { go(to: .keys($0.savedHost?.instanceId)) },
+            openProjects: { go(to: .projects($0.savedHost?.instanceId)) },
+            openPrivate: { client in
+                let id = client.savedHost?.instanceId
+                // Already in that one: the menu closes, and that's all.
+                if let overPrivate, overPrivate.instanceId == id { return }
+                choose(page: false) { privateRequest = PrivateRoomRequest(instanceId: id) }
+            },
+            current: overPrivate.map { SideMenuView.Place.projects($0.instanceId) } ?? currentPage,
+            marks: overPrivate == nil,
+            openYourName: { choose(page: false) { editingName = true } },
+            openInstances: { choose(page: false) { showingComputers = true } },
+            manageAgents: { client in choose(page: false) { managingAgentsOn = OnInstance(client) } },
+            openAppLock: { choose(page: false) { showingAppLock = true } })
+    }
+
+    private func afterPrivate(atOnce: Bool, _ action: @escaping () -> Void) {
+        // Private opened over a New Project sheet: that goes too, before anything changes under it.
+        if atOnce, path.isEmpty, addingToProject == nil, newProjectOn == nil { return action() }
+        Task {
+            await Self.nothingPresented()
+            addingToProject = nil
+            newProjectOn = nil
+            action()
+        }
+    }
+
+    /// Waits until no sheet or cover is up (2 seconds at most).
+    private static func nothingPresented() async {
+        #if os(iOS)
+        for _ in 0..<40 {
+            let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                .compactMap(\.keyWindow).first
+            guard window?.rootViewController?.presentedViewController != nil else { return }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        #endif
     }
 
     private struct RestartQuestion { let client: GatewayClient; let status: HermesRestartReply? }
@@ -278,8 +319,6 @@ public struct AgentsHomeView: View {
         path = []
         currentPage = place
     }
-
-    private func openKeys(_ client: GatewayClient) { show(.keys(client.savedHost?.instanceId)) }
 
     @ToolbarContentBuilder
     private var menuToolbar: some ToolbarContent {
