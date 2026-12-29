@@ -183,14 +183,16 @@ private final class CADPage: NSObject, WKNavigationDelegate {
       for (const mesh of result.meshes) triangles += mesh.index.array.length / 3;
       if (triangles > maxTriangles) return { trouble: 'detail' };
       const pack = (Numbers, values) => new Uint8Array(Numbers.from(values).buffer).toBase64();
+  // The reader hands colours back as light amounts; the file's own are what a screen is given.
+  const screen = (c) => c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
       return { meshes: result.meshes.map((mesh) => ({
         name: String(mesh.name || ''),
-        color: mesh.color ? Array.from(mesh.color) : [],
+        color: mesh.color ? Array.from(mesh.color, screen) : [],
         positions: pack(Float32Array, mesh.attributes.position.array),
         normals: mesh.attributes.normal ? pack(Float32Array, mesh.attributes.normal.array) : '',
         indices: pack(Uint32Array, mesh.index.array),
         faces: (mesh.brep_faces || []).filter((f) => f.color)
-          .map((f) => [f.first, f.last, f.color[0], f.color[1], f.color[2]])
+          .map((f) => [f.first, f.last, ...Array.from(f.color, screen)])
       })) };
     } catch (e) {
       return { trouble: /memory|OOM|alloc/i.test(String((e && e.message) || e)) ? 'memory' : 'unreadable' };
