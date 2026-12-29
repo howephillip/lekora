@@ -392,7 +392,7 @@ async def test_private_and_live_chats_on_a_setup_like_the_server(fakes, caplog):
         check(kind == "error" and got["code"] == "PRIVATE_LOCKED", "locked before the PIN")
         await phone.ask("private.pin.set", {"pin": PIN, "phone_key": PHONE_KEY})
         listed = await phone.ask("private.list")
-        check(listed["capabilities"] == ["talk", "lookup", "jobs", "calls"], f"capabilities {listed['capabilities']}")
+        check(listed["capabilities"] == ["talk", "lookup", "memos", "jobs", "calls"], f"capabilities {listed['capabilities']}")
         for name in AGENTS:
             agent = await phone.ask("private.agent", {"profile_id": name})
             check(agent["available"] and agent["lookup"] and agent["memory_readable"],

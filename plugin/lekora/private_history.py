@@ -402,17 +402,22 @@ class PrivateHistory:
         return out
 
     def delete_chat(self, chat_id: str) -> int:
-        """The chat's records and files, gone. Returns how many there were. Needs no PIN."""
+        """The chat's records and files, and its voice memos' recordings, gone. Returns how many there were.
+        Needs no PIN."""
         if not self._exists():
             return 0
         with self._session(write=True) as (db, tags):
-            chat = _tag(tags, "chat", chat_id)
-            db.execute("DELETE FROM chunks WHERE file_tag IN "
-                       "(SELECT file_tag FROM files WHERE instance_id = ? AND chat_tag = ?)", (self.instance_id, chat))
-            gone = db.execute("DELETE FROM files WHERE instance_id = ? AND chat_tag = ?",
-                              (self.instance_id, chat)).rowcount
-            return gone + db.execute("DELETE FROM messages WHERE instance_id = ? AND chat_tag = ?",
-                                     (self.instance_id, chat)).rowcount
+            total = 0
+            for ident in (chat_id, recordings_of(chat_id)):
+                chat = _tag(tags, "chat", ident)
+                db.execute("DELETE FROM chunks WHERE file_tag IN "
+                           "(SELECT file_tag FROM files WHERE instance_id = ? AND chat_tag = ?)",
+                           (self.instance_id, chat))
+                total += db.execute("DELETE FROM files WHERE instance_id = ? AND chat_tag = ?",
+                                    (self.instance_id, chat)).rowcount
+                total += db.execute("DELETE FROM messages WHERE instance_id = ? AND chat_tag = ?",
+                                    (self.instance_id, chat)).rowcount
+            return total
 
     def delete_all(self) -> None:
         """Every private chat and file of this instance. The PIN stays."""
@@ -725,6 +730,12 @@ class PrivateHistory:
                 _sync_folder(self.directory)
         except (sqlite3.Error, OSError):
             raise PrivateHistoryError("UNAVAILABLE", "The private history can't be made right now.") from None
+
+
+def recordings_of(chat_id: str) -> str:
+    """Where a chat's voice memos are kept: beside it, not in it, so that they are in no list of files and no
+    agent's tools can see them."""
+    return f"{chat_id}.voice"
 
 
 def _need_ids(chat_id: Any, profile_id: Any) -> None:

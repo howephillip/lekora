@@ -383,7 +383,12 @@ struct PrivateChatScreen: View {
                 fileCards(files, fromUser: message.isUser)
                     .modifier(TimeReveal(date: message.date, reveal: timeReveal, width: Self.timeRevealWidth))
             }
-            if message.isUser, let id = message.client_id, let memo = client.memos[id] {
+            if message.isUser, let note = message.voice {
+                PrivateKeptMemoBubble(client: client, note: note, words: message.text,
+                                      id: message.client_id ?? "memo-\(message.seq)", player: voice.player)
+                    .offset(x: -timeReveal)
+                    .modifier(TimeReveal(date: message.date, reveal: timeReveal, width: Self.timeRevealWidth))
+            } else if message.isUser, let id = message.client_id, let memo = client.memos[id] {
                 PrivateMemoBubble(memo: memo, id: id, player: voice.player)
                     .offset(x: -timeReveal)
                     .modifier(TimeReveal(date: message.date, reveal: timeReveal, width: Self.timeRevealWidth))
@@ -588,7 +593,7 @@ struct PrivateChatScreen: View {
         voice.record()
     }
 
-    /// The memo goes as its words. Its sound stays on this iPhone, to be played until Private locks.
+    /// The agent gets the memo's words. Its recording is kept with the chat, encrypted, to be played back.
     private func sendMemo() {
         guard !readOnly, !paused, let memo = voice.takeMemo() else { return }
         let id = UUID().uuidString.lowercased()
@@ -759,7 +764,56 @@ struct PrivateChatScreen: View {
     }
 }
 
-/// A sent voice memo, in the ordinary voice bubble, with what was said under it.
+/// A sent voice memo, in the ordinary voice bubble: its recording is fetched into memory when first played.
+private struct PrivateKeptMemoBubble: View {
+    let client: PrivateClient
+    let note: PrivateVoiceNote
+    let words: String
+    let id: String
+    @ObservedObject var player: VoicePlayer
+    @State private var loading: Task<Void, Never>?
+    @State private var failed = false
+
+    var body: some View {
+        LKVoiceFollowing(player.currentId == id ? player.position : nil) { progress in
+            LKVoiceBubble(note.details, fromUser: true, transcript: nil,
+                          isPlaying: player.currentId == id && player.isPlaying, progress: progress,
+                          loading: loading != nil, note: problem,
+                          onToggle: { withSound { player.toggle(id: id, data: $0) } },
+                          onSeek: { place in withSound { player.seek(id: id, data: $0, to: place) } })
+        }
+        .modifier(LKCopyMenu(words, copyLabel: "Copy Transcript"))
+        // Leaving the chat must not start it playing afterwards.
+        .onDisappear {
+            loading?.cancel()
+            loading = nil
+        }
+    }
+
+    private var problem: String? {
+        if player.failedId == id { return "This iPhone can’t play it" }
+        return failed ? "Couldn’t load it. Tap to try again." : nil
+    }
+
+    private func withSound(_ use: @escaping (Data) -> Void) {
+        failed = false
+        if let kept = client.keptRecording(note) { return use(kept) }
+        guard loading == nil else { return }
+        loading = Task {
+            do {
+                let sound = try await client.recording(note)
+                guard !Task.isCancelled else { return }
+                use(sound)
+            } catch {
+                guard !Task.isCancelled else { return }
+                failed = client.unlocked
+            }
+            loading = nil
+        }
+    }
+}
+
+/// A voice memo still on its way (or one the instance couldn't keep), played from this phone's memory.
 private struct PrivateMemoBubble: View {
     let memo: PrivateMemo
     let id: String
@@ -767,7 +821,7 @@ private struct PrivateMemoBubble: View {
 
     var body: some View {
         LKVoiceFollowing(player.currentId == id ? player.position : nil) { progress in
-            LKVoiceBubble(memo.details, fromUser: true, transcript: memo.words,
+            LKVoiceBubble(memo.details, fromUser: true, transcript: nil,
                           isPlaying: player.currentId == id && player.isPlaying, progress: progress,
                           onToggle: { player.toggle(id: id, data: memo.wav()) },
                           onSeek: { player.seek(id: id, data: memo.wav(), to: $0) })

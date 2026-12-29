@@ -55,7 +55,11 @@ part of the store can't be read and what could be is shown.
   - `updated_at?`: its content was replaced since `created_at` (same `file_id`): read it again, and drop any copy
     held in memory.
 - **message:** `{seq: int, chat_id, profile_id, role: "user"|"assistant"|"notice", text, at, client_id?, reply_to?: int,
-  files?: [file], notice?: "interrupted"|"failed"|"stopped", code?: string, draft_id?: string, job_id?: string}`
+  files?: [file], voice?: {file_id, duration, waveform: [0..1]}, notice?: "interrupted"|"failed"|"stopped",
+  code?: string, draft_id?: string, job_id?: string}`
+  - `voice`: said as a voice memo, and `text` is its words. Read the recording with `private.file.read`. It is
+    not a file of the chat or project: never in `files`, a project's list or an agent's reach, and erased with
+    its chat.
   - `seq` only goes up. A reply has `reply_to` = its question's `seq`.
   - `role: "notice"`: show `text` as a system line. `interrupted` ("That reply was interrupted. Send it
     again.") has the same `seq` as its question; key rows by `(seq, role)`. `failed` carries `code`.
@@ -88,7 +92,7 @@ Unlocking belongs to the one connection; a new connection or a Hermes restart is
 ## Lists (unlocked)
 | Request | `data` | `.result` `data` |
 |---|---|---|
-| `private.list` | `{}` | `{projects: [project], chats: [chat], capabilities: ["talk","lookup","jobs","calls"]}`, newest changed first. Offer jobs or calls only if listed |
+| `private.list` | `{}` | `{projects: [project], chats: [chat], capabilities: ["talk","lookup","memos","jobs","calls"]}`, newest changed first. Offer jobs or calls, and upload a memo's recording, only if listed |
 | `private.agent` | `{profile_id}` | `{profile_id, available: bool, reason, lookup: bool, lookup_reason, memory_readable: bool, memory_note}`. `reason`/`lookup_reason` "" when fine. `memory_note`: plain words on what a private chat can't recall, "" when nothing is lost |
 
 ## Projects (unlocked)
@@ -105,7 +109,7 @@ Unlocking belongs to the one connection; a new connection or a Hermes restart is
 | Request | `data` | `.result` `data` |
 |---|---|---|
 | `private.history` | `{chat_id, before?: seq, limit?: 1..200 (default 50)}` | `{chat_id, messages: [message] (oldest first, show in this order), more: bool, working: bool, draft?: {draft_id, text}}` |
-| `private.send` | `{chat_id, client_id, text, project_id?, files?: [file_id]}` | `{chat_id, message}` (the saved user message) |
+| `private.send` | `{chat_id, client_id, text, project_id?, files?: [file_id], voice?: {upload_id, duration, waveform}}` | `{chat_id, message}` (the saved user message) |
 | `private.stop` | `{chat_id}` | `{chat_id, stopped: bool}`. The partial reply is kept |
 | `private.rename` | `{chat_id, title}` | `{chat_id, title}`. 1 to 100 characters |
 | `private.delete` | `{chat_id}` | `{chat_id}`. Stops a running reply, erases the chat and its files |
@@ -120,7 +124,7 @@ Unlocking belongs to the one connection; a new connection or a Hermes restart is
 ## Files (unlocked)
 | Request | `data` | `.result` `data` |
 |---|---|---|
-| `private.file.begin` | `{chat_id? , project_id?, name, mime?, size, replaces?: file_id}` | `{upload_id, chunk_size}` |
+| `private.file.begin` | `{chat_id? , project_id?, name, mime?, size, replaces?: file_id, voice_for?: client_id}` | `{upload_id, chunk_size}` |
 | `private.file.chunk` | `{upload_id, offset, data: base64}` | `{upload_id, received}`. In order, at most `chunk_size` bytes each |
 | `private.file.end` | `{upload_id}` | `{file}` |
 | `private.file.read` | `{file_id, offset}` | `{file_id, offset, data: base64, size, done}` |
@@ -130,6 +134,12 @@ Unlocking belongs to the one connection; a new connection or a Hermes restart is
   `.end`, all or nothing. `chat_id`/`project_id` may be left out; if sent they must be the file's. `UNKNOWN_FILE`:
   not there (also if it went before `.end`). `INVALID_FILE`: not one the user added (`chat_copy` and `agent`
   files can't be replaced). `.end` answers the file with `updated_at`; other phones get `private.changed`.
+- A voice memo's recording (only when `capabilities` has `memos`; an older plugin is sent just the words):
+  `begin` with `chat_id` and `voice_for` (the message's `client_id`), the chunks, **no `end`**, then
+  `private.send` with `voice.upload_id`. The words and the recording are saved together. `.end` on it is
+  `INVALID_FILE`. A new `begin` for the same `voice_for` drops the earlier one; a `send` already saved returns
+  the saved message and drops the upload, so trying again keeps one recording. `duration`: seconds;
+  `waveform`: at most 200 numbers from 0 to 1.
 - An unfinished upload is lost when the connection ends or locks: start again.
 - The app keeps no plain temporary copy of a private file.
 

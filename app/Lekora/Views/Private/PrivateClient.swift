@@ -154,6 +154,8 @@ extension PrivateError {
 @MainActor
 final class PrivateClient: ObservableObject {
     nonisolated static let maxFileBytes = 50 * 1024 * 1024
+    /// In `capabilities` when the instance keeps voice memos' recordings. An older one is sent only the words.
+    static let memoCapability = "memos"
     /// File bytes kept in memory while unlocked, so a picture isn't fetched again for every look.
     static let maxKeptBytes = 100 * 1024 * 1024
 
@@ -173,7 +175,8 @@ final class PrivateClient: ObservableObject {
     @Published private(set) var projectFiles: [String: [PrivateFile]] = [:]
     /// By profile id, once `agent(_:)` has asked.
     @Published private(set) var agents: [String: PrivateAgentInfo] = [:]
-    /// Voice memos sent from here since unlocking, by client id (PrivateVoice.swift).
+    /// Voice memos on their way from here, by client id (PrivateVoice.swift). One the instance couldn't keep
+    /// stays until Private locks, to be played from this phone.
     @Published private(set) var memos: [String: PrivateMemo] = [:]
     /// The chats whose replies are read aloud. Kept through a lock, so coming back finds them as they were;
     /// never written down, so closing Lekora turns them off.
@@ -258,7 +261,7 @@ final class PrivateClient: ObservableObject {
         if unlocked, chat(id) == nil { newChats[id] = projectId }
     }
 
-    /// Keeps a sent voice memo, so it can be seen and played until Private locks.
+    /// Holds a voice memo being sent: its recording goes with its message (`send`), under the same id.
     func keep(_ memo: PrivateMemo, for clientId: String) {
         if unlocked { memos[clientId] = memo }
     }
@@ -576,6 +579,7 @@ final class PrivateClient: ObservableObject {
 
     func discard(_ clientId: String, in chatId: String) {
         threads[chatId]?.pending.removeAll { $0.client_id == clientId }
+        memos[clientId] = nil
     }
 
     func stop(_ chatId: String) async throws {
@@ -642,6 +646,14 @@ final class PrivateClient: ObservableObject {
         }
         keep(data, file.file_id)
         return data
+    }
+
+    /// A voice memo's recording, if it's in memory already.
+    func keptRecording(_ note: PrivateVoiceNote) -> Data? { keptBytes[note.file_id] }
+
+    /// A voice memo's recording, to play. In memory, as every private file.
+    func recording(_ note: PrivateVoiceNote) async throws -> Data {
+        try await data(for: PrivateFile(file_id: note.file_id, name: ""))
     }
 
     // MARK: - Pushes
@@ -732,9 +744,17 @@ final class PrivateClient: ObservableObject {
 
     private func deliver(_ message: PrivateOutgoing, to chatId: String) async throws {
         do {
+            // The recording first, so it's saved together with its words. Sent again, it goes up again; the
+            // instance keeps one, by the message's id.
+            var voice: Wire.Voice?
+            if let memo = memos[message.client_id], capabilities.contains(Self.memoCapability) {
+                let upload = try await sendRecording(memo.wav(), for: message.client_id, in: chatId)
+                voice = Wire.Voice(upload_id: upload, duration: memo.duration, waveform: memo.waveform)
+            }
             let answer = try await call("private.send", Wire.Send(
                 chat_id: chatId, client_id: message.client_id, text: message.text, project_id: projectId(of: chatId),
-                files: message.files.isEmpty ? nil : message.files.map(\.file_id)), Wire.Sent.self, timeout: 60)
+                files: message.files.isEmpty ? nil : message.files.map(\.file_id), voice: voice),
+                Wire.Sent.self, timeout: 60)
             saved(answer.message, clientId: message.client_id)
         } catch let error as PrivateError {
             if let index = threads[chatId]?.pending.firstIndex(where: { $0.client_id == message.client_id }) {
@@ -756,6 +776,10 @@ final class PrivateClient: ObservableObject {
         var thread = thread(id)
         thread.put(message)
         thread.pending.removeAll { $0.client_id == clientId }
+        // The instance has the recording now: it's held like a file that was read.
+        if let voice = message.voice, let memo = memos.removeValue(forKey: clientId) {
+            keep(memo.wav(), voice.file_id)
+        }
         // The reply can be here already, when it was quick or this was sent a second time.
         if !thread.messages.contains(where: { !$0.isUser && $0.reply_to == message.seq }) {
             thread.working = true
@@ -786,6 +810,26 @@ final class PrivateClient: ObservableObject {
         let begun = try await call("private.file.begin", Wire.FileBegin(
             chat_id: chatId, project_id: projectId, name: name, mime: mime, size: data.count, replaces: replacing),
             Wire.Begun.self)
+        try await sendPieces(data, of: begun, progress: progress)
+        let file = try await call("private.file.end", Wire.Upload(upload_id: begun.upload_id),
+                                  Wire.FileResult.self, timeout: 60).file
+        progress(1)
+        keep(data, file.file_id)
+        return file
+    }
+
+    /// A voice memo's recording: uploaded like a file but never ended, so it can't become one. Its message
+    /// (`private.send`) takes it by the id returned here.
+    private func sendRecording(_ data: Data, for clientId: String, in chatId: String) async throws -> String {
+        guard data.count <= Self.maxFileBytes else { throw PrivateError.tooLarge }
+        let begun = try await call("private.file.begin", Wire.FileBegin(
+            chat_id: chatId, project_id: projectId(of: chatId), name: "Voice memo.wav", mime: "audio/wav",
+            size: data.count, voice_for: clientId), Wire.Begun.self)
+        try await sendPieces(data, of: begun) { _ in }
+        return begun.upload_id
+    }
+
+    private func sendPieces(_ data: Data, of begun: Wire.Begun, progress: (Double) -> Void) async throws {
         var offset = 0
         progress(0)
         while offset < data.count {
@@ -799,11 +843,6 @@ final class PrivateClient: ObservableObject {
             offset = answer.received
             progress(Double(offset) / Double(data.count))
         }
-        let file = try await call("private.file.end", Wire.Upload(upload_id: begun.upload_id),
-                                  Wire.FileResult.self, timeout: 60).file
-        progress(1)
-        keep(data, file.file_id)
-        return file
     }
 
     private func added(_ file: PrivateFile, to projectId: String) {
@@ -836,6 +875,9 @@ final class PrivateClient: ObservableObject {
         let thread = threads.removeValue(forKey: chatId)
         for file in thread?.messages.flatMap({ $0.files ?? [] }) ?? [] {
             forgetBytes(file.file_id)
+        }
+        for voice in thread?.messages.compactMap(\.voice) ?? [] {
+            forgetBytes(voice.file_id)
         }
         newChats[chatId] = nil
         pushed[chatId] = nil
@@ -1029,7 +1071,9 @@ private enum Wire {
         let text: String
         let project_id: String?
         let files: [String]?
+        var voice: Voice? = nil
     }
+    struct Voice: Codable { let upload_id: String; let duration: Double; let waveform: [Double] }
     struct Sent: Codable { let message: PrivateMessage }
     struct Rename: Codable { let chat_id: String; let title: String }
     struct FileBegin: Codable {
@@ -1039,6 +1083,7 @@ private enum Wire {
         let mime: String?
         let size: Int
         var replaces: String? = nil
+        var voice_for: String? = nil
     }
     struct Begun: Codable { let upload_id: String; let chunk_size: Int }
     struct FileChunk: Codable { let upload_id: String; let offset: Int; let data: String }

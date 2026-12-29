@@ -2,10 +2,10 @@
 
 The same voice controls as a normal chat, in the same places. The iPhone turns speech into text and text into speech itself; the Hermes computer only ever gets text, as a typed private message. Code: `app/Lekora/Views/Private/PrivateVoice.swift`. Plan: `designs/next/private-room-plan.md` (replaces its "voice off").
 
-**Status (2026-12-29):** matched to the normal chat after the owner's first try; tried in the simulator with a stand-in microphone, not yet on a phone.
+**Status (2026-12-29):** matched to the normal chat after the owner's first try; tried in the simulator with a stand-in microphone. Keeping a memo's recording with its chat (the owner's second try) isn't checked on a phone yet.
 
 ## What you can do
-- **Voice memo:** hold the waveform button. The normal recording bar, then the normal review bar: play it, add more, throw it away or send. The agent gets the **words**; the sound stays on this iPhone, to be played from its bubble until Private locks. After that, and on another phone, it shows as ordinary text.
+- **Voice memo:** hold the waveform button. The normal recording bar, then the normal review bar: play it, add more, throw it away or send. It stays a voice note, as in a normal chat: it plays back after leaving or locking, and on another iPhone with your key. The agent gets only the **words** (long press: Copy Transcript).
 - **Voice replies:** the speaker button. Tap for on or off, hold for the menu. New replies are read aloud by the iPhone. Off for a new chat, set per chat, forgotten when Lekora is fully closed.
 - **Call:** the phone button opens the normal call screen. You talk, pause, it sends; the reply is read; it listens again. **Send Now** ends your turn at once, **Skip** stops the reading, **Mute**, **End**.
 - **Listen:** under a reply, reads that one aloud.
@@ -13,10 +13,12 @@ The same voice controls as a normal chat, in the same places. The iPhone turns s
 ## What differs from a normal chat, and why
 - **No Personality Voice or agent's cloud voice, and replies aren't sent as voice notes:** those are made on the computer or by an outside service, which would get the private words.
 - **No live-voice engines, call model or talking over a reply** (tap **Skip**): a call uses only the iPhone's speech. The microphone is ignored while a reply is read.
-- **A memo with no words the iPhone can make out isn't kept,** since words are all that is sent.
+- **A memo with no words the iPhone can make out isn't kept,** since words are all the agent is sent.
 
 ## Rules
-- **Nothing to the computer's voice tools:** no voice notes, transcription or cloud voices. No audio file is written, on the phone either; a memo's sound is held in memory.
+- **Nothing to the computer's voice tools, or the AI model:** no voice notes, transcription or cloud voices. No plain audio file is written on either machine; the phone holds a memo's sound in memory.
+- **A memo's recording is kept with its chat,** sealed in the private store like every private file. It isn't one of the chat's or project's files: no list or file card shows it, no agent or agent's tool can list or open it, and it's erased with its chat or project. The longest (10 minutes) is under 50 MB, the most a private file can be.
+- **An older Hermes plugin** is sent only the words; the sound then plays on this iPhone until Private locks.
 - **Recognition is on the iPhone or not at all.** Without it, a call and a memo say they aren't available; a recording is never sent instead.
 - **Only Apple's voices** read a private reply. The agent's chosen voice and speed are used when it's an Apple one.
 - **Lock stops it at once** and drops what wasn't sent: the iPhone locking, leaving Lekora, Private locking, or losing the connection. Coming back asks for the PIN and returns to the same screen.

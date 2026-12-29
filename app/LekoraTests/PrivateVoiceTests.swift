@@ -391,6 +391,15 @@ final class PrivateVoiceTests: XCTestCase {
         XCTAssertEqual(made.filter { ["m4a", "wav", "caf"].contains(($0 as NSString).pathExtension) }, [])
     }
 
+    /// Its recording is kept with the chat, so the longest one has to fit in a private file.
+    func testTheLongestMemoFitsAPrivateFileAtAnyMicrophonesRate() throws {
+        for rate in [8_000.0, 16_000, 32_000, 39_999, 44_100, 48_000, 96_000, 192_000] {
+            let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1))
+            let kept = PrivateMemo(for: format).rate
+            XCTAssertLessThan((Machine.memoLimit + 5) * kept * 2, Double(PrivateClient.maxFileBytes), "\(rate)")
+        }
+    }
+
     @MainActor
     func testAMemoWithNoWordsIsNotKeptAndAnInterruptionKeepsOneThatHasThem() async throws {
         let (voice, ears, _, center) = world()

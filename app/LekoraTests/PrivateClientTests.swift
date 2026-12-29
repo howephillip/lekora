@@ -303,6 +303,91 @@ final class PrivateClientTests: XCTestCase {
         XCTAssertEqual(texts(), ["hello"])
     }
 
+    // MARK: - Voice memos
+
+    private func memoInstance() {
+        let project = projectJSON()
+        let chat = chatJSON()
+        fake.answers["private.list"] = { _ in
+            ["projects": [project], "chats": [chat], "capabilities": ["talk", "lookup", "memos"]]
+        }
+    }
+
+    /// A memo as `sendMemo` hands it over.
+    private func sendMemo(_ words: String, id: String) async throws -> PrivateMemo {
+        var memo = PrivateMemo(rate: 24_000)
+        memo.words = words
+        client.keep(memo, for: id)
+        try await client.send(chatId, text: words, id: id)
+        return memo
+    }
+
+    func testAVoiceMemosRecordingGoesWithItsWordsAndComesBack() async throws {
+        memoInstance()
+        try await unlockAndLoad()
+        takesUploads(as: fileJSON())
+        let note: [String: Any] = ["file_id": "v1", "duration": 0, "waveform": [Double]()]
+        fake.answers["private.send"] = { [self] sent in
+            ["chat_id": chatId, "message": message(1, "user", "buy peonies",
+                                                   extra: ["client_id": "m1", "voice": note])]
+        }
+        let before = fake.types.count
+        let memo = try await sendMemo("buy peonies", id: "m1")
+
+        XCTAssertEqual(Array(fake.types.dropFirst(before)),
+                       ["private.file.begin", "private.file.chunk", "private.send"], "never ended: not a file")
+        XCTAssertEqual(fake.last("private.file.begin")?["voice_for"] as? String, "m1")
+        XCTAssertEqual(fake.last("private.file.begin")?["chat_id"] as? String, chatId)
+        let voice = fake.last("private.send")?["voice"] as? [String: Any]
+        XCTAssertEqual(voice?["upload_id"] as? String, "u1")
+        XCTAssertNil(fake.last("private.send")?["files"])
+        XCTAssertNil(client.memos["m1"])
+        let kept = try XCTUnwrap(client.thread(chatId).messages.first?.voice)
+        XCTAssertEqual(client.keptRecording(kept), memo.wav())
+
+        // After a lock it's read from the instance again.
+        client.lock()
+        XCTAssertNil(client.keptRecording(kept))
+        try await unlockAndLoad()
+        let page = history([message(1, "user", "buy peonies", extra: ["client_id": "m1", "voice": note])])
+        fake.answers["private.history"] = { _ in page }
+        try await client.open(chatId)
+        XCTAssertEqual(client.thread(chatId).messages.first?.voice, kept)
+        fake.answers["private.file.read"] = { _ in
+            ["file_id": "v1", "offset": 0, "data": memo.wav().base64EncodedString(), "size": 44, "done": true]
+        }
+        let read = try await client.recording(kept)
+        XCTAssertEqual(read, memo.wav())
+    }
+
+    func testAMemoThatFailedKeepsItsRecordingForTheNextTry() async throws {
+        memoInstance()
+        try await unlockAndLoad()
+        takesUploads(as: fileJSON())
+        fake.answers["private.send"] = { _ in throw PrivateError(code: "TIMEOUT", reason: "No answer.") }
+        await assertThrows("TIMEOUT") { _ = try await sendMemo("hello", id: "m1") }
+        XCTAssertNotNil(client.memos["m1"])
+
+        fake.answers["private.send"] = { [self] _ in
+            ["chat_id": chatId, "message": message(1, "user", "hello", extra: ["client_id": "m1"])]
+        }
+        try await client.retry("m1", in: chatId)
+        XCTAssertEqual(fake.types.filter { $0 == "private.file.begin" }.count, 2)
+        XCTAssertNotNil(fake.last("private.send")?["voice"])
+    }
+
+    func testAnOlderInstanceGetsOnlyTheMemosWords() async throws {
+        try await unlockAndLoad()
+        fake.answers["private.send"] = { [self] _ in
+            ["chat_id": chatId, "message": message(1, "user", "buy peonies", extra: ["client_id": "m1"])]
+        }
+        _ = try await sendMemo("buy peonies", id: "m1")
+        XCTAssertNil(fake.last("private.file.begin"))
+        XCTAssertNil(fake.last("private.send")?["voice"])
+        XCTAssertNotNil(client.memos["m1"], "still to be played from this phone")
+        XCTAssertEqual(texts(), ["buy peonies"])
+    }
+
     func testARefusedCommandIsNotKeptAndStopIsItsOwnRequest() async throws {
         try await unlockAndLoad()
         fake.answers["private.send"] = { _ in

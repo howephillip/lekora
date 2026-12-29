@@ -94,7 +94,7 @@ async def test_a_private_chat_a_call_card_and_a_job_with_real_hermes(model, capl
         assert ack["private"] == {"pin_set": False, "rev": 0, "can_reset": False}
         await phone.ask("private.pin.set", {"pin": "274915", "phone_key": PHONE_KEY})
         _, listed = await phone.ask("private.list")
-        assert listed["capabilities"] == ["talk", "lookup", "jobs", "calls"]
+        assert listed["capabilities"] == ["talk", "lookup", "memos", "jobs", "calls"]
         _, agent = await phone.ask("private.agent", {"profile_id": "default"})
         assert agent["available"], agent
         await phone.ask("private.call.setup.save", {"profile_id": "default", "api_key": "sk-fake-key",

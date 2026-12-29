@@ -38,7 +38,7 @@ from typing import Any, Callable, Hashable, Optional
 
 from .files import CHUNK_BYTES, guess_mime, kind_of, safe_name
 from .private_files import MAX_FILE_BYTES, MAX_FILES_PER_MESSAGE, Shelf
-from .private_history import PHONE_KEY_BYTES, PrivateHistory, PrivateHistoryError, PrivateSession
+from .private_history import PHONE_KEY_BYTES, PrivateHistory, PrivateHistoryError, PrivateSession, recordings_of
 from .private_jobs import CONTEXT_CHARS, HermesTimes, PrivateJobError, PrivateJobs
 from .private_pin import PinError, PinStorage, PrivatePin
 from .private_room import PrivateRoomError
@@ -55,7 +55,7 @@ MAX_PENDING_BYTES = 150 * 1024 * 1024    # uploads are held in memory: no plain 
 MAX_UPLOADS = 10                         # unfinished, per connection
 MAX_TEXT = 100_000
 MAX_NAME, MAX_GOAL, MAX_TITLE = 80, 2000, 100
-CAPABILITIES = ["talk", "lookup"]
+CAPABILITIES = ["talk", "lookup", "memos"]       # memos: a voice memo's recording is kept with its chat
 # What goes to the model with each turn, besides the words.
 _CONTEXT_TEXT = 200_000                  # bytes of text files
 _CONTEXT_IMAGES = 5
@@ -117,6 +117,21 @@ def _phone_key(data: dict) -> bytes:
     if len(key) != PHONE_KEY_BYTES:
         raise _invalid(NO_KEY_SENT)
     return key
+
+
+def _voice(value: Any) -> Optional[dict]:
+    """``private.send``'s ``voice``, checked; None when it isn't a voice memo."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise _invalid()
+    upload_id, duration, waveform = value.get("upload_id"), value.get("duration"), value.get("waveform")
+    number = lambda n: isinstance(n, (int, float)) and not isinstance(n, bool)  # noqa: E731
+    if not (isinstance(upload_id, str) and number(duration) and 0 <= duration <= 3600
+            and isinstance(waveform, list) and len(waveform) <= 200 and all(number(n) and 0 <= n <= 1
+                                                                            for n in waveform)):
+        raise _invalid()
+    return {"upload_id": upload_id, "duration": duration, "waveform": waveform}
 
 
 def _new_id() -> str:
@@ -598,7 +613,7 @@ class PrivateGateway:
         content, role = record["content"], record["role"]
         out = {"seq": record["seq"], "chat_id": chat_id, "profile_id": agent, "role": role,
                "text": content.get("text", ""), "at": record["created_at"]}
-        for key in ("client_id", "reply_to", "notice", "code", "job_id"):
+        for key in ("client_id", "reply_to", "notice", "code", "job_id", "voice"):
             if content.get(key) is not None:
                 out[key] = content[key]
         attached = [files[f] for f in content.get("files") or [] if f in files]
@@ -940,12 +955,15 @@ class PrivateGateway:
             return
         if _COMMAND.match(words):
             raise _Refuse("NOT_SUPPORTED", NOT_HERE)
+        voice = _voice(data.get("voice"))
         session = self._sessions[conn]
         meta, said, _ = await asyncio.to_thread(self._read_chat_records, session, chat_id)
         held, _ = await asyncio.to_thread(_readable, self.history.list_files, session, chat_id)
         files = {f["file_id"]: self._file(f) for f in held}
         for record in said:            # sent again after a reconnect
             if record["role"] == "user" and record["content"].get("client_id") == client_id:
+                if voice:                  # its recording is kept already: this copy is dropped
+                    self._uploads.pop(voice["upload_id"], None)
                 self._result(conn, msg_id, "private.send",
                              {"chat_id": chat_id, "message": self._message(chat_id, agent, record, files)}, agent)
                 return
@@ -962,10 +980,23 @@ class PrivateGateway:
         ready, reason = await asyncio.to_thread(room.available)
         if not ready:
             raise _Refuse("PRIVATE_UNAVAILABLE", reason)
+        recording = None
+        if voice:
+            recording = self._upload(conn, voice["upload_id"])
+            if recording.get("voice_for") != client_id or recording["chat_id"] != chat_id \
+                    or len(recording["data"]) != recording["size"]:
+                raise _Refuse("INVALID_FILE", "The recording didn't arrive completely; send it again.")
         if not meta.get("project_id"):
             self._gone.discard(chat_id)
             await asyncio.to_thread(self.history.append, chat_id, agent, "meta", {"project_id": project_id})
         content = {"text": text, "client_id": client_id, **({"files": file_ids} if file_ids else {})}
+        if recording:      # saved with its words or not at all, and never as one of the chat's files
+            kept = await asyncio.to_thread(
+                self.history.add_file, recordings_of(chat_id), agent, recording["name"], bytes(recording["data"]),
+                recording["mime"], info={"source": "voice"})
+            self._uploads.pop(voice["upload_id"], None)
+            content["voice"] = {"file_id": kept["file_id"], "duration": voice["duration"],
+                                "waveform": voice["waveform"]}
         record = await asyncio.to_thread(self.history.append, chat_id, agent, "user", content)
         message = self._message(chat_id, agent, record, files)
         self._result(conn, msg_id, "private.send", {"chat_id": chat_id, "message": message}, agent)
@@ -1357,6 +1388,14 @@ class PrivateGateway:
         if size > MAX_FILE_BYTES:
             raise _Refuse("FILE_TOO_LARGE", "Private files can be up to 50 MB.")
         replaces = data.get("replaces")
+        voice_for = data.get("voice_for")      # a voice memo's recording: the client_id of its message
+        if voice_for is not None:
+            if not (isinstance(voice_for, str) and 0 < len(voice_for) <= 100) or chat_id is None \
+                    or replaces is not None:
+                raise _invalid()
+            for old in [u for u, up in self._uploads.items()       # an earlier try of the same message
+                        if up["conn"] is conn and up.get("voice_for") == voice_for]:
+                del self._uploads[old]
         if replaces is not None:
             chat_id, project_id = await self._replaced(conn, replaces, chat_id, project_id)
         agent = "*"
@@ -1376,7 +1415,7 @@ class PrivateGateway:
         name = safe_name(name)
         self._uploads[upload_id] = {"conn": conn, "chat_id": chat_id, "project_id": project_id, "agent": agent,
                                     "name": name, "mime": guess_mime(name, mime), "size": size,
-                                    "data": bytearray(), "replaces": replaces}
+                                    "data": bytearray(), "replaces": replaces, "voice_for": voice_for}
         self._result(conn, msg_id, "private.file.begin", {"upload_id": upload_id, "chunk_size": CHUNK_BYTES})
 
     async def _replaced(self, conn, file_id: Any, chat_id: Any, project_id: Any) -> tuple:
@@ -1413,6 +1452,8 @@ class PrivateGateway:
 
     async def _file_end(self, conn, msg_id, data) -> None:
         upload = self._upload(conn, data.get("upload_id"))
+        if upload["voice_for"] is not None:
+            raise _Refuse("INVALID_FILE", "A voice memo's recording goes with its message.")
         if len(upload["data"]) != upload["size"]:
             raise _Refuse("INVALID_FILE", "The file didn't arrive completely; send it again.")
         project_id, chat_id, agent = upload["project_id"], upload["chat_id"], upload["agent"]

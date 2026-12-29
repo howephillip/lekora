@@ -13,7 +13,7 @@ import pytest
 
 pytest.importorskip("cryptography")
 
-from lekora import private_calls, private_history  # noqa: E402
+from lekora import private_calls, private_files, private_history  # noqa: E402
 from lekora.private_gateway import INTERRUPTED, PrivateGateway, _room, _RoomHistory  # noqa: E402
 from lekora.private_history import PrivateHistory  # noqa: E402
 from lekora.private_jobs import HermesTimes  # noqa: E402
@@ -347,7 +347,7 @@ async def test_projects_and_a_chat(world):
         jobs = ["jobs"]
     except ImportError:
         jobs = []
-    assert listed["capabilities"] == ["talk", "lookup", *jobs, "calls"]
+    assert listed["capabilities"] == ["talk", "lookup", "memos", *jobs, "calls"]
     (project,), (summary,) = listed["projects"], listed["chats"]
     assert (project["name"], project["goal"], project["chats"], project["files"]) == \
         ("Engagement", "Plan the evening", 1, 0)
@@ -1198,3 +1198,122 @@ async def test_the_lists_say_what_waits_for_the_user(world):
     assert opened["chats"][0]["waiting"] == 1
     world.gateway.actions.calls.cancel("c1")
     assert "waiting" not in (await world.ask(conn, "private.list"))["chats"][0]
+
+
+# ---- voice memos ------------------------------------------------------------
+
+SOUND = b"RIFFxxxxWAVE" + b"zebrasound" * 90_000        # more than one piece
+
+
+async def record(world, conn, chat_id, client_id, project_id=None, data=SOUND):
+    """A memo's recording, uploaded as the app does it: in pieces, and never ended."""
+    begun = await world.ask(conn, "private.file.begin", chat_id=chat_id, name="Voice memo.wav", mime="audio/wav",
+                            size=len(data), voice_for=client_id, **({"project_id": project_id} if project_id else {}))
+    step = begun["chunk_size"]
+    for offset in range(0, len(data), step):
+        piece = base64.b64encode(data[offset:offset + step]).decode()
+        await world.ask(conn, "private.file.chunk", upload_id=begun["upload_id"], offset=offset, data=piece)
+    return begun["upload_id"]
+
+
+async def memo(world, conn, chat_id, words, client_id, project_id=None):
+    upload_id = await record(world, conn, chat_id, client_id, project_id)
+    return await world.send(conn, chat_id, words, project_id, client_id=client_id,
+                            voice={"upload_id": upload_id, "duration": 2.5, "waveform": [0.1, 1, 0]})
+
+
+async def fetch(world, conn, file_id):
+    data = b""
+    while True:
+        part = await world.ask(conn, "private.file.read", file_id=file_id, offset=len(data))
+        if "code" in part:
+            return part["code"]
+        data += base64.b64decode(part["data"])
+        if part["done"]:
+            return data
+
+
+async def test_a_voice_memo_is_kept_with_its_chat_and_is_none_of_its_files(world):
+    conn, other = await world.phone(), await world.phone("ipad")
+    project_id = await world.project(conn)
+    chat_id = "ted.p-" + "a" * 32
+    world.hold = asyncio.Event()
+    message = (await memo(world, conn, chat_id, "buy peonies", "m1", project_id))["message"]
+    note = message["voice"]
+    assert (note["duration"], note["waveform"], message["text"]) == (2.5, [0.1, 1, 0], "buy peonies")
+    assert "files" not in message and not world.gateway._uploads
+    assert other.of("private.message")[0]["message"]["voice"] == note
+    await world.until(lambda: world.asked)
+    assert list(world.asked[0]["attachments"]) == ["About this project.txt"]       # the model gets the words only
+
+    # An agent's file tools don't see it: not listed, not found by id or name.
+    shelf = _RoomHistory(world.gateway, "ted").files(chat_id)
+    with private_files.shelving(shelf):
+        for tool in ("lekora_project_files", "lekora_list_artifacts"):
+            assert note["file_id"] not in private_files._run(tool, {})
+        for tool, args in (("lekora_project_files", {"file": note["file_id"]}),
+                           ("lekora_read_artifact", {"artifact_id": "Voice memo.wav"}),
+                           ("lekora_send_file", {"file_id": note["file_id"]})):
+            assert json.loads(private_files._run(tool, args))["success"] is False
+    assert not shelf.made
+    world.hold.set()
+    await world.settle()
+
+    detail = await world.ask(conn, "private.project.get", project_id=project_id)
+    assert detail["files"] == [] and detail["project"]["files"] == 0 and len(detail["chats"]) == 1
+    removed = await world.ask(conn, "private.project.file.remove", project_id=project_id, file_id=note["file_id"])
+    assert removed["code"] == "UNKNOWN_FILE"
+    edited = await world.ask(conn, "private.file.begin", name="a", size=1, replaces=note["file_id"])
+    assert edited["code"] == "INVALID_FILE"
+
+    # It's there after locking, and nothing of it is readable on the computer.
+    later = await world.phone("later")
+    assert (await world.messages(later, chat_id))[0]["voice"] == note
+    assert await fetch(world, later, note["file_id"]) == SOUND
+    assert not world.on_disk("zebrasound") and not world.on_disk("peonies")
+
+
+async def test_a_memo_sent_again_keeps_one_recording_and_goes_with_its_chat_or_project(world):
+    conn = await world.phone()
+    project_id = await world.project(conn)
+    first, second = "ted.p-" + "a" * 32, "ted.p-" + "b" * 32
+    sent = (await memo(world, conn, first, "one", "m1", project_id))["message"]
+    await world.settle()
+    again = (await memo(world, conn, first, "one", "m1", project_id))["message"]       # after a lost answer
+    await world.settle()
+    assert again["voice"] == sent["voice"] and len(world.asked) == 1 and not world.gateway._uploads
+    session = world.gateway._sessions[conn]
+    assert len(world.gateway.history.list_files(session, private_history.recordings_of(first))) == 1
+    other = (await memo(world, conn, second, "two", "m2", project_id))["message"]
+    await world.settle()
+
+    assert (await world.ask(conn, "private.delete", chat_id=first)) == {"chat_id": first}
+    assert await fetch(world, conn, sent["voice"]["file_id"]) == "UNKNOWN_FILE"
+    await world.ask(conn, "private.project.delete", project_id=project_id)
+    assert await fetch(world, conn, other["voice"]["file_id"]) == "UNKNOWN_FILE"
+    assert world.gateway.history.list_chats(session) == []
+
+
+async def test_a_recording_can_only_ever_be_a_voice_memo(world):
+    conn = await world.phone()
+    project_id = await world.project(conn)
+    chat_id = "ted.p-" + "a" * 32
+    assert (await world.ask(conn, "private.file.begin", name="a", size=1, voice_for="m1",
+                            project_id=project_id))["code"] == "INVALID_REQUEST"
+    upload_id = await record(world, conn, chat_id, "m1", project_id, b"abc")
+    assert (await world.ask(conn, "private.file.end", upload_id=upload_id))["code"] == "INVALID_FILE"
+    voice = {"upload_id": upload_id, "duration": 1, "waveform": []}
+    wrong = await world.send(conn, chat_id, "words", project_id, client_id="m2", voice=voice)
+    assert wrong["code"] == "INVALID_FILE"
+    for bad in ("x", {**voice, "duration": -1}, {**voice, "waveform": [2]}, {**voice, "upload_id": 1}):
+        assert (await world.send(conn, chat_id, "words", project_id, client_id="m1", voice=bad))["code"] \
+            == "INVALID_REQUEST"
+    assert (await world.ask(conn, "private.list"))["chats"] == [] and not world.asked
+    # A second try of the same memo drops the first one's bytes.
+    newer = await record(world, conn, chat_id, "m1", project_id, b"abc")
+    assert list(world.gateway._uploads) == [newer]
+    gone = await world.send(conn, chat_id, "words", project_id, client_id="m1", voice=voice)
+    assert gone["code"] == "UNKNOWN_FILE"
+    assert "voice" in (await world.send(conn, chat_id, "words", project_id, client_id="m1",
+                                        voice={**voice, "upload_id": newer}))["message"]
+    await world.settle()

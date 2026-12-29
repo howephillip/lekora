@@ -282,6 +282,15 @@ struct PrivateFile: Codable, Equatable, Hashable, Identifiable, Sendable, Privat
 
 // MARK: - Messages
 
+/// A voice memo's recording, kept with its chat. It is not one of the chat's files: only its bubble asks for it.
+struct PrivateVoiceNote: Codable, Equatable, Hashable, Sendable, PrivateValue {
+    let file_id: String
+    let duration: Double
+    let waveform: [Double]
+
+    var details: VoiceDetails { VoiceDetails(duration: duration, waveform: waveform) }
+}
+
 struct PrivateMessage: Codable, Equatable, Hashable, Identifiable, Sendable, PrivateValue {
     /// A notice can share its question's `seq`, so a row is both.
     struct ID: Hashable, Sendable {
@@ -306,6 +315,8 @@ struct PrivateMessage: Codable, Equatable, Hashable, Identifiable, Sendable, Pri
     var code: String? = nil
     /// The draft this reply replaces.
     var draft_id: String? = nil
+    /// Said as a voice memo: `text` is its words.
+    var voice: PrivateVoiceNote? = nil
 
     var id: ID { ID(seq: seq, role: role) }
     var isUser: Bool { role == "user" }

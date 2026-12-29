@@ -7,9 +7,9 @@ import UIKit
 
 // Voice in a private chat (docs/private-voice.md): a voice memo, replies read aloud, or a hands-free call, looking
 // and working like an ordinary chat's. The iPhone turns speech into text and text into speech by itself. A memo's
-// recording stays in memory, on this iPhone: no audio is written to a file or sent anywhere. What leaves this file
-// is text, through `send` and `onText`, and the memo, to be sent as its words. It never touches the gateway, and
-// it logs nothing you say.
+// recording is held in memory, never written to a file here: `PrivateClient` keeps it with the chat, encrypted,
+// on the Hermes computer. What leaves this file is text, through `send` and `onText`, and the memo, to be sent as
+// its words (and that recording). It never touches the gateway, and it logs nothing you say.
 
 // MARK: - The rules
 
@@ -528,8 +528,8 @@ final class PrivateVoicePhoneMouth: PrivateVoiceMouth {
 
 // MARK: - A voice memo
 
-/// A private voice memo: its sound and its words, in memory only. It's sent as its words; the sound stays here,
-/// to be played until Private locks.
+/// A private voice memo: its sound and its words, in memory only. The agent is sent the words; the sound is kept
+/// with the chat, encrypted, to be played back.
 struct PrivateMemo: Equatable, Sendable, PrivateValue {
     /// 16-bit, one channel.
     private(set) var samples = Data()
@@ -550,7 +550,8 @@ struct PrivateMemo: Equatable, Sendable, PrivateValue {
     /// The memo a microphone's sound makes: half its rate is plenty for a voice, and half the memory.
     init(for format: AVAudioFormat) { self.init(rate: format.sampleRate / Double(Self.step(format.sampleRate))) }
 
-    private static func step(_ rate: Double) -> Int { rate >= 40_000 ? 2 : 1 }
+    /// Always under 40 kHz, so the longest memo stays within a private file's size.
+    private static func step(_ rate: Double) -> Int { max(Int(rate / 20_000), 1) }
 
     mutating func add(_ buffer: AVAudioPCMBuffer) {
         guard let channel = buffer.floatChannelData?[0] else { return }
