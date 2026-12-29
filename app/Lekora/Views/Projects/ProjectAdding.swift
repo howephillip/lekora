@@ -526,6 +526,60 @@ struct ProjectNoteTarget: Identifiable {
     let file: ProjectFile?
 }
 
+// MARK: - Choosing files
+
+// The Files picker opens where it was last, often inside On My iPhone, and no app can ask it for the list of
+// places (`directoryURL` only takes a folder). So the menu row names the cloud ones, and the first time says
+// how to get to them.
+
+/// "Choose Files" in an attach menu.
+struct ChooseFilesButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text("Choose Files")
+            Text("Google Drive, Dropbox")  // longer wraps to a third line
+            Image(systemName: "folder")
+        }
+    }
+}
+
+extension View {
+    /// The Files picker for any number of files, with the one-time hint before it on iPhone and iPad.
+    func choosingFiles(isPresented: Binding<Bool>,
+                       onCompletion: @escaping (Result<[URL], Error>) -> Void) -> some View {
+        modifier(ChoosingFiles(isPresented: isPresented, onCompletion: onCompletion))
+    }
+}
+
+private struct ChoosingFiles: ViewModifier {
+    @Binding var isPresented: Bool
+    let onCompletion: (Result<[URL], Error>) -> Void
+    #if os(iOS)
+    @AppStorage("chooseFilesHintSeen") private var seen = false
+    #else
+    private let seen = true
+    #endif
+
+    func body(content: Content) -> some View {
+        content
+            .fileImporter(isPresented: Binding(get: { isPresented && seen }, set: { isPresented = $0 }),
+                          allowedContentTypes: [.item], allowsMultipleSelection: true, onCompletion: onCompletion)
+            #if os(iOS)
+            // Its buttons say what happens next, so closing it sets nothing by itself.
+            .alert("Google Drive or Dropbox?",
+                   isPresented: Binding(get: { isPresented && !seen }, set: { _ in })) {
+                Button("Choose Files") { seen = true }
+                Button("Cancel", role: .cancel) { isPresented = false }
+            } message: {
+                Text("In Files, tap Browse until you see Locations. Not listed? Tap •••, then Edit, and switch "
+                     + "it on. Its app needs to be on your iPhone.")
+            }
+            #endif
+    }
+}
+
 /// "Add" at the top of the Files tab.
 struct ProjectAddMenu: View {
     @Binding var request: ProjectAddRequest
@@ -533,7 +587,7 @@ struct ProjectAddMenu: View {
 
     var body: some View {
         Menu {
-            Button("Choose Files", systemImage: "folder") { request.files = true }
+            ChooseFilesButton { request.files = true }
             Button("Photo Library", systemImage: "photo.on.rectangle") { request.photos = true }
             #if os(iOS)
             if CameraPicker.isAvailable {
@@ -576,7 +630,7 @@ private struct ProjectAddingModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .fileImporter(isPresented: $request.files, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            .choosingFiles(isPresented: $request.files) { result in
                 switch result {
                 case .success(let urls):
                     ProjectUploads.shared.add(urls.map { ProjectUploads.Source.file($0) }, to: project, through: gateway)

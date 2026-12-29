@@ -67,6 +67,8 @@ struct SideMenuView: View {
     @GestureState(resetTransaction: Transaction(animation: LK.Motion.snap)) private var drag: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ObservedObject private var appLock = AppLock.shared
+    @State private var showingAppLock = false
 
     /// Wider for large text; what's behind stays in sight, to tap.
     private var width: CGFloat { typeSize.isAccessibilitySize ? 328 : 304 }
@@ -116,6 +118,7 @@ struct SideMenuView: View {
             if Self.isStranded(current, of: now) { openHome() }
         }
         .sensoryFeedback(.selection, trigger: remembered) { _, _ in isOpen }
+        .lkAppLockPage(isPresented: $showingAppLock)
     }
 
     private var panel: some View {
@@ -223,6 +226,7 @@ struct SideMenuView: View {
         if let client {
             item("Manage Agents", "person.2.fill", detail: hosts.hasSeveral ? "On " + InstanceWords.name(client) : nil) { manageAgents(client) }
         }
+        item("App Lock", "lock", detail: appLock.isOn ? "On" : "Off") { showingAppLock = true }
     }
 
     private func item(_ title: String, _ symbol: String, _ tint: Color = .secondary, detail: String? = nil, selected: Bool = false,

@@ -95,7 +95,22 @@ struct HandsFreeView: View {
         .onDisappear {
             presence.open = false
             stopCurrent()
+            AppLockStops.shared.set(.call, on: false, by: presence) {}
         }
+        // Behind App Lock the call can be ended from the lock screen (docs/app-lock.md).
+        .onChange(of: isCallOn, initial: true) { _, on in
+            AppLockStops.shared.set(.call, on: on, by: presence) {
+                presence.open = false
+                stopCurrent()
+                dismiss()
+            }
+        }
+    }
+
+    /// Not a call that failed: there's nothing left of it to end.
+    private var isCallOn: Bool {
+        if case .failed = phase { return false }
+        return true
     }
 
     private func findPrompt() {

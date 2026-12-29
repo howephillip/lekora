@@ -14,6 +14,7 @@ Owner's request (2026-12-27; drawing approved 2026-12-28): a project gathers wha
 "I would like to be able to add files from different sources… my Google Drive, Dropbox, Box, my phone… also just want to create a text file… and be able to add a file from the project to the chat."
 
 - **Files tab › Add:** **Choose Files** (the iPhone's Files picker: On My iPhone, iCloud Drive, and Google Drive, Dropbox, Box or OneDrive once their apps are installed and switched on in Files), **Photo Library**, **Take Photo**, **New Text File**. No sign-ins and no new accounts in Lekora. A copy is taken: later changes in Drive or Dropbox don't follow.
+- **Getting to Drive or Dropbox** (owner, 2026-12-28: the picker opened on On My iPhone): no app can make the picker open on its list of places. So **Choose Files** says "Google Drive, Dropbox" under it, and the first time a short note says to tap Browse until Locations shows and, if a service isn't listed, ••• › Edit to switch it on. Same in a chat's **+**; a Board task's **Files** button shows the same note.
 - **New Text File:** a name and the words; saved as Markdown (`.md`) unless the name ends otherwise. A text or Markdown file you added can be edited later.
 - A file you added: tap to open; press and hold for **Edit** (text), **Remove from Project** (asks first). Removing takes it off the project even if it was also sent in one of its chats, until you add it again. Files you never added, only sent in chats, can't be removed here.
 - A file you sent in a chat isn't shown as the agent's work.

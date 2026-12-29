@@ -31,8 +31,14 @@ protocol VaultAuthenticating {
 @MainActor
 final class DeviceOwnerAuthentication: VaultAuthenticating {
     private var asking: LAContext?
+    private var cancels = 0
 
     func unlock(reason: String) async -> VaultUnlock {
+        // App Lock asks first (docs/app-lock.md): two questions at once would cancel each other.
+        let before = cancels
+        await AppLock.shared.otherPromptWillAsk()
+        defer { AppLock.shared.otherPromptAnswered() }
+        guard before == cancels else { return .cancelled }
         let context = LAContext()
         var problem: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &problem) else {
@@ -50,6 +56,7 @@ final class DeviceOwnerAuthentication: VaultAuthenticating {
     }
 
     func cancel() {
+        cancels += 1
         asking?.invalidate()
         asking = nil
     }

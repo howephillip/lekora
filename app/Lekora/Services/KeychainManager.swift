@@ -35,18 +35,23 @@ public final class KeychainManager {
             throw KeychainError.invalidData
         }
 
-        // Upsert strategy: delete existing item before adding
-        try? delete(key: key)
-
-        let query: [String: Any] = [
+        let item: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: key,
+            kSecAttrAccount as String: key
+        ]
+        let values: [String: Any] = [
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         ]
 
-        let status = SecItemAdd(query as CFDictionary, nil)
+        // Changed in place, added only when it isn't there: never deleted first, so a save that fails
+        // leaves what was kept (App Lock's setting must not go missing).
+        var status = SecItemUpdate(item as CFDictionary, values as CFDictionary)
+        if status == errSecItemNotFound {
+            status = SecItemAdd(item.merging(values) { $1 } as CFDictionary, nil)
+            if status == errSecDuplicateItem { status = SecItemUpdate(item as CFDictionary, values as CFDictionary) }
+        }
         guard status == errSecSuccess else {
             throw KeychainError.unexpectedStatus(status)
         }

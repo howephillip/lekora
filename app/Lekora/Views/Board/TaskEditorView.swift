@@ -481,7 +481,7 @@ struct TaskFilePicking: ViewModifier {
                     }
                 }
             }
-            .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            .choosingFiles(isPresented: $choosingFiles) { result in
                 do { for url in try result.get() { add(try AttachmentImport.fromFile(url)) } } catch { failed(error.localizedDescription) }
             }
     }

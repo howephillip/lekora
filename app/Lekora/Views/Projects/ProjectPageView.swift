@@ -465,7 +465,7 @@ struct ProjectPageView: View {
             .accessibilityLabel(spoken.compactMap { $0 }.joined(separator: ", "))
         }
         .buttonStyle(.lkPressable)
-        .accessibilityHint("Opens it")
+        .accessibilityHint(file.isAdded && file.isEditableText && connected ? "Opens it to edit" : "Opens it")
         .contextMenu {
             // Files sent in chats are part of their chat: only your own can be changed or taken off.
             if file.isAdded {
@@ -480,6 +480,11 @@ struct ProjectPageView: View {
     }
 
     private func open(_ file: ProjectFile, among all: [ProjectFile]) {
+        // Your own words open ready to change; everything else opens to read.
+        if file.isAdded, file.isEditableText, connected {
+            fileRequest.note = ProjectNoteTarget(file: file)
+            return
+        }
         let client = gateway
         let views = FilesToView(files: all.map { FileToView($0.file) }, first: FileToView(file.file).id) { wanted in
             guard let found = all.first(where: { FileToView($0.file).id == wanted.id }) else {

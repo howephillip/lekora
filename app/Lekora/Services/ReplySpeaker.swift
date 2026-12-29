@@ -56,7 +56,13 @@ public enum SpeechText {
 @MainActor
 public final class ReplySpeaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     /// The message being spoken.
-    @Published public private(set) var speakingId: String?
+    @Published public private(set) var speakingId: String? {
+        didSet {
+            // Behind App Lock it can be stopped from the lock screen. A call's voice ends with the call.
+            guard !belongsToCall else { return }
+            AppLockStops.shared.set(.sound, on: speakingId != nil, by: self) { [weak self] in self?.stop() }
+        }
+    }
 
     private let synthesizer = AVSpeechSynthesizer()
     private var spoken: [String: Int] = [:]
@@ -94,6 +100,8 @@ public final class ReplySpeaker: NSObject, ObservableObject, AVSpeechSynthesizer
     /// A reply as it's written: says each sentence once it's complete, the rest when `final`.
     public func follow(id: String, text: String, final: Bool, settings: AgentVoiceSettings) {
         guard belongsToCall || !AudioSessionOwner.handsFree else { return }
+        // Behind App Lock only a reply already being read is read on.
+        guard belongsToCall || !AudioSessionOwner.appLocked || speakingId == id else { return }
         if speakingId != id {
             if speakingId == nil { heardSentences = []; hearingNow = "" }
             guard speakingId == nil || !synthesizer.isSpeaking else {

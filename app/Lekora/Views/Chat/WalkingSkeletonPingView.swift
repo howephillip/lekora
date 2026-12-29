@@ -67,6 +67,11 @@ public struct WalkingSkeletonPingView: View {
     /// or the next page would start before this one is back in place.
     @State private var pageInFlight = false
     @Environment(\.scenePhase) private var scenePhase
+    /// App Lock (docs/app-lock.md): a locked chat isn't read, and no new reply is read aloud.
+    @ObservedObject private var appLock = AppLock.shared
+    @ObservedObject private var lockStops = AppLockStops.shared
+    /// A reply that would have been read aloud behind the lock: it's read once unlocked.
+    @State private var heldByLock: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// How far the messages are dragged left to show their times (as in Messages).
     @State private var timeReveal: CGFloat = 0
@@ -447,7 +452,19 @@ public struct WalkingSkeletonPingView: View {
                 setRecordingAside(for: draftChat ?? gateway.activeProfileId) { if isOnScreen { takeBackRecording() } }
                 speaker.stop()
             }
-            .onChange(of: scenePhase) { _, _ in updateVisibility() }
+            .onChange(of: scenePhase) { _, phase in
+                updateVisibility()
+                playHeldByLock(phase)
+            }
+            .onChange(of: appLock.isLocked) { _, _ in
+                updateVisibility()
+                playHeldByLock(scenePhase)
+            }
+            // Stopped from the lock screen: the rest of that reply stays quiet too.
+            .onChange(of: lockStops.soundsStopped) { _, _ in
+                heldByLock = nil
+                hush()
+            }
             // The old chat folds away with its pause button: it doesn't talk on.
             .onChange(of: gateway.newChatStarts[gateway.activeProfileId]) { _, _ in hush() }
             // Speak replies by themselves, as the agent's settings say (docs/voice.md §2).
@@ -492,7 +509,7 @@ public struct WalkingSkeletonPingView: View {
                     }
                 }
             }
-            .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            .choosingFiles(isPresented: $choosingFiles) { result in
                 switch result {
                 case .success(let urls):
                     for url in urls {
@@ -818,10 +835,13 @@ public struct WalkingSkeletonPingView: View {
 
     /// Plays the newest reply's parts strictly in order, each once, as they arrive.
     private func playLiveParts(_ live: LiveParts) {
-        guard !handsFree, scenePhase == .active, !recorder.isRecording, recorder.draft == nil,
+        guard !handsFree, !recorder.isRecording, recorder.draft == nil,
               let entry = messages.last(where: { $0.id == live.id }),
               entry.status == .streaming || (entry.date ?? .distantPast) > openedAt,
               !pumping.contains(live.id), !silenced.contains(live.id) else { return }
+        // Behind App Lock only a reply already being played goes on. A new one isn't counted as played.
+        if appLock.isLocked, player.currentId != live.id { heldByLock = live.id; return }
+        guard scenePhase == .active else { return }
         pumping.insert(live.id)
         Task {
             defer { pumping.remove(live.id) }
@@ -831,6 +851,7 @@ public struct WalkingSkeletonPingView: View {
                 guard next < parts.count else { break }
                 guard let url = try? await gateway.fileURL(for: parts[next]) else { break }
                 guard !silenced.contains(live.id) else { break }  // turned off meanwhile
+                if appLock.isLocked, player.currentId != live.id { heldByLock = live.id; break }  // locked meanwhile
                 player.expectsMore = isLiveSpoken(entry) || next + 1 < parts.count
                 player.append(id: live.id, url: url)
                 appendedParts[live.id] = next + 1
@@ -846,6 +867,7 @@ public struct WalkingSkeletonPingView: View {
 
     private func autoSpeak(_ reply: SpeakableReply) {
         guard !silenced.contains(reply.id) else { return }
+        if appLock.isLocked, speaker.speakingId != reply.id { heldByLock = reply.id; return }
         // Once the iPhone voice started a reply, it reads it to the end.
         if iphoneReading.contains(reply.id) {
             speaker.follow(id: reply.id, text: reply.text, final: reply.final, settings: voiceSettings)
@@ -866,6 +888,17 @@ public struct WalkingSkeletonPingView: View {
         iphoneReading.insert(reply.id)
         speaker.follow(id: reply.id, text: reply.text, final: reply.final, settings: voiceSettings)
         if reply.final { iphoneReading.remove(reply.id) }
+    }
+
+    /// The reply that waited behind App Lock, from its start, once Lekora is open and in front.
+    private func playHeldByLock(_ phase: ScenePhase) {
+        guard !appLock.isLocked, phase == .active, let id = heldByLock else { return }
+        heldByLock = nil
+        if let live = newestLiveParts, live.id == id {
+            playLiveParts(live)
+            if live.done { player.expectsMore = false }
+        }
+        if let reply = newestReply, reply.id == id { autoSpeak(reply) }
     }
 
     // MARK: - Voice notes (docs/voice.md)
@@ -1006,7 +1039,7 @@ public struct WalkingSkeletonPingView: View {
                 Button("Take Photo", systemImage: "camera") { takingPhoto = true }
             }
             #endif
-            Button("Choose Files", systemImage: "folder") { choosingFiles = true }
+            ChooseFilesButton { choosingFiles = true }
             if let project = shownProject, projectsWithFiles.contains(project.id) {
                 Button("From Project", systemImage: "doc.on.doc") {
                     pickingFromProject = ProjectFilesRequest(chat: gateway.activeProfileId, projectId: project.id,
@@ -1154,7 +1187,8 @@ public struct WalkingSkeletonPingView: View {
     }
 
     private func updateVisibility() {
-        gateway.setChatVisible(isOnScreen && scenePhase == .active, open: isOnScreen)
+        // Not read while locked: nobody has seen it.
+        gateway.setChatVisible(isOnScreen && scenePhase == .active && !appLock.isLocked, open: isOnScreen)
     }
 
     private var unreadBadge: some View {

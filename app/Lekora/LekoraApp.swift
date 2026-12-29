@@ -9,6 +9,7 @@ import UIKit
 public struct LekoraApp: App {
     @StateObject private var hosts = HostsModel()
     @Environment(\.scenePhase) private var scenePhase
+    @StateObject private var appLock = AppLock.shared
 
     public init() {}
 
@@ -17,6 +18,8 @@ public struct LekoraApp: App {
             ContentView(hosts: hosts)
                 // The brand teal for every system control (docs/home-feed.md).
                 .tint(LK.Palette.accent)
+                // App Lock: the lock screen and the app switcher's cover (docs/app-lock.md).
+                .modifier(AppLocked(lock: appLock))
                 .onOpenURL { url in
                     handleIncomingURL(url)
                 }
@@ -45,13 +48,21 @@ public struct LekoraApp: App {
 /// The question an opened pairing link asks (`HostsModel.question`).
 private struct AsksBeforePairing: ViewModifier {
     @ObservedObject var hosts: HostsModel
+    /// A link opened while Lekora is locked waits for it to be unlocked.
+    @ObservedObject private var appLock = AppLock.shared
 
     #if canImport(UIKit)
     @State private var shown: UIAlertController?
+    @State private var shownFor: UUID?
+
+    private struct Asking: Equatable { let question: UUID?; let locked: Bool }
 
     func body(content: Content) -> some View {
-        content.task(id: hosts.question?.id) {
-            if let question = hosts.question { await ask(question) }
+        content.task(id: Asking(question: hosts.question?.id, locked: appLock.isLocked)) {
+            guard !appLock.isLocked, let question = hosts.question else { return }
+            // Already up (Lekora was locked and unlocked over it).
+            if shownFor == question.id, shown?.presentingViewController != nil { return }
+            await ask(question)
         }
     }
 
@@ -69,6 +80,7 @@ private struct AsksBeforePairing: ViewModifier {
         for _ in 0..<50 {
             if let top = Self.top() {
                 shown = alert
+                shownFor = question.id
                 top.present(alert, animated: true)
                 return
             }
@@ -81,14 +93,16 @@ private struct AsksBeforePairing: ViewModifier {
     /// The page or sheet in front; nil while it's still coming or going.
     private static func top() -> UIViewController? {
         let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap { $0.windows }
-        guard var top = windows.first(where: { $0.isKeyWindow })?.rootViewController else { return nil }
+        // Never on the lock screen's window.
+        let app = windows.filter { !($0 is AppLockWindow) }
+        guard var top = (app.first { $0.isKeyWindow } ?? app.first)?.rootViewController else { return nil }
         while let next = top.presentedViewController { top = next }
         return top.isBeingPresented || top.isBeingDismissed ? nil : top
     }
     #else
     func body(content: Content) -> some View {
         content.alert(hosts.question?.title ?? "",
-                      isPresented: Binding(get: { hosts.question != nil }, set: { _ in }),
+                      isPresented: Binding(get: { hosts.question != nil && !appLock.isLocked }, set: { _ in }),
                       presenting: hosts.question) { question in
             Button("Cancel", role: .cancel) { hosts.answer(question, connect: false) }
             Button(question.action) { hosts.answer(question, connect: true) }

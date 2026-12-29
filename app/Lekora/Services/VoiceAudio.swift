@@ -14,6 +14,9 @@ public enum AudioSessionOwner {
         }
     }
     public static let callStarted = Notification.Name("LekoraCallStarted")
+    /// App Lock is up (docs/app-lock.md): nothing new is read aloud. A call, and what you were already
+    /// playing, go on, as with the screen off.
+    public static var appLocked = false
 }
 
 /// Recording voice notes and playing them back (docs/voice.md).
@@ -66,7 +69,12 @@ public final class VoiceRecorder: ObservableObject {
         public let waveform: [Double]
     }
 
-    @Published public private(set) var isRecording = false
+    @Published public private(set) var isRecording = false {
+        didSet {
+            // Behind App Lock it can be stopped from the lock screen; what was said is kept to review.
+            AppLockStops.shared.set(.recording, on: isRecording, by: self) { [weak self] in Task { await self?.stop() } }
+        }
+    }
     public let meter = RecordingMeter()
     private var elapsed: TimeInterval { get { meter.elapsed } set { meter.elapsed = newValue } }
     private var levels: [Double] { get { meter.levels } set { meter.levels = newValue } }
@@ -255,7 +263,7 @@ public final class VoiceRecorder: ObservableObject {
 public final class VoicePlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     /// The message whose voice note is loaded.
     @Published public private(set) var currentId: String?
-    @Published public private(set) var isPlaying = false
+    @Published public private(set) var isPlaying = false { didSet { reportToAppLock() } }
     /// 0…1 through the current one.
     /// (Reading it doesn't follow it: views follow `position`, see `LKVoiceFollowing`.)
     public private(set) var progress: Double { get { position.value } set { position.value = newValue } }
@@ -269,7 +277,13 @@ public final class VoicePlayer: NSObject, ObservableObject, AVAudioPlayerDelegat
     private var lengths: [TimeInterval] = []
     private var index = 0
     /// Waiting for the next part of a reply still being spoken.
-    private var waiting = false
+    private var waiting = false { didSet { reportToAppLock() } }
+
+    /// Behind App Lock it can be stopped from the lock screen. A call's sound ends with the call.
+    private func reportToAppLock() {
+        guard !belongsToCall else { return }
+        AppLockStops.shared.set(.sound, on: isPlaying || waiting, by: self) { [weak self] in self?.stop() }
+    }
 
     /// The call's own player (it plays during a call; every other one stays quiet).
     public var belongsToCall = false
@@ -305,6 +319,7 @@ public final class VoicePlayer: NSObject, ObservableObject, AVAudioPlayerDelegat
     }
 
     public func play(id: String, urls: [URL], from fraction: Double) {
+        guard belongsToCall || !AudioSessionOwner.appLocked else { return }  // behind App Lock
         stop()
         guard belongsToCall || !AudioSessionOwner.handsFree else { return }  // a call is on
         parts = urls

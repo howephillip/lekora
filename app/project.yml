@@ -24,9 +24,11 @@ targets:
           - CFBundleURLName: app.lekora.pair
             CFBundleURLSchemes: [lekora-pair]
         UIBackgroundModes: [audio]
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
         NSSpeechRecognitionUsageDescription: In hands-free conversations, Lekora turns what you say into text on this iPhone, so your agent can answer sooner.
         NSMicrophoneUsageDescription: Lekora uses the microphone to record voice notes and for hands-free conversations with your agents.
-        NSFaceIDUsageDescription: Lekora uses Face ID to open the Vault, where the logins your agents use are kept.
+        NSFaceIDUsageDescription: Lekora uses Face ID to unlock the app when App Lock is on, and to open your Vault and Keys.
         NSCameraUsageDescription: Lekora uses the camera to scan the pairing QR code on your Hermes computer, and to take photos you send to your agents.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
@@ -37,7 +39,6 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
-        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait"
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: 4PV6H53QBH
