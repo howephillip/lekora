@@ -48,7 +48,7 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 - **Your choice:** agents in the project are told the names of your files and the documents, so they look without being reminded.
 - **On a weak signal:** uploads wait and resume, can be cancelled, and survive the app being closed; typed notes are kept.
 - **Good to know:** a copy is taken (later changes in Drive don't follow); Google's own Docs and Sheets may need saving as PDF or Word first (not tried).
-- **Your report (2026-12-28), the file picker opened on On My iPhone:** Apple gives no way to open it on the list of places. Instead, Choose Files now says "Google Drive, Dropbox" under it, and the first time a short note says how to get there. In the code, not yet on your iPhone.
+- **Your report (2026-12-28), the file picker opened on On My iPhone:** Apple gives no way to open it on the list of places. Instead, Choose Files now says "Google Drive, Dropbox" under it, and the first time a short note says how to get there. On your iPhone (2026-12-28).
 - **To check on your phone:** add a file from Drive or Dropbox; make a text file; ask an agent about it; ask a second agent about the first one's document card; From Project in a chat.
 - **Where it is:** on your iPhone and Hermes (2026-12-28). Plugin tests 1453 pass, app tests 864; real-Hermes tests pass on your machine for files and Keys (throwaway copy).
 
@@ -70,7 +70,7 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 ## Built, waiting for your phone check: App Lock (your request, 2026-12-28; spec: `docs/app-lock.md`)
 - **What it is:** **Menu › Settings › App Lock**. Lekora opens with your iPhone's Face ID or passcode, straight away or after 1 or 15 minutes away. The app switcher shows a plain card with a lock.
 - **Good to know:** a call, and anything already playing, carries on behind the lock, as with the screen off. The lock screen then has End Call or Stop buttons that need no Face ID.
-- **Checked:** app tests and on screen in the simulator against a pretend Hermes. "Use Passcode" can only be checked on a real iPhone. Not on your phone yet.
+- **Checked:** app tests and on screen in the simulator against a pretend Hermes. "Use Passcode" can only be checked on a real iPhone. On your iPhone (2026-12-28).
 - **To check on your phone:** turn it on; leave and come back; try Use Passcode; look at the app switcher.
 
 ## Drawn: App Lock and private projects (your request, 2026-12-28)
