@@ -26,6 +26,9 @@ struct ProjectPageView: View {
     @State private var shownTask: TaskRef?
     @State private var pickingAgent = false
     @State private var startingWith: String?
+    /// A past chat is being opened; nothing else is tapped meanwhile.
+    @State private var openingChat = false
+    @State private var onScreen = false
     /// The agent whose work a new chat would stop: asked about first.
     @State private var workInTheWay: String?
     @State private var trouble: String?
@@ -91,7 +94,11 @@ struct ProjectPageView: View {
             .fullScreenCover(item: $openedDocument, onDismiss: { Task { await load() } }) { document in
                 ArtifactViewer(gateway: gateway, profileId: document.profile_id, artifactId: document.artifact_id,
                                agentName: gateway.agentName(document.profile_id), title: document.title,
-                               sent: { toast = LKToast(text: "\(gateway.agentName(document.profile_id)) answers in its Lekora chat") })
+                               sent: {
+                                   let answersIn = gateway.hasMultipleChats ? "a chat in this project" : "its Lekora chat"
+                                   toast = LKToast(text: "\(gateway.agentName(document.profile_id)) answers in \(answersIn)")
+                               },
+                               chatForRequests: { chat(for: document) })
             }
             #endif
     }
@@ -184,7 +191,10 @@ struct ProjectPageView: View {
             .overlay {
                 if let startingWith { LKBlockingProgress("Starting a new chat with \(startingWith)…") }
                 if preparing { LKBlockingProgress("Getting the files…", cancel: cancelSending) }
+                if openingChat { LKBlockingProgress("Opening the chat…") }
             }
+            .onAppear { onScreen = true }
+            .onDisappear { onScreen = false }
     }
 
     @ViewBuilder
@@ -306,7 +316,9 @@ struct ProjectPageView: View {
 
     // MARK: - Chats
 
+    /// Whether it opens as a chat (else it's read first).
     private func isCurrent(_ chat: ChatSessionInfo) -> Bool {
+        if gateway.hasMultipleChats { return gateway.opensAtOnce(chat) }
         guard let profileId = chat.profile_id, let now = gateway.currentChat[profileId] else { return chat.current }
         return now == chat.session_id
     }
@@ -314,12 +326,33 @@ struct ProjectPageView: View {
     @ViewBuilder
     private func chats(_ detail: ProjectDetail) -> some View {
         let shown = detail.chats.filter { !gateway.isDeleted($0) }
-        if shown.isEmpty {
+        // New chats here with something written and nothing sent: the instance doesn't have them yet.
+        let drafts = gateway.draftOnlyChats(in: projectId)
+        ForEach(drafts, id: \.self) { key in draftCard(key) }
+        if shown.isEmpty, drafts.isEmpty {
             LKEmpty("No Chats Yet", "Start one below, or press and hold any chat and choose Add to Project.",
                     symbol: "bubble.left.and.bubble.right")
         } else {
             ForEach(shown) { chat in chatCard(chat) }
         }
+    }
+
+    private func draftCard(_ key: String) -> some View {
+        let agent = ChatKey.agent(of: key)
+        var content = HomeFeed.draftCard(key, of: AgentKey(instanceId: uploadKey.instanceId, profileId: agent),
+                                         agentName: gateway.agentName(agent), on: gateway)
+        content.project = nil
+        return Button { openChat(key) } label: {
+            LKFeedCard(content)
+        }
+        .buttonStyle(.lkPressable)
+    }
+
+    /// Where requests about a document go: the chat its conversation is on, else a new chat in this project.
+    private func chat(for document: ProjectDocument) -> String {
+        gateway.liveChatKey(onSession: document.session_id, of: document.profile_id)
+            ?? gateway.newChat(with: document.profile_id, projectId: projectId, show: false)
+            ?? document.profile_id
     }
 
     private func chatCard(_ chat: ChatSessionInfo) -> some View {
@@ -344,7 +377,27 @@ struct ProjectPageView: View {
     }
 
     private func open(_ chat: ChatSessionInfo) {
-        if isCurrent(chat), let profileId = chat.profile_id { openChat(profileId) } else { read(chat) }
+        guard gateway.hasMultipleChats else {
+            if isCurrent(chat), let profileId = chat.profile_id { openChat(profileId) } else { read(chat) }
+            return
+        }
+        if let live = gateway.liveKey(for: chat) {
+            openChat(live)
+        } else if gateway.opensAtOnce(chat), let profileId = chat.profile_id {
+            guard !openingChat else { return }
+            openingChat = true
+            Task {
+                defer { openingChat = false }
+                do {
+                    let opened = try await gateway.openChat(chat.session_id, in: profileId)
+                    if onScreen { openChat(opened) }
+                } catch {
+                    if onScreen { read(chat) }  // e.g. it's replying elsewhere: read it
+                }
+            }
+        } else {
+            read(chat)
+        }
     }
 
     // MARK: - Tasks
@@ -545,10 +598,10 @@ struct ProjectPageView: View {
         }
         guard let profileId = need.profile_id else { return }
         if let session = need.session_id,
-           let chat = detail?.chats.first(where: { $0.profile_id == profileId && $0.session_id == session }), !isCurrent(chat) {
-            read(chat)
+           let chat = detail?.chats.first(where: { $0.profile_id == profileId && $0.session_id == session }) {
+            open(chat)
         } else {
-            openChat(profileId)
+            openChat(gateway.newestChat(of: profileId))
         }
     }
 
@@ -562,6 +615,8 @@ struct ProjectPageView: View {
     }
 
     private func start(_ profileId: String, stoppingWork: Bool = false) {
+        // Beside the agent's other chats, at once: nothing stops (docs/multiple-chats.md).
+        if let chat = gateway.newChat(with: profileId, projectId: projectId) { return openChat(chat) }
         guard startingWith == nil else { return }
         startingWith = gateway.agentName(profileId)
         Task {

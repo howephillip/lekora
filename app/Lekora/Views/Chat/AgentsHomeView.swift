@@ -81,6 +81,8 @@ public struct AgentsHomeView: View {
     private struct NewChatStop { let key: AgentKey; let name: String }
     /// Haptics: a new chat started, a chat deleted.
     @State private var newChats = 0
+    /// Counts taps on cards: only the latest one's chat is shown when its answer comes.
+    @State private var openTaps = 0
     @State private var deletedChats = 0
     /// The top-level page on screen (nil while something is open on top of it).
     @State private var shownPage: String? = SideMenuView.Place.home.id
@@ -610,9 +612,10 @@ public struct AgentsHomeView: View {
 
     private func agentCircle(_ key: AgentKey, client: GatewayClient, profile: ProfileData) -> some View {
         let id = profile.profile_id
+        // Any of its chats (docs/multiple-chats.md).
         let content = LKAgentCircle.Content(id: id, palette: client.avatarPalettes[id], name: profile.name,
-                                            unread: client.hasUnread(id), working: client.agentActivity[id] != nil,
-                                            attention: client.openPrompt(for: id) != nil)
+                                            unread: client.agentHasUnread(id), working: client.agentWorking(id),
+                                            attention: client.agentNeedsYou(id))
         return Button {
             path = [.agent(key)]
         } label: {
@@ -726,8 +729,8 @@ public struct AgentsHomeView: View {
         .buttonStyle(.lkPressable)
         .matchedTransitionSource(id: zoomId, in: zoom)
         .contextMenu {
-            if item.chat == nil || item.card.current {
-                Button("Continue", systemImage: "arrow.right.circle") { open(item.key, on: item.client) }
+            if item.chat.map({ item.client.hasMultipleChats ? item.client.opensAtOnce($0) : $0.current }) ?? true {
+                Button("Continue", systemImage: "arrow.right.circle") { open(item, zoom: nil) }
             } else {
                 Button("Read", systemImage: "text.bubble") { open(item, zoom: nil) }
             }
@@ -745,12 +748,39 @@ public struct AgentsHomeView: View {
             removal: .scale(scale: 0.94).combined(with: .opacity)))
     }
 
-    /// A card: its Lekora chat (the current one, or a group), or another chat to read.
+    /// A card: its chat, ready to type (one of several live ones, the Lekora chat, or a group), or another
+    /// app's to read, where the first message continues it (docs/multiple-chats.md).
     private func open(_ item: HomeFeedItem, zoom zoomId: String?) {
-        if let chat = item.chat, !chat.current {
-            path = [.read(chat, zoom: zoomId)]
+        openTaps += 1  // a chat still being opened from an earlier tap stays where it is
+        let client = item.client
+        guard client.hasMultipleChats else {
+            if let chat = item.chat, !chat.current {
+                path = [.read(chat, zoom: zoomId)]
+            } else {
+                open(item.key, on: client)
+            }
+            return
+        }
+        guard let chat = item.chat else { return open(item.key, on: client, chat: item.live) }
+        if let live = client.liveKey(for: chat) {
+            open(item.key, on: client, chat: live)
+        } else if client.opensAtOnce(chat) {
+            // A past Lekora chat becomes a live one again.
+            let before = path
+            openTaps += 1
+            let tap = openTaps
+            Task {
+                do {
+                    let opened = try await client.openChat(chat.session_id, in: item.key.profileId)
+                    guard path == before, tap == openTaps else { return }  // gone elsewhere meanwhile
+                    client.showChat(opened)
+                    path = [.chat(item.key)]
+                } catch {
+                    if path == before, tap == openTaps { path = [.read(chat)] }  // e.g. it's replying elsewhere
+                }
+            }
         } else {
-            open(item.key, on: item.client)
+            path = [.read(chat, zoom: zoomId)]
         }
     }
 
@@ -770,10 +800,20 @@ public struct AgentsHomeView: View {
         }
     }
 
-    /// Hermes' own New Chat (`/new`), then that agent's chat, fresh. Choosing it is the go-ahead.
-    /// From an agent's page, Back returns to the page.
+    /// A new chat, ready at once, beside the others (docs/multiple-chats.md). With a plugin that keeps one
+    /// chat per agent: Hermes' own New Chat (`/new`), then that agent's chat, fresh. Choosing it is the
+    /// go-ahead. From an agent's page, Back returns to the page.
     private func startNewChat(_ key: AgentKey, stoppingWork: Bool = false) {
         guard let client = hosts.client(for: key.instanceId) else { return }
+        if client.newChat(with: key.profileId) != nil {
+            newChats += 1
+            if path.last == .agent(key) {
+                path.append(.chat(key))
+            } else {
+                path = [.chat(key)]
+            }
+            return
+        }
         startingNewChat = agentName(key.profileId, on: client)
         Task {
             defer { startingNewChat = nil }
@@ -816,7 +856,11 @@ public struct AgentsHomeView: View {
                 AgentPageView(gateway: client, key: key, profile: profile,
                               instanceName: hosts.hasSeveral ? name(of: client) : nil, zoom: zoom,
                               continueChat: {
-                                  client.openAgent(key.profileId)
+                                  client.openAgent(client.newestChat(of: key.profileId))
+                                  path.append(.chat(key))
+                              },
+                              showChat: { chat in
+                                  client.openAgent(chat)
                                   path.append(.chat(key))
                               },
                               newChat: { startNewChat(key) },
@@ -827,14 +871,15 @@ public struct AgentsHomeView: View {
             if let client = hosts.client(for: key.instanceId) {
                 PastChatsView(gateway: client, profileId: key.profileId, agentName: agentName(key.profileId, on: client),
                               openCurrent: { open(key, on: client) },
-                              continued: { open(key, on: client) })
+                              continued: { showOpened(key, on: client) },
+                              showLive: { showOpened(key, on: client) })
             }
         case .project(let project):
             if let client = hosts.client(for: project.instanceId) {
                 ProjectPageView(gateway: client, hosts: hosts, projectId: project.projectId,
-                                openChat: { profile in
-                                    openChat(AgentKey(instanceId: project.instanceId, profileId: profile),
-                                             fromProject: project, on: client)
+                                openChat: { chat in
+                                    openChat(AgentKey(instanceId: project.instanceId, profileId: ChatKey.agent(of: chat)),
+                                             chat: chat, fromProject: project, on: client)
                                 },
                                 read: { chat in path.append(.read(chat)) })
                     .id(client.id)
@@ -842,7 +887,7 @@ public struct AgentsHomeView: View {
         case .read(let chat, _):
             if let key = route.key, let client = hosts.client(for: key.instanceId) {
                 ChatReaderView(gateway: client, profileId: key.profileId, agentName: agentName(key.profileId, on: client),
-                               chat: chat, continued: { open(key, on: client) })
+                               chat: chat, continued: { showOpened(key, on: client) })
             }
         }
     }
@@ -860,16 +905,18 @@ public struct AgentsHomeView: View {
                                     computerName: hosts.hasSeveral ? name(of: client) : nil,
                                     openChat: { chat in path = [.chat(AgentKey(instanceId: key.instanceId, profileId: chat))] },
                                     openProject: { project in openProject(ProjectKey(instanceId: key.instanceId, projectId: project)) })
-                .onAppear { client.switchToProfile(key.profileId) }
+                // Back from a project page: the chat of this agent that was open stays open.
+                .onAppear { if client.activeAgentId != key.profileId { client.switchToProfile(key.profileId) } }
         }
     }
 
-    private func openChat(_ chat: AgentKey, fromProject project: ProjectKey, on client: GatewayClient) {
+    /// `key`: which of the agent's chats to show.
+    private func openChat(_ chat: AgentKey, chat key: String, fromProject project: ProjectKey, on client: GatewayClient) {
         let next = Self.path(path, opening: chat, fromProject: project)
-        guard next != path else { return }  // the page was left meanwhile
+        guard path.last == .project(project) else { return }  // the page was left meanwhile
         let another = path.contains { if case .chat = $0 { return $0 != .chat(chat) } else { return false } }
         guard another else {
-            client.openAgent(chat.profileId)
+            client.openAgent(key)
             path = next
             return
         }
@@ -880,7 +927,7 @@ public struct AgentsHomeView: View {
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 600_000_000)
             guard path == under else { return }  // gone somewhere else meanwhile
-            client.openAgent(chat.profileId)
+            client.openAgent(key)
             path = next
         }
     }
@@ -1004,8 +1051,15 @@ public struct AgentsHomeView: View {
         }
     }
 
-    private func open(_ key: AgentKey, on client: GatewayClient) {
-        client.openAgent(key.profileId)
+    /// The agent's chat (`chat`: which one; else the one used last).
+    private func open(_ key: AgentKey, on client: GatewayClient, chat: String? = nil) {
+        client.openAgent(chat ?? client.newestChat(of: key.profileId))
+        path = [.chat(key)]
+    }
+
+    /// A chat that was just continued or opened, and so is the one on show already.
+    private func showOpened(_ key: AgentKey, on client: GatewayClient) {
+        if client.activeAgentId != key.profileId { client.openAgent(key.profileId) }
         path = [.chat(key)]
     }
 
@@ -1024,7 +1078,7 @@ public struct AgentsHomeView: View {
     /// Agents with unread replies on the other computers (the chat's back-button count).
     private func unreadElsewhere(than client: GatewayClient) -> Int {
         hosts.clients.filter { $0 !== client }.reduce(0) { total, other in
-            total + other.enabledProfiles.filter { other.hasUnread($0.profile_id) }.count
+            total + other.enabledProfiles.filter { other.agentHasUnread($0.profile_id) }.count
         }
     }
 
@@ -1047,30 +1101,50 @@ struct HomeFeedItem: Identifiable {
     /// The chat as Hermes lists it; nil for a group chat, or for the Lekora chat before Hermes lists it.
     let chat: ChatSessionInfo?
     var card: LKFeedCard.Content
+    /// With several chats per agent: the live chat this card is, if it is one.
+    var live: String? = nil
     var id: String { card.id }
 }
 
 @MainActor
 enum HomeFeed {
-    /// An agent's chats from every app (Hermes' overview: the latest and a few more), newest first;
-    /// the one its Lekora chat is on kept live from this phone. Without one in Hermes' list yet,
-    /// the Lekora chat from this phone's own messages.
+    /// An agent's chats from every app (Hermes' overview: the latest and a few more), newest first; its live
+    /// ones kept up to date from this phone. Then the ones Hermes doesn't list (yet).
     static func items(for key: AgentKey, client: GatewayClient, profile: ProfileData, agentName: String) -> [HomeFeedItem] {
         let id = profile.profile_id
         let overview = client.chatsOverview[id]
         var seen: Set<String> = []
         let chats = ([overview?.latest].compactMap { $0 } + (overview?.recent ?? []))
             .filter { seen.insert($0.session_id).inserted && !client.isDeleted($0) }
-        var items = chats.map { chat in
-            HomeFeedItem(key: key, client: client, chat: chat, card: card(chat, agentName: agentName, on: client))
+        let items = chats.map { chat in
+            HomeFeedItem(key: key, client: client, chat: chat, card: card(chat, agentName: agentName, on: client),
+                         live: client.liveKey(for: chat))
         }
-        if !chats.contains(where: \.current), let lekora = lekoraCard(key, agentName: agentName, on: client) {
-            items.append(HomeFeedItem(key: key, client: client, chat: nil, card: lekora))
-        }
-        return items
+        // Older than the chats listed, and nothing new in it: All Chats has it.
+        return items + unlisted(key, client: client, agentName: agentName, beside: items,
+                                since: chats.compactMap(\.lastDate).min())
     }
 
-    /// A chat as a card. The current one also says what the agent is doing, and its newest words.
+    /// What's on this phone that Hermes' list (`listed`) doesn't have: the Lekora chat, or, with several
+    /// chats, each live one that has something new or is newer than `since`.
+    static func unlisted(_ key: AgentKey, client: GatewayClient, agentName: String, beside listed: [HomeFeedItem],
+                         since: Date?) -> [HomeFeedItem] {
+        guard client.hasMultipleChats else {
+            if !listed.contains(where: \.card.current), let lekora = lekoraCard(key, agentName: agentName, on: client) {
+                return [HomeFeedItem(key: key, client: client, chat: nil, card: lekora)]
+            }
+            return []
+        }
+        let shown = Set(listed.compactMap(\.live))
+        return client.chatKeys(of: key.profileId).filter { !shown.contains($0) }.compactMap { chat in
+            guard let card = liveCard(chat, of: key, agentName: agentName, on: client) else { return nil }
+            let news = card.unread || card.working != nil || card.attention != nil || client.isDraftOnly(chat)
+            if !news, let since, (card.date ?? .distantPast) < since { return nil }
+            return HomeFeedItem(key: key, client: client, chat: nil, card: card, live: chat)
+        }
+    }
+
+    /// A chat as a card. A live one (or the Lekora chat) also says what the agent is doing, and its newest words.
     static func card(_ chat: ChatSessionInfo, agentName: String, on client: GatewayClient,
                      highlighting query: String? = nil) -> LKFeedCard.Content {
         let chat = client.retitled(chat)   // a rename from any phone shows straight away
@@ -1081,23 +1155,49 @@ enum HomeFeed {
             preview: chat.title != nil ? chat.preview.map(LKChatText.preview) : nil,
             match: chat.match.map { LKChatText.highlighted(LKChatText.preview($0), query: query ?? "") },
             app: chat.sourceTag, source: chat.source, date: chat.lastDate,
-            current: chat.current, active: chat.active ?? false)
+            // With several chats every one opens ready to type: none is marked "Current".
+            current: chat.current && !client.hasMultipleChats, active: chat.active ?? false)
         card.project = client.project(for: profileId, session: chat.session_id).map { $0.icon + " " + $0.name }
-        if chat.current, query == nil { live(&card, profileId: profileId, on: client, session: chat.session_id, untitled: chat.title == nil) }
+        let key = client.hasMultipleChats ? client.liveKey(for: chat) : chat.current ? profileId : nil
+        if let key, query == nil { live(&card, profileId: key, on: client, session: chat.session_id, untitled: chat.title == nil) }
         return card
     }
 
     /// The Lekora chat from this phone's own messages, when Hermes' list doesn't have it (yet).
     static func lekoraCard(_ key: AgentKey, agentName: String, on client: GatewayClient) -> LKFeedCard.Content? {
+        liveCard(key.profileId, of: key, agentName: agentName, on: client)
+    }
+
+    /// A chat this phone holds, without Hermes' summary of it. Nil: there's nothing in it.
+    static func liveCard(_ chat: String, of key: AgentKey, agentName: String, on client: GatewayClient) -> LKFeedCard.Content? {
         let id = key.profileId
-        let hasMessages = client.timeline.entries(for: id).contains { $0.role != .system }
-        guard hasMessages || client.agentActivity[id] != nil else { return nil }
-        var card = LKFeedCard.Content(id: key.instanceId + "/" + id + "/lekora", agentId: id,
+        let held = client.liveChats[chat]
+        let hasMessages = client.timeline.entries(for: chat).contains { $0.role != .system }
+        if client.isDraftOnly(chat) { return draftCard(chat, of: key, agentName: agentName, on: client) }
+        guard hasMessages || client.chatWorking(chat) != nil || held?.preview != nil || held?.title != nil else { return nil }
+        let title = [held?.title, client.chatSettings[chat]?.title].compactMap { $0 }.first { !$0.isEmpty }
+        var card = LKFeedCard.Content(id: key.instanceId + "/" + chat + "/lekora", agentId: id,
                                       palette: client.avatarPalettes[id], agentName: agentName,
-                                      title: client.chatSettings[id]?.title.flatMap { $0.isEmpty ? nil : $0 } ?? "Lekora chat",
-                                      app: "Lekora", source: "lekora", current: true)
-        card.project = client.project(for: id, session: client.currentChat[id]).map { $0.icon + " " + $0.name }
-        live(&card, profileId: id, on: client, session: client.currentChat[id], untitled: client.chatSettings[id]?.title?.isEmpty ?? true)
+                                      title: title ?? held?.preview.map(LKChatText.preview) ?? "Lekora chat",
+                                      app: "Lekora", source: "lekora", date: held?.lastDate,
+                                      current: !client.hasMultipleChats)
+        let session = client.currentChat[chat]
+        card.project = client.project(for: chat, session: session).map { $0.icon + " " + $0.name }
+        live(&card, profileId: chat, on: client, session: session, untitled: title == nil)
+        return card
+    }
+
+    /// A new chat with something written or attached and nothing sent.
+    static func draftCard(_ chat: String, of key: AgentKey, agentName: String, on client: GatewayClient) -> LKFeedCard.Content {
+        let id = key.profileId
+        let words = client.drafts[chat].map(LKChatText.preview) ?? ""
+        let held = client.draftAttachments[chat]?.isEmpty == false ? "Files waiting to be sent"
+            : client.draftRecordings[chat] != nil ? "A voice note waiting to be sent" : nil
+        var card = LKFeedCard.Content(id: key.instanceId + "/" + chat + "/lekora", agentId: id,
+                                      palette: client.avatarPalettes[id], agentName: agentName, title: "Draft",
+                                      preview: words.isEmpty ? held : words, app: "Lekora", source: "lekora",
+                                      date: client.liveChats[chat]?.lastDate, current: false)
+        card.project = client.project(for: chat, session: nil).map { $0.icon + " " + $0.name }
         return card
     }
 
@@ -1123,7 +1223,7 @@ enum HomeFeed {
         return HomeFeedItem(key: key, client: client, chat: nil, card: card)
     }
 
-    /// The agent's current Lekora chat, live: its newest words on this phone, what it's doing now,
+    /// A live chat (`profileId`: its key): its newest words on this phone, what it's doing now,
     /// what it needs, whether there's something new.
     /// `untitled`: the chat has no title yet, so its newest words stand in for one (not repeated under it).
     /// `session`: the conversation it's on (words from an earlier one, or questions asked in the chat, don't count).
@@ -1145,8 +1245,8 @@ enum HomeFeed {
             }
             if let date = last.date, date > (card.date ?? .distantPast) { card.date = date }
         }
-        card.working = client.agentActivity[profileId].map { AgentsHomeView.workingLine($0.status) }
-        card.attention = client.openPrompt(for: profileId).map(LKPromptText.attention(for:))
+        card.working = client.chatWorking(profileId).map { AgentsHomeView.workingLine($0) }
+        card.attention = client.chatAttention(profileId)
         card.unread = client.hasUnread(profileId)
     }
 }
@@ -1248,6 +1348,84 @@ enum HomeDelete: Identifiable {
 
     static func groupWarning(_ name: String, on instance: String) -> String {
         "This deletes the \(name) group on \(instance). Its messages are deleted on every phone. The agents in it stay."
+    }
+}
+
+// MARK: - Several chats per agent: what the screens ask (docs/multiple-chats.md)
+
+/// With a plugin that keeps one chat per agent, each of these answers for the agent, as before.
+extension GatewayClient {
+    /// The keys of an agent's chats, the one used last first; its main chat always among them.
+    func chatKeys(of agent: String) -> [String] {
+        guard hasMultipleChats else { return [agent] }
+        let live = liveChats(of: agent).map(\.key)
+        return live.contains(agent) ? live : live + [agent]
+    }
+
+    /// The chat Continue opens: the one used last (not a new one left empty).
+    func newestChat(of agent: String) -> String {
+        guard hasMultipleChats, !GroupData.isKey(agent) else { return agent }
+        return liveChats(of: agent).first {
+            !isNotMadeYet($0.key) || !timeline.entries(for: $0.key).isEmpty || isDraftOnly($0.key)
+        }?.key ?? agent
+    }
+
+    /// The live chat on a listed conversation, if one is.
+    func liveKey(for chat: ChatSessionInfo) -> String? {
+        guard hasMultipleChats, let agent = chat.profile_id, !GroupData.isKey(agent) else { return nil }
+        if let on = liveChats(of: agent).first(where: { (currentChat[$0.key] ?? $0.session_id) == chat.session_id }) {
+            return on.key
+        }
+        // The list says so, and nothing newer says that chat is on another conversation.
+        guard let said = chat.chat_id ?? (chat.current ? agent : nil), ChatKey.agent(of: said) == agent,
+              (currentChat[said] ?? liveChats[said]?.session_id) == nil else { return nil }
+        return said
+    }
+
+    /// Whether tapping it goes straight to a chat you can type in: a live one, or a past Lekora chat.
+    /// Another app's is read first; the first message continues it.
+    func opensAtOnce(_ chat: ChatSessionInfo) -> Bool {
+        guard hasMultipleChats else { return false }
+        if liveKey(for: chat) != nil { return true }
+        guard case .connected = state else { return false }
+        return chat.source == "lekora"
+    }
+
+    /// What it's doing now in one chat ("" nothing said); nil while it isn't working there.
+    func chatWorking(_ key: String) -> String? {
+        if let activity = agentActivity[key] { return activity.status ?? "" }
+        return liveChats[key]?.working == true ? "" : nil
+    }
+
+    /// What one chat waits on you for.
+    func chatAttention(_ key: String) -> String? {
+        if let card = openPrompt(for: key) { return LKPromptText.attention(for: card) }
+        return liveChats[key]?.needs_you == true ? "Waiting for your answer" : nil
+    }
+
+    func agentWorking(_ agent: String) -> Bool { chatKeys(of: agent).contains { chatWorking($0) != nil } }
+
+    func agentNeedsYou(_ agent: String) -> Bool { chatKeys(of: agent).contains { chatAttention($0) != nil } }
+
+    /// The agent's other chats with a reply not read yet, or a question for you.
+    func otherChatsWithNews(than key: String) -> Int {
+        guard hasMultipleChats, !GroupData.isKey(key) else { return 0 }
+        return chatKeys(of: ChatKey.agent(of: key))
+            .filter { $0 != key && (hasUnread($0) || chatAttention($0) != nil) }.count
+    }
+
+    /// The agent is at work in another of its chats.
+    func otherChatsWorking(than key: String) -> Bool {
+        guard hasMultipleChats, !GroupData.isKey(key) else { return false }
+        return chatKeys(of: ChatKey.agent(of: key)).contains { $0 != key && chatWorking($0) != nil }
+    }
+
+    /// Which of the agent's chats this is, in words; nil while nothing tells it apart.
+    func chatName(_ key: String) -> String? {
+        if isNotMadeYet(key) { return "New chat" }
+        let chat = liveChats[key]
+        if let title = [chat?.title, chatSettings[key]?.title].compactMap({ $0 }).first(where: { !$0.isEmpty }) { return title }
+        return chat?.preview.map(LKChatText.preview).flatMap { $0.isEmpty ? nil : $0 }
     }
 }
 

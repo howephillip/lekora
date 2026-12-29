@@ -142,3 +142,28 @@ final class ProtocolMessagesTests: XCTestCase {
         XCTAssertEqual(decodedErr.data.recoverable, false)
     }
 }
+
+/// Several chats per agent (protocol.md §37).
+final class ChatKeyTests: XCTestCase {
+    func testAChatKeySplitsIntoItsAgentAndChat() {
+        let new = ChatKey.new(for: "ted")
+        XCTAssertTrue(new.isExtra)
+        XCTAssertEqual(new.agent, "ted")
+        XCTAssertEqual(new.chatId, new.raw)
+        XCTAssertEqual(new.raw.count, "ted.c-".count + 32)
+        XCTAssertEqual(ChatKey(profileId: "ted", chatId: new.raw), new)
+        XCTAssertEqual(ChatKey(profileId: "ted", chatId: nil).raw, "ted")
+        for main in ["ted", "group:g1", "ted.c-", "ted.c-zz", "g.abc.c-deadbeef", "a:b.c-deadbeef"] {
+            XCTAssertEqual(ChatKey(main).agent, main)
+            XCTAssertNil(ChatKey(main).chatId)
+        }
+    }
+
+    func testTheChatIdIsLeftOutForAMainChat() throws {
+        let main = Envelope(type: "chat.read", instance_id: "i", profile_id: "ted", data: EmptyData())
+        let text = try XCTUnwrap(String(data: JSONEncoder().encode(main), encoding: .utf8))
+        XCTAssertFalse(text.contains("chat_id"))
+        let ack = try JSONDecoder().decode(LiveChat.self, from: Data(#"{"profile_id":"ted","working":true}"#.utf8))
+        XCTAssertEqual(ack.key, "ted")
+    }
+}

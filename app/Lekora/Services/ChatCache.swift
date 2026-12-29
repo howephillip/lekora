@@ -25,9 +25,16 @@ public struct ChatCache: Codable, Equatable {
     public var continuityAllowed: Bool? = nil
     /// The instance's projects, so Home's row is there straight away (docs/projects.md).
     public var projects: [ProjectSummary]? = nil
+    /// The instance keeps several chats per agent (docs/multiple-chats.md), so New Chat works offline too.
+    public var multipleChats: Bool? = nil
+    public var liveChats: [LiveChat]? = nil
+    /// Chats made here that the instance hasn't heard of yet: key -> the project it starts in ("" none).
+    public var newChats: [String: String]? = nil
 
-    /// Messages kept per agent; older ones load from the host when scrolling up.
+    /// Messages kept per chat; older ones load from the host when scrolling up.
     public static let messagesPerAgent = 300
+    /// Fewer for the chats beside an agent's main one: there can be many.
+    public static let messagesPerExtraChat = 100
 }
 
 /// Reads and writes `ChatCache` files: one per host, in the app's private storage.
@@ -154,7 +161,8 @@ public struct OutgoingMessage: Codable, Equatable, Identifiable, Sendable {
     /// The `chat.send` id, which comes back as `client_id`.
     public let id: String
     public let instanceId: String
-    public let profileId: String
+    /// The chat it's for (`ChatKey`); the instance may move it to another one.
+    public var profileId: String
     public let createdAt: Date
     public let text: String
     public var files: [OutgoingFile] = []
@@ -164,6 +172,8 @@ public struct OutgoingMessage: Codable, Equatable, Identifiable, Sendable {
     public var heard: String?
     public var about: ArtifactCard?
     public var review: [ReviewComment]?
+    /// The first message of a new chat: the project it starts in (protocol.md §37).
+    public var projectId: String?
     /// An approval or an answer to a question: never sent later by itself, when it could answer something else.
     public var onlyByHand = false
     public var state: State = .waiting
@@ -197,6 +207,7 @@ public struct OutgoingMessage: Codable, Equatable, Identifiable, Sendable {
         heard = try saved.decodeIfPresent(String.self, forKey: .heard)
         about = try saved.decodeIfPresent(ArtifactCard.self, forKey: .about)
         review = try saved.decodeIfPresent([ReviewComment].self, forKey: .review)
+        projectId = try saved.decodeIfPresent(String.self, forKey: .projectId)
         onlyByHand = try saved.decodeIfPresent(Bool.self, forKey: .onlyByHand) ?? false
         state = try saved.decodeIfPresent(String.self, forKey: .state).flatMap(State.init(rawValue:)) ?? .unsure
         handovers = try saved.decodeIfPresent(Int.self, forKey: .handovers) ?? 0

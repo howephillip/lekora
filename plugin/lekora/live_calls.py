@@ -21,6 +21,8 @@ import re
 import time
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
+from .threads import agent_of
+
 log = logging.getLogger(__name__)
 
 ENGINES = ("agent", "gpt-live", "fish-live")
@@ -204,17 +206,19 @@ class LiveCalls:
         self._http = http                   # (method, url, body, key) -> parsed JSON
         self._history = history
         self._agent_name = agent_name
-        self._sessions: dict[str, Any] = {}
+        self._sessions: dict[str, Any] = {}  # by chat key: a call belongs to the chat it was started in
 
-    def _agent(self, profile_id: Any) -> str:
-        if not isinstance(profile_id, str) or profile_id not in {p["profile_id"] for p in self._profiles()}:
+    def _agent(self, chat_key: Any) -> str:
+        """The agent of a chat key (docs/multiple-chats.md), or LiveError."""
+        agent = agent_of(chat_key) if isinstance(chat_key, str) else None
+        if agent not in {p["profile_id"] for p in self._profiles()}:
             raise LiveError("UNKNOWN_PROFILE", "Unknown agent")
-        return profile_id
+        return agent
 
     # ---- the setting ---------------------------------------------------------
 
     def engines(self, profile_id: Any) -> dict:
-        profile_id = self._agent(profile_id)
+        profile_id = self._agent(profile_id)  # the engine is the agent's, whichever chat asks
         engine = self._store.get_app_setting(profile_id, "call_engine") or "agent"
         listed = [{"id": "agent", "name": ENGINE_NAMES["agent"], "available": True}]
         gpt = self._gpt_status(profile_id)
@@ -246,12 +250,13 @@ class LiveCalls:
     # ---- calls -----------------------------------------------------------------
 
     async def start(self, profile_id: Any, engine: Any, to_phone: Callable[[str, dict], Awaitable[None]]) -> dict:
-        profile_id = self._agent(profile_id)
+        """``profile_id``: the chat's key."""
+        agent = self._agent(profile_id)
         await self.stop(profile_id)
         if engine == "gpt-live":
             if self._gpt_setup is None or self._connect is None:
                 raise LiveError("UNAVAILABLE", "GPT-Live isn't available on this Hermes instance")
-            setup = await asyncio.to_thread(self._gpt_setup, profile_id, self._history(profile_id))
+            setup = await asyncio.to_thread(self._gpt_setup, agent, self._history(profile_id))
             session = GptLiveSession(self._connect, setup["url"], setup["key"], setup["session"], to_phone,
                                      lambda request: self._agent_turn(profile_id, request))
             try:
@@ -264,13 +269,13 @@ class LiveCalls:
             log.info("Lekora: GPT-Live call started for %s", profile_id)
             return {"engine": engine, **opened}
         if engine == "fish-live":
-            key = self._fish_key(profile_id) if self._fish_key else None
+            key = self._fish_key(agent) if self._fish_key else None
             if not key or self._http is None:
                 raise LiveError("UNAVAILABLE", "Fish Live 3 needs a Fish Audio API key on the Hermes instance")
             agent_id = await self._fish_agent(key)
-            name = self._agent_name(profile_id)
+            name = self._agent_name(agent)
             got = await asyncio.to_thread(self._http, "POST", f"{FISH}/v1/agent/sessions", {
-                "agent_id": agent_id, "end_user_id": profile_id,
+                "agent_id": agent_id, "end_user_id": agent,
                 "overrides": {"system_prompt": fish_prompt(name)}}, key)
             if not isinstance(got, dict) or not got.get("token") or not got.get("livekit_url"):
                 raise LiveError("LIVE_FAILED", "Fish didn't start the call")
@@ -292,7 +297,7 @@ class LiveCalls:
 
     async def ask(self, profile_id: Any, text: Any) -> dict:
         """Fish's ask_agent tool, forwarded by the phone: the agent's whole reply (within the tool's time)."""
-        profile_id = self._agent(profile_id)
+        self._agent(profile_id)
         request = " ".join(str(text or "").split())
         if not request:
             raise LiveError("INVALID_REQUEST", "Ask what?")

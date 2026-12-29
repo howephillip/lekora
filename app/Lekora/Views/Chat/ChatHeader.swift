@@ -33,20 +33,27 @@ struct ChatHeaderDetail: Equatable {
     /// The instance's name, once there are several.
     var computer: String?
     var model: String?
+    /// With several chats: which one this is. It takes the model's place (the model is in the "…" menu).
+    var chat: String?
 
-    init(auto: Bool = false, connection: String? = nil, computer: String? = nil, model: String? = nil) {
+    init(auto: Bool = false, connection: String? = nil, computer: String? = nil, model: String? = nil,
+         chat: String? = nil) {
         self.auto = auto
         self.connection = connection
         self.computer = connection == nil ? computer : nil
-        self.model = connection == nil ? Self.short(model) : nil
+        self.chat = connection == nil ? chat : nil
+        self.model = connection == nil && chat == nil ? Self.short(model) : nil
     }
+
+    /// What follows the badge and the instance: the chat, else the model.
+    var last: String? { chat ?? model }
 
     /// "anthropic/claude-sonnet-5.5" is "claude-sonnet-5.5".
     static func short(_ model: String?) -> String? { model?.components(separatedBy: "/").last }
 
     /// Everything on one line.
     var whole: String? {
-        let words = [connection, computer, model].compactMap { $0 }
+        let words = [connection, computer, last].compactMap { $0 }
         return words.isEmpty ? nil : words.joined(separator: " · ")
     }
 
@@ -80,9 +87,13 @@ struct ChatHeaderTitle: View {
     var unread = 0
 
     private var detail: ChatHeaderDetail {
-        let settings = gateway.chatSettings[gateway.activeProfileId]
+        let key = gateway.activeProfileId
+        let settings = gateway.chatSettings[key]
+        let several = gateway.hasMultipleChats && !GroupData.isKey(key)
+            && (ChatKey(key).isExtra || gateway.chatKeys(of: key).count > 1)
         return ChatHeaderDetail(auto: settings?.runsWithoutAsking == true, connection: connection,
-                                computer: computer, model: settings?.model?.model)
+                                computer: computer, model: settings?.model?.model,
+                                chat: several ? gateway.chatName(key) : nil)
     }
 
     var body: some View {
@@ -91,7 +102,7 @@ struct ChatHeaderTitle: View {
             if let group = gateway.group(for: gateway.activeProfileId) {
                 LKGroupAvatar(members: group.members, palettes: gateway.avatarPalettes, size: unread > 0 ? 26 : 30, working: working)
             } else {
-                LKAgentAvatar(id: gateway.activeProfileId, palette: gateway.avatarPalettes[gateway.activeProfileId],
+                LKAgentAvatar(id: gateway.activeAgentId, palette: gateway.avatarPalettes[gateway.activeAgentId],
                               size: unread > 0 ? 24 : 28, working: working)
             }
             ChatHeaderNames(name: profileName, detail: detail)
@@ -192,7 +203,7 @@ struct ChatHeaderNames: View {
     @ViewBuilder private var short: some View {
         if hasNeeded {
             needed
-        } else if let model = detail.model {
+        } else if let model = detail.last {
             words(model).frame(idealWidth: modelWidth, alignment: .leading)
         }
     }
@@ -267,7 +278,7 @@ struct ChatHeaderProject: View {
         HStack(spacing: unread > 0 ? 6 : LK.Spacing.sm) {
             if avatar {
                 Button(action: settings) {
-                    LKAgentAvatar(id: gateway.activeProfileId, palette: gateway.avatarPalettes[gateway.activeProfileId],
+                    LKAgentAvatar(id: gateway.activeAgentId, palette: gateway.avatarPalettes[gateway.activeAgentId],
                                   size: unread > 0 ? 24 : 28, working: working)
                 }
                 .buttonStyle(.plain)
@@ -408,13 +419,15 @@ struct ChatMoreMenu: View {
     private var voice: AgentVoiceSettings { gateway.voiceSettings[profileId] ?? .standard }
 
     var body: some View {
+        // The agent's other chats with something new: a dot here, so it's seen from anywhere in a long chat.
+        let news = gateway.otherChatsWithNews(than: profileId)
         Menu {
             Button(action: chooseModel) {
                 Text("Model")
                 if let model = ChatHeaderDetail.short(gateway.chatSettings[profileId]?.model?.model) { Text(model) }
                 Image(systemName: "cpu")
             }
-            .disabled(!connected)
+            .disabled(!connected || gateway.isNotMadeYet(profileId))  // chosen once the chat has begun
             // Without a Hermes voice there's only the iPhone's: no style to choose (as in Chat Settings).
             if gateway.hermesVoice[profileId]?.available != false {
                 Section("Voice Style") {
@@ -424,16 +437,27 @@ struct ChatMoreMenu: View {
             }
             Section {
                 Button("New Chat", systemImage: "square.and.pencil", action: newChat).disabled(!connected || startingNewChat)
-                Button("All Chats", systemImage: "clock.arrow.circlepath", action: pastChats).disabled(!connected)
+                Button(action: pastChats) {
+                    Text("All Chats")
+                    if news > 0 { Text(news == 1 ? "New in another chat" : "New in \(news) chats") }
+                    Image(systemName: "clock.arrow.circlepath")
+                }
+                .disabled(!connected)
             }
             Section {
                 Button("Chat Settings", systemImage: "gearshape", action: settings)
             }
         } label: {
             Image(systemName: "ellipsis")
+                .overlay(alignment: .topTrailing) {
+                    if news > 0 {
+                        Circle().fill(LK.Palette.accent).frame(width: 8, height: 8).offset(x: 4, y: -7)
+                    }
+                }
         }
         .menuOrder(.fixed)
         .accessibilityLabel("More")
+        .accessibilityValue(news > 0 ? "New messages in another chat" : "")
     }
 
     /// A tick on the current one. Choosing the current one again changes nothing.

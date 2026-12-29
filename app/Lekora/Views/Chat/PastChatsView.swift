@@ -15,6 +15,11 @@ struct PastChatsView: View {
     var openCurrent: (() -> Void)? = nil
     /// After Continue Here (default: close this list).
     var continued: (() -> Void)? = nil
+    /// With several chats per agent: the tapped chat is the one on show now (default: close this list).
+    var showLive: (() -> Void)? = nil
+    /// A past chat on its way to becoming a live one.
+    @State private var opening = false
+    @State private var onScreen = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pager = ChatPager()
@@ -108,6 +113,9 @@ struct PastChatsView: View {
             .sensoryFeedback(.impact(weight: .medium), trigger: deleted)
             .sensoryFeedback(.selection, trigger: sortChoice)
             .lkToast($toast)
+            .overlay { if opening { LKBlockingProgress("Opening the chat…") } }
+            .onAppear { onScreen = true }
+            .onDisappear { onScreen = false }
     }
 
     // MARK: - The page
@@ -181,8 +189,11 @@ struct PastChatsView: View {
         // In the words and order it was asked for, also while another one is on its way.
         let shown = shownFor ?? asked
         let cards = pager.chats.map { ChatCard(chat: $0, content: content(for: $0, shown)) }
+        // New chats with something written and nothing sent: Hermes doesn't list them yet.
+        let drafts = shown.words.isEmpty ? gateway.draftOnlyChats(of: profileId) : []
         return List {
-            if cards.isEmpty {
+            ForEach(drafts, id: \.self) { key in draftRow(key) }
+            if cards.isEmpty, drafts.isEmpty {
                 if shown.words.isEmpty {
                     LKEmpty("No Chats Yet", "Your chats with \(agentName) show here, from every app.", symbol: "bubble.left.and.bubble.right")
                         .chatRow()
@@ -217,6 +228,19 @@ struct PastChatsView: View {
         .id(shown)  // another search or order starts at the top; a refresh or coming back stays put
     }
 
+    private func draftRow(_ key: String) -> some View {
+        let agent = AgentKey(instanceId: gateway.savedHost?.instanceId ?? "", profileId: profileId)
+        return Button {
+            LKKeyboard.dismiss()
+            gateway.showChat(key)
+            show()
+        } label: {
+            LKFeedCard(HomeFeed.draftCard(key, of: agent, agentName: agentName, on: gateway), showsAgent: false)
+        }
+        .buttonStyle(.lkPressable)
+        .chatRow()
+    }
+
     /// Cards stay calm: the count only when sorting by messages, the cost only when sorting by cost.
     private func content(for chat: ChatSessionInfo, _ shown: Asked) -> LKFeedCard.Content {
         var chat = chat
@@ -235,7 +259,7 @@ struct PastChatsView: View {
         .buttonStyle(.lkPressable)
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: LK.Radius.card, style: .continuous))
         .contextMenu {
-            if chat.current, openCurrent != nil {
+            if gateway.hasMultipleChats ? gateway.opensAtOnce(owned(chat)) : chat.current && openCurrent != nil {
                 Button("Continue", systemImage: "arrow.right.circle") { open(chat) }
             } else {
                 Button("Read", systemImage: "text.bubble") { open(chat) }
@@ -263,7 +287,41 @@ struct PastChatsView: View {
 
     private func open(_ chat: ChatSessionInfo) {
         LKKeyboard.dismiss()
-        if chat.current, let openCurrent { openCurrent() } else { opened = chat }
+        guard gateway.hasMultipleChats else {
+            if chat.current, let openCurrent { openCurrent() } else { opened = chat }
+            return
+        }
+        let listed = owned(chat)
+        if let live = gateway.liveKey(for: listed) {
+            gateway.openAgent(live)
+            show()
+        } else if gateway.opensAtOnce(listed), !opening {
+            opening = true
+            Task {
+                defer { opening = false }
+                do {
+                    let opened = try await gateway.openChat(chat.session_id, in: profileId)
+                    guard onScreen else { return }
+                    gateway.showChat(opened)
+                    show()
+                } catch {
+                    if onScreen { opened = chat }  // e.g. it's replying elsewhere: read it
+                }
+            }
+        } else {
+            opened = chat
+        }
+    }
+
+    /// The chat with its agent said (older plugins leave it out).
+    private func owned(_ chat: ChatSessionInfo) -> ChatSessionInfo {
+        var chat = chat
+        chat.profile_id = chat.profile_id ?? profileId
+        return chat
+    }
+
+    private func show() {
+        if let showLive { showLive() } else { dismiss() }
     }
 
     /// Closes this list from the chat open over it. Pushed, it can't go while covered: the chat goes first.
@@ -436,6 +494,9 @@ struct ChatReaderView: View {
     @State private var fetching: String?
     @StateObject private var player = VoicePlayer()
     @Environment(\.dismiss) private var dismissReader
+    /// With several chats per agent: the first message, typed here.
+    @State private var draft = ""
+    @FocusState private var typing: Bool
 
     /// Whether this page is still open, for work that ends after it's gone.
     private final class Presence { var open = true }
@@ -515,7 +576,19 @@ struct ChatReaderView: View {
         #if os(iOS)
         .fullScreenCover(item: $openedArtifact) { artifact in
             ArtifactViewer(gateway: gateway, profileId: profileId, artifactId: artifact.artifact_id, agentName: agentName,
-                           title: artifact.title, sent: { toast = LKToast(text: "\(agentName) answers in its Lekora chat") })
+                           title: artifact.title,
+                           sent: {
+                               let answersIn = gateway.hasMultipleChats ? "this chat" : "its Lekora chat"
+                               toast = LKToast(text: "\(agentName) answers in \(answersIn)")
+                           },
+                           chatForRequests: {
+                               // The document's own chat: the live one on this conversation, or it's opened as one.
+                               guard gateway.hasMultipleChats else { return profileId }
+                               var listed = chat
+                               listed.profile_id = listed.profile_id ?? profileId
+                               if let live = gateway.liveKey(for: listed) { return live }
+                               return try await gateway.openChat(chat.session_id, in: profileId)
+                           })
         }
         #endif
         .task {
@@ -552,6 +625,55 @@ struct ChatReaderView: View {
     @ViewBuilder
     private var bar: some View {
         if let notice { LKNotice(notice.kind, notice.words) }
+        if gateway.hasMultipleChats {
+            composer
+        } else {
+            readOnlyBar
+        }
+    }
+
+    @ViewBuilder
+    private var composer: some View {
+        Text(resuming ? "Continuing…" : "Your reply continues this chat on your phone.")
+            .font(LK.Typography.caption)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+        LKComposer("Message \(agentName)", text: $draft,
+                   canSend: connected && !resuming && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   focus: $typing, onSend: sendFirst)
+            .padding(.horizontal, -LK.Spacing.lg)  // the bar and the composer each have their own margin
+    }
+
+    /// Continue Here, then the message into it (docs/multiple-chats.md). Sending is the go-ahead, as the
+    /// Continue Here tap is.
+    private func sendFirst() {
+        let text = draft
+        guard connected, !resuming, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        resuming = true
+        notice = nil
+        let allowed = gateway.continuityAllowed
+        Task {
+            defer { resuming = false }
+            do {
+                let opened = try await gateway.openChat(chat.session_id, in: profileId)
+                if !allowed, gateway.continuityAllowed {
+                    // Only the first time on an instance: what changed, in plain words.
+                    gateway.news = "Your phone can now continue chats from your other apps. Hermes' settings were backed up first."
+                }
+                draft = ""
+                if presence.open { gateway.showChat(opened) }
+                await gateway.sendMessage(text, to: opened)
+                if presence.open { continued() }
+            } catch let error as HostError {
+                notice = (.warning, error.reason)  // Hermes' own words
+            } catch {
+                notice = (.warning, "Couldn't continue it: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var readOnlyBar: some View {
         if !chat.current {
             LKPrimaryButton(resuming ? "Continuing…" : "Continue Here", systemImage: "arrow.uturn.forward") {
                 continueHere()

@@ -15,6 +15,8 @@ import json
 import uuid
 from typing import Any, Awaitable, Callable, Optional
 
+from .threads import agent_of, is_extra
+
 PAGE_STATE_LIMIT = 1_000_000   # characters a page may keep between openings
 KINDS = ("html", "markdown", "code", "svg", "text", "mermaid", "react")
 KIND_NAMES = {"html": "web page", "markdown": "document", "code": "code", "svg": "image", "text": "text",
@@ -128,9 +130,21 @@ class Artifacts:
         # The chat an artifact belongs to: a member's chat of a group is the group's (docs/group-chats.md).
         self.key: Callable[[str], str] = lambda chat_id: chat_id
 
+    def _owner(self, chat_id: str) -> str:
+        """Whose an artifact made in this chat is: the agent's, not the one chat's (docs/multiple-chats.md)."""
+        return agent_of(self.key(chat_id))
+
+    def _chat_of(self, owner: str, artifact_id: str) -> str:
+        """For a change no chat asked for: the chat with the artifact's last card, else the agent's main one."""
+        for event in reversed(self.store.events_for_profile(owner)):
+            shown = event.payload.get("artifact")
+            if isinstance(shown, dict) and shown.get("artifact_id") == artifact_id:
+                return event.chat
+        return owner
+
     def _own(self, profile_id: str, artifact_id: Any) -> dict:
         row = self.store.get_artifact(str(artifact_id or ""))
-        if row is None or row["profile_id"] != self.key(profile_id):
+        if row is None or row["profile_id"] != self._owner(profile_id):
             raise ArtifactError("UNKNOWN_ARTIFACT", "There's no artifact with that id in this chat.")
         return row
 
@@ -151,7 +165,7 @@ class Artifacts:
         title, kind, content = _title(title), _kind(kind), _content(content)
         language = " ".join(str(language).split())[:40] if language and kind == "code" else None
         artifact_id = "art_" + uuid.uuid4().hex[:16]
-        await asyncio.to_thread(self.store.add_artifact, artifact_id, self.key(profile_id), title, kind, language,
+        await asyncio.to_thread(self.store.add_artifact, artifact_id, self._owner(profile_id), title, kind, language,
                                 content, "agent")
         row = self.store.get_artifact(artifact_id)
         await self._announce(profile_id, row, "assistant", "created")
@@ -162,7 +176,7 @@ class Artifacts:
         title, kind, content = _title(made["title"]), _kind(made["kind"]), _content(made["content"])
         language = made.get("language") if kind == "code" else None
         artifact_id = "art_" + uuid.uuid4().hex[:16]
-        await asyncio.to_thread(self.store.add_artifact, artifact_id, self.key(profile_id), title, kind, language,
+        await asyncio.to_thread(self.store.add_artifact, artifact_id, self._owner(profile_id), title, kind, language,
                                 content, "agent")
         row = self.store.get_artifact(artifact_id)
         seq = await self._announce(profile_id, row, "assistant", "created", text=caption or "")
@@ -181,6 +195,8 @@ class Artifacts:
             raise ArtifactError("ARTIFACT_CHANGED",
                                 f"It was changed meanwhile (now version {exc.args[0]}); open it again to see the latest.")
         row = self.store.get_artifact(row["artifact_id"])
+        if author == "user" and not is_extra(profile_id):  # the app's editor names only the agent
+            profile_id = self._chat_of(row["profile_id"], row["artifact_id"])
         await self._announce(profile_id, row, "user" if author == "user" else "assistant",
                              "edited" if author == "user" else "updated")
         return card(row)
@@ -227,7 +243,8 @@ class Artifacts:
             if row.get("announced") is None:
                 self.store.set_announced(row["artifact_id"], row["version"])  # existed before this check
                 continue
-            await self._announce(row["profile_id"], row, "assistant", "updated", outside=True)
+            await self._announce(self._chat_of(row["profile_id"], row["artifact_id"]), row, "assistant", "updated",
+                                 outside=True)
             count += 1
         return count
 
@@ -258,7 +275,7 @@ class Artifacts:
         return {"artifact_id": row["artifact_id"], "saved": True}
 
     def list(self, profile_id: str) -> list[dict]:
-        return [card(row) for row in self.store.list_artifacts(self.key(profile_id))]
+        return [card(row) for row in self.store.list_artifacts(self._owner(profile_id))]
 
     def describe_for_agent(self, profile_id: str, artifact_id: Any) -> Optional[dict]:
         """For a user's "ask to change" message: which artifact it's about (None if not here)."""

@@ -55,6 +55,11 @@ public final class LiveCallSession: ObservableObject {
     public func start() async {
         guard !ended else { return }
         Self.newest = self
+        // A live voice has the agent answer in this chat, which a new one only is once you've written in it.
+        guard !gateway.isNotMadeYet(profileId) else {
+            phase = .failed("Send a message in this chat first, then start the call.")
+            return
+        }
         AudioSessionOwner.handsFree = true
         let allowed = await AVAudioApplication.requestRecordPermission()
         guard !ended else { return }

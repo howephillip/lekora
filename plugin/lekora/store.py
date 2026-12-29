@@ -18,6 +18,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from .threads import CHAT_MARK, MAIN_CHATS_EACH, agent_of, columns, from_columns, is_group
+
 INVITE_TTL = timedelta(minutes=30)
 DB_PATH_ENV = "LEKORA_DB_PATH"
 
@@ -51,10 +53,29 @@ CREATE TABLE IF NOT EXISTS events (
     event_type   TEXT NOT NULL,
     payload_json TEXT NOT NULL,
     created_at   TEXT,
-    rev          INTEGER
+    rev          INTEGER,
+    chat_id      TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS events_profile_seq ON events (instance_id, profile_id, seq);
+CREATE INDEX IF NOT EXISTS events_chat_seq ON events (instance_id, profile_id, chat_id, seq);
 """
+
+# Several chats per agent (docs/multiple-chats.md). ``chat_id``: the chat's key, "" for the agent's main chat.
+# ``session_id``: the Hermes conversation it is on (Hermes drops idle routes, so it's kept here); never the same
+# one in two chats. ``pending_project_id``: the project a new chat was started in, until it's put there.
+# Read markers and per-chat app settings are kept under the chat key, in their ``profile_id`` column.
+CHATS = """
+CREATE TABLE IF NOT EXISTS chats (
+    instance_id        TEXT NOT NULL,
+    profile_id         TEXT NOT NULL,
+    chat_id            TEXT NOT NULL,
+    session_id         TEXT,
+    pending_project_id TEXT,
+    last_at            REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (instance_id, profile_id, chat_id)
+);
+"""
+_KEEP: Any = object()   # put_chat: leave this column as it is
 
 # Files (docs/files.md): what each stored file is; the bytes live in lekora-files/.
 FILES = """
@@ -278,6 +299,12 @@ class Event:
     payload: dict
     created_at: str
     rev: int = 0
+    chat_id: str = ""          # "" : the agent's main chat (or a group's)
+
+    @property
+    def chat(self) -> str:
+        """The chat key it's in (``lekora/threads.py``); ``profile_id`` stays the agent (or the group key)."""
+        return from_columns(self.profile_id, self.chat_id)
 
 
 def default_db_path() -> Path:
@@ -293,6 +320,15 @@ def _utc_now() -> datetime:
 
 def _iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _seconds(iso: Optional[str]) -> float:
+    """Unix seconds of a saved time; 0 when it can't be read."""
+    try:
+        at = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except ValueError:
+        return 0.0
+    return at.replace(tzinfo=at.tzinfo or timezone.utc).timestamp()
 
 
 # Who agents are talking to before you choose a name (docs/your-name.md).
@@ -329,6 +365,7 @@ class Store:
             self._db.executescript(MCP_ORIGINS)
             self._db.executescript(PROJECTS)
             self._db.executescript(KEY_LABELS)
+            self._db.executescript(CHATS)
             # The version last shown as a card (changes made outside the tools get one too).
             columns = {r[1] for r in self._db.execute("PRAGMA table_info(artifacts)")}
             if "announced" not in columns:
@@ -337,15 +374,37 @@ class Store:
             self._db.commit()
 
     def _migrate_events(self) -> None:
-        """Databases from before chat history: add change numbers (``rev = seq``)."""
+        """Databases from before chat history: add change numbers (``rev = seq``). From before several chats
+        per agent: a copy is kept beside the database (``<name>.before-chats``), then ``chat_id`` is added
+        (every message is in its agent's main chat)."""
         exists = self._db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").fetchone()
         if not exists:
             return
-        columns = {r["name"] for r in self._db.execute("PRAGMA table_info(events)")}
-        if "rev" not in columns:
+        have = {r["name"] for r in self._db.execute("PRAGMA table_info(events)")}
+        if "chat_id" not in have:
+            self._copy_before("before-chats")
+            self._db.execute("ALTER TABLE events ADD COLUMN chat_id TEXT NOT NULL DEFAULT ''")
+        if "rev" not in have:
             self._db.execute("ALTER TABLE events ADD COLUMN rev INTEGER")
         self._db.execute("UPDATE events SET rev = seq WHERE rev IS NULL")
+
+    def _copy_before(self, name: str) -> None:
+        """A whole copy of the database before it's changed, once. Raises rather than change it uncopied."""
+        if str(self.path) == ":memory:":
+            return
+        copy = self.path.with_name(f"{self.path.name}.{name}")
+        if copy.exists():
+            return
+        part = copy.with_name(copy.name + ".part")
+        part.unlink(missing_ok=True)
+        os.close(os.open(part, os.O_CREAT | os.O_WRONLY, 0o600))
+        target = sqlite3.connect(str(part))
+        try:
+            self._db.backup(target)
+        finally:
+            target.close()
+        os.replace(part, copy)
 
     def _create_read_markers(self) -> None:
         existed = self._db.execute(
@@ -591,18 +650,21 @@ class Store:
     @staticmethod
     def _event(r: sqlite3.Row) -> Event:
         return Event(r["seq"], r["instance_id"], r["profile_id"], r["event_type"],
-                     json.loads(r["payload_json"]), r["created_at"], int(r["rev"] or r["seq"]))
+                     json.loads(r["payload_json"]), r["created_at"], int(r["rev"] or r["seq"]), r["chat_id"] or "")
 
-    # Past chats (docs/chats.md): profile -> the Hermes conversation a new message belongs to.
+    # Past chats (docs/chats.md): chat key -> the Hermes conversation a new message belongs to.
     session_tagger: Optional[Callable[[str], Optional[str]]] = None
 
     def append_event(
-        self, profile_id: str, event_type: str, payload: dict[str, Any], created_at: Optional[str] = None
+        self, chat_key: str, event_type: str, payload: dict[str, Any], created_at: Optional[str] = None
     ) -> int:
-        """``created_at``: keep a copied message's own time (default: now)."""
+        """``chat_key``: the chat (``lekora/threads.py``). ``created_at``: keep a copied message's own time
+        (default: now). The conversation the tagger names is remembered as the chat's."""
+        profile_id, chat_id = columns(chat_key)
+        session = None
         if event_type == "chat.message" and "session" not in payload and self.session_tagger is not None:
             try:
-                session = self.session_tagger(profile_id)
+                session = self.session_tagger(chat_key)
             except Exception:
                 session = None
             if session:
@@ -612,9 +674,9 @@ class Store:
             try:
                 cur = self._db.execute(
                     "INSERT INTO events (instance_id, profile_id, event_type, "
-                    "payload_json, created_at, rev) VALUES (?,?,?,?,?,?)",
+                    "payload_json, created_at, rev, chat_id) VALUES (?,?,?,?,?,?,?)",
                     (self.instance_id, profile_id, event_type,
-                     json.dumps(payload), created_at or now, self._next_rev()),
+                     json.dumps(payload), created_at or now, self._next_rev(), chat_id),
                 )
                 seq = int(cur.lastrowid)
                 if event_type == "chat.message" and payload.get("client_id"):
@@ -623,6 +685,9 @@ class Store:
                         "INSERT OR IGNORE INTO received_messages "
                         "(instance_id, profile_id, client_id, seq, received_at) VALUES (?,?,?,?,?)",
                         (self.instance_id, profile_id, str(payload["client_id"]), seq, now))
+                if event_type == "chat.message" and not is_group(chat_key):
+                    self._put_chat(chat_key, session_id=session or _KEEP,
+                                   last_at=_seconds(created_at or now))
                 self._db.commit()
             except Exception:
                 # Nothing half-saved, which the next save would complete after the phone heard "not delivered".
@@ -650,11 +715,12 @@ class Store:
             ).fetchone()
         return int(row["s"])
 
-    def fetch_events_since(self, last_seq: int) -> list[Event]:
+    def fetch_events_since(self, last_seq: int, all_chats: bool = False) -> list[Event]:
+        """``all_chats`` False: main chats and groups only (a phone that knows one chat per agent)."""
         with self._lock:
             rows = self._db.execute(
-                "SELECT * FROM events WHERE instance_id = ? AND seq > ? ORDER BY seq",
-                (self.instance_id, int(last_seq)),
+                "SELECT * FROM events WHERE instance_id = ? AND seq > ? AND (? OR chat_id = '') ORDER BY seq",
+                (self.instance_id, int(last_seq), bool(all_chats)),
             ).fetchall()
         return [self._event(r) for r in rows]
 
@@ -665,39 +731,46 @@ class Store:
                 (self.instance_id, int(seq))).fetchone()
         return self._event(row) if row else None
 
-    def messages_changed_since(self, rev: int, limit: int) -> list[Event]:
+    def messages_changed_since(self, rev: int, limit: int, all_chats: bool = False) -> list[Event]:
         """Chat messages added or changed after change number ``rev``, oldest change
-        first; at most ``limit`` (callers ask for one more to see if there are too many)."""
+        first; at most ``limit`` (callers ask for one more to see if there are too many).
+        ``all_chats`` False: main chats and groups only."""
         with self._lock:
             rows = self._db.execute(
                 "SELECT * FROM events WHERE instance_id = ? AND rev > ? "
-                "AND event_type = 'chat.message' ORDER BY rev LIMIT ?",
-                (self.instance_id, int(rev), int(limit)),
+                "AND event_type = 'chat.message' AND (? OR chat_id = '') ORDER BY rev LIMIT ?",
+                (self.instance_id, int(rev), bool(all_chats), int(limit)),
             ).fetchall()
         return [self._event(r) for r in rows]
 
-    def recent_messages(self, per_profile: int) -> list[Event]:
-        """The newest ``per_profile`` chat messages of every agent, in seq order."""
+    def recent_messages(self, per_chat: int, all_chats: bool = False,
+                        extra_chats: int = MAIN_CHATS_EACH) -> list[Event]:
+        """The newest ``per_chat`` messages of every agent's main chat and every group, in seq order; with
+        ``all_chats``, also of each agent's ``extra_chats`` other chats with the newest messages."""
         with self._lock:
             rows = self._db.execute(
                 "SELECT * FROM (SELECT *, ROW_NUMBER() OVER "
-                "(PARTITION BY profile_id ORDER BY seq DESC) AS n FROM events "
-                "WHERE instance_id = ? AND event_type = 'chat.message') "
+                "(PARTITION BY profile_id, chat_id ORDER BY seq DESC) AS n FROM events "
+                "WHERE instance_id = ? AND event_type = 'chat.message' AND (chat_id = '' OR (? AND "
+                "(profile_id, chat_id) IN (SELECT profile_id, chat_id FROM (SELECT profile_id, chat_id, "
+                "ROW_NUMBER() OVER (PARTITION BY profile_id ORDER BY MAX(seq) DESC) AS k FROM events "
+                "WHERE instance_id = ? AND event_type = 'chat.message' AND chat_id != '' "
+                "GROUP BY profile_id, chat_id) WHERE k <= ?)))) "
                 "WHERE n <= ? ORDER BY seq",
-                (self.instance_id, int(per_profile)),
+                (self.instance_id, bool(all_chats), self.instance_id, int(extra_chats), int(per_chat)),
             ).fetchall()
         return [self._event(r) for r in rows]
 
-    def messages_before(self, profile_id: str, before_seq: Optional[int],
+    def messages_before(self, chat_key: str, before_seq: Optional[int],
                         limit: int) -> tuple[list[Event], bool]:
-        """One agent's newest ``limit`` messages older than ``before_seq`` (oldest first),
+        """One chat's newest ``limit`` messages older than ``before_seq`` (oldest first),
         and whether there are older ones still."""
         bound = int(before_seq) if before_seq is not None else 2**62
         with self._lock:
             rows = self._db.execute(
-                "SELECT * FROM events WHERE instance_id = ? AND profile_id = ? AND seq < ? "
+                "SELECT * FROM events WHERE instance_id = ? AND profile_id = ? AND chat_id = ? AND seq < ? "
                 "AND event_type = 'chat.message' ORDER BY seq DESC LIMIT ?",
-                (self.instance_id, profile_id, bound, int(limit) + 1),
+                (self.instance_id, *columns(chat_key), bound, int(limit) + 1),
             ).fetchall()
         has_more = len(rows) > limit
         return [self._event(r) for r in reversed(rows[:limit])], has_more
@@ -718,7 +791,7 @@ class Store:
                              (json.dumps(payload), rev, int(seq)))
             self._db.commit()
         return Event(row["seq"], row["instance_id"], row["profile_id"], row["event_type"],
-                     payload, row["created_at"], rev)
+                     payload, row["created_at"], rev, row["chat_id"] or "")
 
     def update_event_payload(self, seq: int, payload: dict[str, Any]) -> Optional[Event]:
         """Replace a saved chat message's payload (a card's new status). New change number."""
@@ -733,7 +806,7 @@ class Store:
                              (json.dumps(payload), rev, int(seq)))
             self._db.commit()
         return Event(row["seq"], row["instance_id"], row["profile_id"], row["event_type"],
-                     payload, row["created_at"], rev)
+                     payload, row["created_at"], rev, row["chat_id"] or "")
 
     def pending_cards(self) -> list[Event]:
         """Approval and question cards still marked pending (docs/prompts.md)."""
@@ -795,11 +868,19 @@ class Store:
             self._db.commit()
 
     def events_for_profile(self, profile_id: str) -> list[Event]:
-        """One agent's events in order (for the backup taken before deleting it)."""
+        """One agent's events in order, of all its chats (a chat key counts as its agent)."""
         with self._lock:
             rows = self._db.execute(
                 "SELECT * FROM events WHERE instance_id = ? AND profile_id = ? ORDER BY seq",
-                (self.instance_id, profile_id)).fetchall()
+                (self.instance_id, agent_of(profile_id))).fetchall()
+        return [self._event(r) for r in rows]
+
+    def events_for_chat(self, chat_key: str) -> list[Event]:
+        """One chat's events in order."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM events WHERE instance_id = ? AND profile_id = ? AND chat_id = ? ORDER BY seq",
+                (self.instance_id, *columns(chat_key))).fetchall()
         return [self._event(r) for r in rows]
 
     def delete_session_events(self, profile_id: str, session_id: str) -> int:
@@ -809,7 +890,7 @@ class Store:
             cur = self._db.execute(
                 "DELETE FROM events WHERE instance_id = ? AND profile_id = ? "
                 "AND json_extract(payload_json, '$.session') = ?",
-                (self.instance_id, profile_id, session_id))
+                (self.instance_id, agent_of(profile_id), session_id))
             self._db.commit()
             return cur.rowcount
 
@@ -851,10 +932,16 @@ class Store:
             self._db.commit()
 
     def delete_app_settings(self, profile_id: str) -> None:
+        """An agent's, and its chats'."""
         with self._lock:
-            self._db.execute("DELETE FROM app_settings WHERE instance_id = ? AND profile_id = ?",
-                             (self.instance_id, profile_id))
+            self._delete_by_chat_key("app_settings", profile_id)
             self._db.commit()
+
+    def _delete_by_chat_key(self, table: str, profile_id: str) -> None:
+        """Rows of a table keyed by chat key in ``profile_id``: the agent's and each of its chats'."""
+        prefix = profile_id + CHAT_MARK
+        self._db.execute(f"DELETE FROM {table} WHERE instance_id = ? AND (profile_id = ? OR substr(profile_id, 1, ?) = ?)",
+                         (self.instance_id, profile_id, len(prefix), prefix))
 
     # ---- files (docs/files.md) ----------------------------------------------
 
@@ -932,19 +1019,18 @@ class Store:
             self._db.commit()
 
     def delete_profile_events(self, profile_id: str) -> int:
-        """Remove a deleted agent's events and read marker, so a new agent with the same
+        """Remove a deleted agent's events, chats and read markers, so a new agent with the same
         name starts clean."""
         with self._lock:
             cur = self._db.execute(
                 "DELETE FROM events WHERE instance_id = ? AND profile_id = ?",
                 (self.instance_id, profile_id),
             )
-            self._db.execute(
-                "DELETE FROM read_markers WHERE instance_id = ? AND profile_id = ?",
-                (self.instance_id, profile_id))
-            self._db.execute(
-                "DELETE FROM app_settings WHERE instance_id = ? AND profile_id = ?",
-                (self.instance_id, profile_id))
+            self._delete_by_chat_key("read_markers", profile_id)
+            self._delete_by_chat_key("app_settings", profile_id)
+            self._db.execute("DELETE FROM chats WHERE instance_id = ? AND profile_id = ?",
+                             (self.instance_id, profile_id))
+            self._db.execute("DELETE FROM instance_metadata WHERE key = ?", ("chats.tagged." + profile_id,))
             for table in ("artifacts", "artifact_versions", "artifact_page_state", "project_chats", "key_labels"):
                 self._db.execute(f"DELETE FROM {table} WHERE instance_id = ? AND profile_id = ?",
                                  (self.instance_id, profile_id))
@@ -1224,10 +1310,134 @@ class Store:
         """A chat's newest ``limit`` messages after ``after_seq``, oldest first."""
         with self._lock:
             rows = self._db.execute(
-                "SELECT * FROM (SELECT * FROM events WHERE instance_id = ? AND profile_id = ? "
+                "SELECT * FROM (SELECT * FROM events WHERE instance_id = ? AND profile_id = ? AND chat_id = ? "
                 "AND event_type = 'chat.message' AND seq > ? ORDER BY seq DESC LIMIT ?) ORDER BY seq",
-                (self.instance_id, chat_key, int(after_seq), int(limit))).fetchall()
+                (self.instance_id, *columns(chat_key), int(after_seq), int(limit))).fetchall()
         return [self._event(r) for r in rows]
+
+    # ---- several chats per agent (docs/multiple-chats.md) -----------------------
+
+    @staticmethod
+    def _chat_row(row: sqlite3.Row) -> dict:
+        return {"key": from_columns(row["profile_id"], row["chat_id"]), "profile_id": row["profile_id"],
+                "chat_id": row["chat_id"], "session_id": row["session_id"],
+                "pending_project_id": row["pending_project_id"], "last_at": row["last_at"]}
+
+    def get_chat(self, chat_key: str) -> Optional[dict]:
+        """``{key, profile_id, chat_id, session_id, pending_project_id, last_at}``."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM chats WHERE instance_id = ? AND profile_id = ? AND chat_id = ?",
+                (self.instance_id, *columns(chat_key))).fetchone()
+        return self._chat_row(row) if row else None
+
+    def list_chats(self, profile_id: Optional[str] = None, limit: Optional[int] = None) -> list[dict]:
+        """One agent's chats or every agent's, the one used last first."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM chats WHERE instance_id = ? AND (? IS NULL OR profile_id = ?)"
+                " ORDER BY last_at DESC, rowid DESC LIMIT ?",
+                (self.instance_id, profile_id, profile_id, -1 if limit is None else int(limit))).fetchall()
+        return [self._chat_row(r) for r in rows]
+
+    def put_chat(self, chat_key: str, session_id: Any = _KEEP, pending_project_id: Any = _KEEP,
+                 last_at: Optional[float] = None) -> None:
+        """Makes the chat or changes what's given (None clears). A conversation given to it is taken from any
+        other chat of the agent. ``last_at`` only goes forward."""
+        with self._lock:
+            self._put_chat(chat_key, session_id, pending_project_id, last_at)
+            self._db.commit()
+
+    def _put_chat(self, chat_key: str, session_id: Any = _KEEP, pending_project_id: Any = _KEEP,
+                  last_at: Optional[float] = None) -> None:
+        profile_id, chat_id = columns(chat_key)
+        where = (self.instance_id, profile_id, chat_id)
+        self._db.execute("INSERT OR IGNORE INTO chats (instance_id, profile_id, chat_id) VALUES (?,?,?)", where)
+        sets, args = ["last_at = MAX(last_at, ?)"], [last_at or 0]
+        if session_id is not _KEEP:
+            sets.append("session_id = ?")
+            args.append(session_id)
+            if session_id:
+                self._db.execute(
+                    "UPDATE chats SET session_id = NULL WHERE instance_id = ? AND profile_id = ? AND chat_id != ?"
+                    " AND session_id = ?", (*where, session_id))
+        if pending_project_id is not _KEEP:
+            sets.append("pending_project_id = ?")
+            args.append(pending_project_id)
+        self._db.execute(f"UPDATE chats SET {', '.join(sets)} WHERE instance_id = ? AND profile_id = ?"
+                         " AND chat_id = ?", (*args, *where))
+
+    def delete_chat(self, chat_key: str) -> None:
+        """An extra chat's row, read marker and settings (not its messages)."""
+        with self._lock:
+            self._db.execute("DELETE FROM chats WHERE instance_id = ? AND profile_id = ? AND chat_id = ?",
+                             (self.instance_id, *columns(chat_key)))
+            for table in ("read_markers", "app_settings"):
+                self._db.execute(f"DELETE FROM {table} WHERE instance_id = ? AND profile_id = ?",
+                                 (self.instance_id, chat_key))
+            self._db.commit()
+
+    def chat_has_messages(self, chat_key: str) -> bool:
+        with self._lock:
+            return self._db.execute(
+                "SELECT 1 FROM events WHERE instance_id = ? AND profile_id = ? AND chat_id = ?"
+                " AND event_type = 'chat.message' LIMIT 1", (self.instance_id, *columns(chat_key))).fetchone() is not None
+
+    def move_session(self, chat_key: str, session_ids: list[str]) -> list[Event]:
+        """Puts the agent's saved messages of these conversations (every id of one) in this chat. Each moved
+        one gets a new change number; returns them, oldest first, to be sent again."""
+        ids = [i for i in session_ids if i]
+        if not ids:
+            return []
+        profile_id, chat_id = columns(chat_key)
+        marks = ",".join("?" for _ in ids)
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM events WHERE instance_id = ? AND profile_id = ? AND chat_id != ?"
+                " AND event_type = 'chat.message'"
+                f" AND json_extract(payload_json, '$.session') IN ({marks}) ORDER BY seq",
+                (self.instance_id, profile_id, chat_id, *ids)).fetchall()
+            moved = []
+            for row in rows:
+                rev = self._next_rev()
+                self._db.execute("UPDATE events SET chat_id = ?, rev = ? WHERE seq = ?", (chat_id, rev, row["seq"]))
+                moved.append(Event(row["seq"], row["instance_id"], profile_id, row["event_type"],
+                                   json.loads(row["payload_json"]), row["created_at"], rev, chat_id))
+            if moved:
+                self._put_chat(chat_key, last_at=_seconds(moved[-1].created_at))
+            self._db.commit()
+        return moved
+
+    def has_untagged(self, profile_id: str) -> bool:
+        """Whether any saved message of the agent names no conversation."""
+        with self._lock:
+            return self._db.execute(
+                "SELECT 1 FROM events WHERE instance_id = ? AND profile_id = ? AND event_type = 'chat.message'"
+                " AND json_extract(payload_json, '$.session') IS NULL LIMIT 1",
+                (self.instance_id, profile_id)).fetchone() is not None
+
+    def tag_untagged(self, profile_id: str, session_at: Callable[[Optional[str]], Optional[str]]) -> int:
+        """Writes ``session_at(created_at)`` into each of the agent's messages that name no conversation (None:
+        left alone). Change numbers stay: phones are already sent the same conversation. Returns how many."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT seq, payload_json, created_at FROM events WHERE instance_id = ? AND profile_id = ?"
+                " AND event_type = 'chat.message' AND json_extract(payload_json, '$.session') IS NULL",
+                (self.instance_id, profile_id)).fetchall()
+            count = 0
+            try:
+                for row in rows:
+                    session = session_at(row["created_at"])
+                    if not session:
+                        continue
+                    self._db.execute("UPDATE events SET payload_json = ? WHERE seq = ?",
+                                     (json.dumps({**json.loads(row["payload_json"]), "session": session}), row["seq"]))
+                    count += 1
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
+        return count
 
     # ---- artifacts (docs/artifacts.md) ----------------------------------------
 
@@ -1377,7 +1587,7 @@ class Store:
     # ---- read markers --------------------------------------------------------
 
     def read_marker(self, profile_id: str) -> int:
-        """Highest seq read in this agent's chat (any of the user's phones)."""
+        """Highest seq read in this chat (a chat key; any of the user's phones)."""
         with self._lock:
             row = self._db.execute(
                 "SELECT last_read_seq FROM read_markers WHERE instance_id = ? AND profile_id = ?",

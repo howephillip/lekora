@@ -42,7 +42,17 @@ struct ChatSettingsView: View {
         return false
     }
 
-    private var settings: ChatSettingsData? { gateway.chatSettings[profileId] }
+    /// Whose chat this is (docs/multiple-chats.md).
+    private var agentId: String { ChatKey.agent(of: profileId) }
+    /// A new chat before its first message: it can't be asked about yet, so only what's the agent's shows.
+    private var isNewChat: Bool { gateway.isNotMadeYet(profileId) }
+    private var settingsKey: String { isNewChat ? agentId : profileId }
+
+    private var settings: ChatSettingsData? {
+        let held = gateway.chatSettings[settingsKey]
+        // What's set in the main chat (its name, its Auto-Approve) isn't the new one's.
+        return isNewChat ? held?.agentsOnly : held
+    }
 
     var body: some View {
         NavigationStack {
@@ -52,13 +62,17 @@ struct ChatSettingsView: View {
                     LKNotice(.info, "Not connected to \(gateway.savedHost?.instanceName ?? "your Hermes instance"). You can change things here once Lekora can reach it.")
                 } else if settings == nil, askedSettings {
                     LKNotice(.warning, "Hermes didn't say how this chat is set up. Pull down to try again.")
+                } else if isNewChat {
+                    LKNotice(.info, "This is a new chat. Its model and other settings can be changed once you've sent a message.")
                 }
                 quickButtons
-                modelCard
-                thisChat
+                if !isNewChat {
+                    modelCard
+                    thisChat
+                }
                 wholeAgent
                 voiceSection
-                fixThisChat
+                if !isNewChat { fixThisChat }
             }
             .navigationTitle("Chat Settings")
             #if os(iOS)
@@ -117,17 +131,17 @@ struct ChatSettingsView: View {
         switch page {
         case .pastChats:
             // Straight to the chat, which is under these settings.
-            PastChatsView(gateway: gateway, profileId: profileId, agentName: agentName,
-                          openCurrent: { dismiss() }, continued: { dismiss() })
+            PastChatsView(gateway: gateway, profileId: agentId, agentName: agentName,
+                          openCurrent: { dismiss() }, continued: { dismiss() }, showLive: { dismiss() })
         case .artifacts: ArtifactsListView(gateway: gateway, profileId: profileId, agentName: agentName)
-        case .cronJobs: SchedulesView(gateway: gateway, profileId: profileId)
-        case .tools: AgentToolsView(gateway: gateway, profileId: profileId, agentName: agentName)
+        case .cronJobs: SchedulesView(gateway: gateway, profileId: agentId)
+        case .tools: AgentToolsView(gateway: gateway, profileId: agentId, agentName: agentName)
         case .backups:
-            BackupModelsView(gateway: gateway, profileId: profileId, agentName: agentName, known: backups) {
+            BackupModelsView(gateway: gateway, profileId: agentId, agentName: agentName, known: backups) {
                 backups = $0
                 backupsFailed = false
             }
-        case .directVoice: DirectVoiceView(gateway: gateway, profileId: profileId, agentName: agentName)
+        case .directVoice: DirectVoiceView(gateway: gateway, profileId: agentId, agentName: agentName)
         case .iphoneVoice:
             LKVoicePicker(selected: voice.voice, rate: voice.rate, toast: $toast) { picked in
                 var updated = voice
@@ -137,7 +151,7 @@ struct ChatSettingsView: View {
                     throw error  // the tick goes back too
                 }
             }
-        case .voiceOptions: VoiceOptionsView(gateway: gateway, profileId: profileId, agentName: agentName)
+        case .voiceOptions: VoiceOptionsView(gateway: gateway, profileId: agentId, agentName: agentName)
         }
     }
 
@@ -148,7 +162,7 @@ struct ChatSettingsView: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: LK.Spacing.sm))
             : AnyLayout(HStackLayout(alignment: .center, spacing: 14))
         return layout {
-            LKAgentAvatar(id: profileId, palette: gateway.avatarPalettes[profileId], size: 64)
+            LKAgentAvatar(id: agentId, palette: gateway.avatarPalettes[agentId], size: 64)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(agentName).font(.title.weight(.bold))
@@ -168,7 +182,7 @@ struct ChatSettingsView: View {
                 }
                 .buttonStyle(.plain)
                 .padding(.vertical, -13)
-                .disabled(!isConnected || settings == nil)
+                .disabled(!isConnected || settings == nil || isNewChat)
                 .accessibilityLabel("Chat name, \(chatName)")
                 .accessibilityHint("Renames it")
                 if settings?.runsWithoutAsking == true { LKAutoApproveBadge().padding(.top, 4) }
@@ -180,8 +194,9 @@ struct ChatSettingsView: View {
     }
 
     private var chatName: String {
+        if isNewChat { return "New chat" }
         guard let settings else { return askedSettings || !isConnected ? "Chat name unknown" : "…" }
-        return settings.title.flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled chat"
+        return settings.title.flatMap { $0.isEmpty ? nil : $0 } ?? (isNewChat ? "New chat" : "Untitled chat")
     }
 
     private var quickButtons: some View {
@@ -430,7 +445,7 @@ struct ChatSettingsView: View {
     }
 
     private func loadChat() async {
-        await gateway.loadSettings(for: profileId)
+        await gateway.loadSettings(for: settingsKey)
         if !Task.isCancelled { askedSettings = true }
     }
 
@@ -466,7 +481,7 @@ struct ChatSettingsView: View {
 
     private func change(_ key: String, _ value: SettingValue) {
         Task {
-            do { try await gateway.changeSetting(key, to: value, in: profileId) }
+            do { try await gateway.changeSetting(key, to: value, in: settingsKey) }
             catch { say(ChatSettingsWords.couldNotChange(error)) }
         }
     }
@@ -482,6 +497,8 @@ struct ChatSettingsView: View {
 
     private func act(_ action: String, stoppingWork: Bool = false) {
         guard busy == nil else { return }
+        // Beside the others, at once: nothing stops (docs/multiple-chats.md).
+        if action == "new", gateway.newChat(with: agentId) != nil { return dismiss() }
         busy = action
         Task {
             defer { busy = nil }

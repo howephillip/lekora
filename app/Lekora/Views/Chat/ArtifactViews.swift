@@ -435,6 +435,8 @@ struct ArtifactViewer: View {
     var title: String = "Artifact"
     /// Something was sent to the agent (it answers in its Lekora chat), for a page that isn't that chat.
     var sent: (() -> Void)?
+    /// The chat requests about it go to, asked for as one is sent (nil: `profileId`'s).
+    var chatForRequests: (() async throws -> String)?
 
     @Environment(\.dismiss) private var dismiss
     @StateObject private var web = ArtifactWebController(reportsErrors: true)
@@ -527,7 +529,11 @@ struct ArtifactViewer: View {
             .sheet(isPresented: $asking) {
                 if let detail {
                     AskToChangeSheet(title: detail.title, agentName: agentName, request: $request) { request in
-                        await gateway.sendMessage(request, about: detail.card, to: profileId)
+                        guard let chat = await requestChat() else {
+                            self.request = request  // kept, to try again
+                            return
+                        }
+                        await gateway.sendMessage(request, about: detail.card, to: chat)
                         sent?()
                         dismiss()  // back to the chat, where the agent answers
                     }
@@ -552,9 +558,10 @@ struct ArtifactViewer: View {
                 if let detail {
                     ReviewSheet(title: detail.title, agentName: agentName, newest: detail.version, comments: $comments,
                                 note: $reviewNote) {
+                        guard let chat = await requestChat() else { return }  // the comments are kept
                         let drafts = comments
                         await gateway.sendMessage(ArtifactWords.reviewNote(reviewNote, on: drafts), about: detail.card,
-                                                  review: drafts.map(\.comment), to: profileId)
+                                                  review: drafts.map(\.comment), to: chat)
                         sent?()
                         comments = []
                         reviewNote = ""
@@ -657,7 +664,8 @@ struct ArtifactViewer: View {
                     Text(error).font(.system(.caption, design: .monospaced)).lineLimit(3).foregroundStyle(.secondary)
                     LKPillButton("Ask \(agentName) to Fix", filled: true) {
                         Task {
-                            await gateway.sendMessage("The artifact shows this error:\n\(error)\nPlease fix it.", about: detail.card, to: profileId)
+                            guard let chat = await requestChat() else { return }
+                            await gateway.sendMessage("The artifact shows this error:\n\(error)\nPlease fix it.", about: detail.card, to: chat)
                             sent?()
                             dismiss()
                         }
@@ -1012,6 +1020,16 @@ struct ArtifactViewer: View {
     }
 
     private func show(_ text: String) { toast = LKToast(text: text) }
+
+    /// Nil: there's no chat to send it to just now, and it's been said.
+    private func requestChat() async -> String? {
+        guard let chatForRequests else { return profileId }
+        do { return try await chatForRequests() }
+        catch {
+            show((error as? HostError)?.reason ?? "Couldn't open a chat for it: \(error.localizedDescription)")
+            return nil
+        }
+    }
 }
 
 private extension View {

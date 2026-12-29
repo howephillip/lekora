@@ -80,14 +80,15 @@ class HermesLive:
         return json.loads(raw) if raw else {}
 
 
-def chat_history(store: Any, profile_id: str) -> list:
-    """The chat's latest messages, as GPT-Live's starting context (up to 20, about 12,000 characters)."""
+def chat_history(store: Any, chat_key: str) -> list:
+    """The chat's latest messages, as GPT-Live's starting context (up to 20, about 12,000 characters).
+    A call belongs to the chat it was started in (docs/multiple-chats.md)."""
     try:
-        events = store.recent_messages(HISTORY_MESSAGES * 2)
+        events, _ = store.messages_before(chat_key, None, HISTORY_MESSAGES * 2)
     except Exception:
         return []
     out, used = [], 0
-    for event in reversed([e for e in events if e.profile_id == profile_id]):
+    for event in reversed(events):
         role = event.payload.get("role")
         text = " ".join(str(event.payload.get("text") or "").split())
         if role not in ("user", "assistant") or not text:

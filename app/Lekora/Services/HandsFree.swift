@@ -436,7 +436,7 @@ public final class HandsFreeSession: ObservableObject {
 
     let gateway: GatewayClient
     /// Whose call it is: words go there, whatever chat is open by the time they're sent.
-    private let chat: String
+    let chat: String
     let speaker = ReplySpeaker()
     private let microphone = HandsFreeMicrophone()
     private var transcriber = LiveTranscriber()

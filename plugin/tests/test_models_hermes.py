@@ -30,7 +30,11 @@ class Phone:
     """The gateway side Prompts writes to."""
 
     def __init__(self):
-        self.lines, self.cards = [], []
+        self.lines, self.cards, self.chats = [], [], []
+        self.store = SimpleNamespace(
+            events_for_chat=lambda chat: [SimpleNamespace(payload={"card": c})
+                                          for c, asked_in in zip(self.cards, self.chats) if asked_in == chat],
+            get_event=lambda seq: SimpleNamespace(chat=self.chats[seq - 1]))
 
     def phone_key(self, chat_id):
         return chat_id
@@ -40,6 +44,7 @@ class Phone:
 
     async def publish_card(self, chat_id, role, text, card):
         self.cards.append(card)
+        self.chats.append(chat_id)
         return len(self.cards)
 
     async def update_card(self, seq, card):

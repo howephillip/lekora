@@ -1,7 +1,7 @@
 """Status Updates: how many of Hermes' own notices a chat shows (spec: docs/status-updates.md).
 
-Each chat (an agent's, or a group's ``group:<id>``) has one setting, kept in the plugin's store
-(``app_settings``) so every phone and a new phone get it (rule 3):
+Each chat (a chat key, ``threads.py``) has one setting, kept in the plugin's store (``app_settings``)
+so every phone and a new phone get it (rule 3); a chat without its own follows its agent's main chat:
 
 - ``minimal`` (the default): only notices that matter to the user (failures, and anything that
   needs their decision) show; board pings, memory recalls, busy and restart lines are hidden.
@@ -17,6 +17,7 @@ import logging
 from typing import Any, Iterable
 
 from . import notices
+from .threads import agent_of
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +41,8 @@ class StatusUpdatesError(Exception):
 
 def get(store: Any, chat_key: str) -> str:
     value = store.get_app_setting(chat_key, KEY)
+    if value not in VALUES and agent_of(chat_key) != chat_key:
+        value = store.get_app_setting(agent_of(chat_key), KEY)  # a chat without its own follows the main one
     return value if value in VALUES else DEFAULT
 
 

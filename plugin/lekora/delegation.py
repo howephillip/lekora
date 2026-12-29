@@ -13,6 +13,7 @@ way Hermes already delivers them. Nothing here imports Hermes (``hermes_delegati
 from __future__ import annotations
 
 import asyncio
+import inspect
 import datetime
 import logging
 import time
@@ -40,7 +41,7 @@ JOIN_SECONDS = 120  # handoffs this close together from one chat share a card
 Publish = Callable[[str, str, dict], Awaitable[int]]  # (profile_id, text, delegation) -> seq
 Update = Callable[[int, str, dict], Awaitable[None]]  # (seq, text, delegation)
 Interrupt = Callable[[str], bool]  # sub-agent id -> stopped?
-ChatFor = Callable[[Optional[str], Optional[str]], Optional[str]]  # (session id, created by) -> chat
+ChatFor = Callable[[Optional[str], Optional[str]], Any]  # (session id, created by) -> chat, or awaitable
 
 
 def _iso(ts: float) -> str:
@@ -198,6 +199,8 @@ class Delegations:
                     new.append((row, None, creator))
                 elif not creator:
                     chat = self._chat_for(row.get("session_id"), row.get("created_by"))
+                    if inspect.isawaitable(chat):
+                        chat = await chat
                     if chat:
                         new.append((row, chat, None))
             if new:
@@ -350,7 +353,7 @@ class Delegations:
         kept = 0
         for ev in self._store.working_helper_cards():
             card = ev.payload.get("delegation") or {}
-            tree = Tree(ev.profile_id, f"resumed-{ev.seq}", seq=ev.seq)
+            tree = Tree(ev.chat, f"resumed-{ev.seq}", seq=ev.seq)  # the chat it's in, not just the agent
             for h in card.get("helpers") or []:
                 helper = Helper.from_wire(h, self._clock())
                 if not helper.task and helper.status not in ENDED:

@@ -432,3 +432,28 @@ def test_rename_goes_through_the_gateways_own_session_store(tmp_path, monkeypatc
     assert r.get("default", "s_desk")["title"] == "Lake golf", "the read-only side sees it"
     owner.close()
     r.close()
+
+
+def test_an_agents_other_chats_and_one_opened_from_another_app(tmp_path, monkeypatch):
+    """Several chats per agent (docs/multiple-chats.md): each chat's conversations are the agent's own, a
+    group's aren't, and a desktop one that Hermes' switch_session moved to a chat still says where it began."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    seed(tmp_path)
+    from hermes_state import SessionDB
+    main = "agent:main:lekora:dm:default"
+    other, group = f"{main}.c-{'a' * 32}", "agent:main:lekora:dm:g.x.default"
+    db = SessionDB(db_path=tmp_path / "state.db")
+    for sid, key in (("s_other", other), ("s_group", group)):
+        db.create_session(sid, source="lekora")
+        db.record_gateway_session_peer(sid, source="lekora", session_key=key)
+        db.append_message(sid, "user", "hello there", platform_message_id=sid)
+    # What switch_session records when a past conversation becomes a chat (chat.open).
+    db.record_gateway_session_peer("s_desk", source="lekora", session_key=f"{main}.c-{'b' * 32}")
+    db.close()
+    r = HermesRecords(lambda profile_id: tmp_path, lekora_key=lambda profile_id: main)
+    mine = {row["session_id"] for row in r.list("default", include_automated=False, limit=10) if not row.get("skip")}
+    assert mine == {"s_desk", "s_lk", "s_other"}
+    assert r.get("default", "s_group") is None
+    desk = r.get("default", "s_desk")
+    assert desk["source"] == "lekora" and desk["origin"] == "desktop"
+    r.close()

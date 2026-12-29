@@ -41,7 +41,10 @@ struct HandsFreeView: View {
         _session = StateObject(wrappedValue: HandsFreeSession(gateway: gateway))
     }
 
-    private var profileId: String { gateway.activeProfileId }
+    /// The chat the call was started in, for the whole call, whatever becomes the open one meanwhile.
+    private var profileId: String { session.chat }
+    /// A live voice was chosen, but this chat isn't made yet: said on the screen.
+    @State private var liveWaits = false
     private var voice: AgentVoiceSettings { gateway.voiceSettings[profileId] ?? .standard }
     private var isConnected: Bool {
         if case .connected = gateway.state { return true }
@@ -59,16 +62,26 @@ struct HandsFreeView: View {
     }
 
     var body: some View {
-        LKCallScreen(agentId: profileId, agentName: agentName, palette: gateway.avatarPalettes[profileId],
+        LKCallScreen(agentId: ChatKey.agent(of: profileId), agentName: agentName,
+                     palette: gateway.avatarPalettes[ChatKey.agent(of: profileId)],
                      state: callState, level: level, muted: isMuted, prompt: prompt,
                      promptActions: prompt.map { gateway.promptActions(for: $0, in: profileId) } ?? .none,
                      mute: { if let live { live.muted.toggle() } else { session.muted.toggle() } },
                      end: { dismiss() }, callAgain: callAgain) {
-            LKCallControls(engines: engines, engine: engine,
-                           style: gateway.hermesVoice[profileId]?.available == true ? voice.style : nil,
-                           callModel: callModel.map { $0.model ?? "" }, pickEngine: switchTo, pickStyle: setStyle,
-                           pickModel: { choosingModel = true })
-                .equatable()
+            VStack(spacing: LK.Spacing.sm) {
+                if liveWaits {
+                    Text("A new chat starts with \(agentName)'s own voice. Live voice works once you've said something here.")
+                        .font(LK.Typography.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                LKCallControls(engines: engines, engine: engine,
+                               style: gateway.hermesVoice[profileId]?.available == true ? voice.style : nil,
+                               callModel: callModel.map { $0.model ?? "" }, pickEngine: switchTo, pickStyle: setStyle,
+                               pickModel: { choosingModel = true })
+                    .equatable()
+            }
         }
         // The approval or question the agent waits on, if any: at once when the chat changes, and each second
         // for one whose time runs out.
@@ -145,6 +158,9 @@ struct HandsFreeView: View {
 
     private func begin(_ id: String) async {
         guard presence.open else { return }
+        // A live voice needs a chat that's made: a new one's first words make it, with the agent's own voice.
+        liveWaits = id != "agent" && gateway.isNotMadeYet(profileId)
+        let id = liveWaits ? "agent" : id
         engine = id
         restarting = false
         if id == "agent" {

@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Optional
 
 from .store import Store
+from .threads import agent_of
 
 MAX_FILE_BYTES = 100 * 1024 * 1024   # owner's decision 2026-11-10
 MAX_FILES_PER_MESSAGE = 10
@@ -81,9 +82,11 @@ class FileStore:
         return self._folder(row) / (safe_name(row["name"]) + ".part")
 
     def ready(self, file_id: str, profile_id: Optional[str] = None) -> dict:
-        """A complete file (of this agent, when given), or FileError."""
+        """A complete file (of this agent, when given), or FileError. Files belong to the agent: here and below a
+        chat's key (docs/multiple-chats.md) counts as its agent."""
         row = self.store.get_file(str(file_id or ""))
-        if row is None or row["status"] != "ready" or (profile_id is not None and row["profile_id"] != profile_id):
+        if row is None or row["status"] != "ready" or (
+                profile_id is not None and row["profile_id"] != agent_of(profile_id)):
             raise FileError("UNKNOWN_FILE", "That file isn't here")
         return row
 
@@ -104,7 +107,7 @@ class FileStore:
         name = safe_name(name)
         file_id = "f_" + uuid.uuid4().hex
         copied = isinstance(copy_of, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", copy_of)
-        self.store.add_file(file_id, profile_id, name, guess_mime(name, mime), size,
+        self.store.add_file(file_id, agent_of(profile_id), name, guess_mime(name, mime), size,
                             origin=f"copy:{copy_of}" if copied else "user", status="uploading")
         row = self.store.get_file(file_id)
         assert row is not None
@@ -117,7 +120,7 @@ class FileStore:
 
     def _uploading(self, file_id: str, profile_id: str) -> dict:
         row = self.store.get_file(str(file_id or ""))
-        if row is None or row["profile_id"] != profile_id or row["status"] != "uploading":
+        if row is None or row["profile_id"] != agent_of(profile_id) or row["status"] != "uploading":
             raise FileError("UNKNOWN_FILE", "That upload isn't here; start again")
         return row
 
@@ -180,7 +183,8 @@ class FileStore:
             raise FileError("FILE_TOO_LARGE", "Files can be up to 100 MB")
         name = safe_name(name or source.name)
         file_id = "f_" + uuid.uuid4().hex
-        self.store.add_file(file_id, profile_id, name, guess_mime(name, mime), size, origin="agent", status="uploading")
+        self.store.add_file(file_id, agent_of(profile_id), name, guess_mime(name, mime), size, origin="agent",
+                            status="uploading")
         row = self.store.get_file(file_id)
         assert row is not None
         self._folder(row).mkdir(parents=True, exist_ok=True)

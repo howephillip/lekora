@@ -1,6 +1,8 @@
 import asyncio
 import json
+import threading
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from conftest import peer_fingerprint, pinned_client_ssl
@@ -128,3 +130,56 @@ async def test_agent_management_off_when_owner_pins_the_list(tmp_path):
         assert b.gateway._profile_admin is not None
     finally:
         await a.stop(); await b.stop()
+
+
+class _Chats:
+    """A chat registry whose saved conversation Hermes can or can't be put back on."""
+
+    def __init__(self, reopens):
+        self.reopens = reopens
+
+    def get(self, key):
+        return SimpleNamespace(session_id="sess-1")
+
+    async def ready(self, key):
+        if self.reopens is None:
+            raise OSError("Hermes can't make the chat's conversation")
+        return "sess-1" if self.reopens else None
+
+
+def _service_with(**gateway):
+    service = object.__new__(LekoraService)
+    service.gateway = SimpleNamespace(groups=None, **gateway)
+    return service
+
+
+@pytest.mark.parametrize("reopens", [False, None])
+async def test_a_command_is_not_sent_to_a_chat_hermes_cannot_put_back(reopens):
+    service = _service_with(threads=_Chats(reopens))
+    with pytest.raises((RuntimeError, OSError)):
+        await service._ready_chat("assistant", "/model x")
+
+
+async def test_commands_go_on_when_the_chat_is_fine_or_they_leave_it():
+    await _service_with(threads=_Chats(True))._ready_chat("assistant", "/model x")
+    for command in ("/new", "/resume sess-2"):
+        await _service_with(threads=_Chats(False))._ready_chat("assistant", command)
+
+
+async def test_a_handed_off_tasks_chat_is_searched_off_the_event_loop():
+    read = []
+
+    class Sessions:
+        def current(self, key):
+            return None
+
+        def _keys(self, profile_id):
+            return [profile_id, "assistant.c-1"]
+
+        def _sessions(self, key):
+            read.append(threading.get_ident())
+            return {"sessions": [{"id": "old"}] if key == "assistant.c-1" else []}
+
+    service = _service_with(threads=None, chats=Sessions(), _profiles=lambda: [{"profile_id": "assistant"}])
+    assert await service._delegating_chat("old", "assistant") == "assistant.c-1"
+    assert read and threading.get_ident() not in read

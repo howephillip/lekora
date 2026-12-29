@@ -4,7 +4,9 @@ Hermes' multiplexing gateway only runs a message as a named profile when its own
 trusted routing table (``runner.config.profile_routes``) says so; a profile name
 stamped by an adapter is refused ("profile_mismatch") by design. So the single
 Lekora adapter installs one route per named profile, ``lekora chat <name> ->
-profile <name>``, into the RUNNING gateway's in-memory table. Nothing is written
+profile <name>``, into the RUNNING gateway's in-memory table. The agent's other
+chats (``<name>.c-<uid>``, docs/multiple-chats.md) need no route of their own:
+they name ``<name>`` as their parent, which the same route matches. Nothing is written
 to the user's Hermes config, and the table is refreshed whenever the profile
 list is read (every phone connect and message), so new profiles work without a
 restart. ``default`` needs no route: it owns the adapter.

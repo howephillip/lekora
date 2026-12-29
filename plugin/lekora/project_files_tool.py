@@ -20,6 +20,7 @@ from typing import Any, Optional
 
 from .groups import CHAT_PREFIX
 from .hermes_files import TEXT_EXTENSIONS
+from .threads import agent_of, is_extra
 
 log = logging.getLogger(__name__)
 
@@ -77,10 +78,10 @@ def run_tool(args: dict, *, platform: str, chat_id: str, gateway: Any) -> str:
 
 
 def project_files(args: dict, chat_id: str, projects: Any) -> str:
-    """The list, or one file, of the project that ``chat_id``'s current chat is in. Blocks."""
+    """The list, or one file, of the project that the chat ``chat_id`` (its key) is in. Blocks."""
     # A group member's chat is "g.<group>.<agent>": groups are in no project, and the agent's own
     # chat's project must not show there.
-    if chat_id.startswith(CHAT_PREFIX):
+    if chat_id.startswith(CHAT_PREFIX) and not is_extra(chat_id):  # (an agent may be called "g")
         return _no("Group chats aren't in projects, so there are no project files here")
     if projects is None:
         return _no("Projects aren't available on this Lekora")
@@ -139,7 +140,7 @@ def _entry(item: tuple, chat_id: str) -> dict:
     id_, name, is_document, record = item
     if is_document:
         return {"title": name, "artifact_id": id_, "kind": record.get("kind"), "by": record.get("profile_id"),
-                "yours": record.get("profile_id") == chat_id}
+                "yours": record.get("profile_id") == agent_of(chat_id)}
     return {"name": name, "file_id": id_, "size": record.get("size"), "mime": record.get("mime"),
             "from": "added by the user" if record.get("added") else "sent in a chat", "path": record.get("path")}
 
@@ -210,7 +211,7 @@ def _read_document(project: str, d: dict, chat_id: str, projects: Any, offset: i
     if offset and offset >= len(raw):
         return _past_end(got["title"], offset, len(raw))
     out = {"project": project, "title": got["title"], "artifact_id": d["artifact_id"], "kind": got.get("kind"),
-           "version": got.get("version"), "by": d.get("profile_id"), "yours": d.get("profile_id") == chat_id,
+           "version": got.get("version"), "by": d.get("profile_id"), "yours": d.get("profile_id") == agent_of(chat_id),
            **_part(raw[offset:offset + PART + 1], offset, len(raw))}
     if not out["yours"]:
         note = "Another agent made this document: you can read it but not change it"

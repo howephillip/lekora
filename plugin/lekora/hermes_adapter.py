@@ -5,8 +5,11 @@ and its IRC reference adapter. It only imports Hermes modules, so it loads
 inside Hermes and is NOT exercised by the fake-Hermes unit tests. It must be
 verified in the real-Hermes pass before this feature counts as done.
 
-Mapping: each Lekora profile is a real Hermes profile, and one Hermes chat
-(``chat_id == profile_id == profile name``). One Hermes gateway serves every
+Mapping: each Lekora profile is a real Hermes profile. Its main chat is the Hermes
+chat ``chat_id == profile name``; every other chat of it has its own ``chat_id``
+(``<profile>.c-<uid>``, parent ``<profile>``; ``threads.py``, docs/multiple-chats.md),
+so Hermes keeps a conversation for each. A ``chat_id`` below is always such a chat
+key, and whatever is said about a chat goes back under it. One Hermes gateway serves every
 profile; ``hermes_routes.ProfileRouter`` keeps an in-memory route per named
 profile so Hermes runs each chat as its profile, and replies come back through
 ``send(chat_id=profile)``. No Hermes config is written. Every profile is equal. Paired devices are authenticated by Lekora itself, so
@@ -16,6 +19,8 @@ the platform is registered ``trusted_inbound`` (no second allow-list/pairing).
 from __future__ import annotations
 
 import asyncio
+import collections
+import dataclasses
 import datetime
 import functools
 import inspect
@@ -30,12 +35,12 @@ from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 
 from . import hermes_logins, hermes_streaming
-from . import project_files_tool
+from . import project_files_tool, threads
 from .agent_bridge import SKILL_CATEGORY, SKILL_NAME, AgentBridge, ensure_skill, install_command
 from .heard import unheard_note
 from .hermes_files import TOOL_NAME, TOOL_SCHEMA, TOOLSET, inbound_media, send_file_async, send_file_tool
 from .hermes_routes import DEFAULT_PROFILE_ID, ProfileRouter, check_routed
-from .prompts import CARD_MESSAGE_PREFIX, Resolvers
+from .prompts import CARD_MESSAGE_PREFIX, MODEL_PICKER_PREFIX, Resolvers
 from .streaming import LiveReplies
 from .plugin import LekoraAlreadyRunning, LekoraConfig, LekoraService, UnsupportedHermesVersion
 from . import profiles as _profiles
@@ -44,6 +49,26 @@ from .profiles import named_profile_in_scope
 logger = logging.getLogger(__name__)
 
 PLATFORM_NAME = "lekora"
+# While another app's turn runs in a chat's conversation, the message waits and is offered again this often.
+CLAIM_EVERY = 2.0
+# Messages still waiting when Hermes stops, in Lekora's store: handed over at the next start.
+WAITING_META = "waiting_messages"
+STOPPED_WAITING = "Stopped waiting. What was waiting wasn't given to the agent."
+OTHER_APP_GOES_ON = " The reply running in the other app keeps going."
+NOT_HANDED_OVER = "A waiting message couldn't be given to the agent. Please send it again."
+
+
+@dataclasses.dataclass
+class _Held:
+    """A message on its way to Hermes. ``said``: what ``deliver_to_agent`` was given, saved while it waits;
+    ``event``: what Hermes gets (None: read back from the store, built when its turn comes)."""
+    said: dict
+    event: Optional[MessageEvent] = None
+    saved: bool = False
+
+
+def _is_stop(said: dict) -> bool:
+    return not said.get("files") and str(said.get("text") or "").split()[:1] == ["/stop"]
 
 
 @functools.lru_cache(maxsize=1)
@@ -277,6 +302,11 @@ class LekoraAdapter(BasePlatformAdapter):
             lambda: self._service.gateway if self._service is not None else None,
             cursor=lambda: hermes_streaming.cursor_of(self.gateway_runner))
         self._unheard: dict[str, str] = {}  # by Hermes chat: a note waiting for the turn it goes with
+        self._lanes: Optional[Any] = None  # Hermes' side of several chats per agent (hermes_lanes.py)
+        # By chat: the messages not yet with Hermes, in the order they came, and the task handing them over.
+        self._waiting: dict[str, collections.deque[_Held]] = {}
+        self._drains: dict[str, asyncio.Task] = {}
+        self._stopping = False
         # A copy started inside another agent's profile stays idle (see connect), so it
         # must not become that agent's home channel either: its job output would be lost.
         if named_profile_in_scope(getattr(self, "_owner_profile", None)) is None:
@@ -287,19 +317,33 @@ class LekoraAdapter(BasePlatformAdapter):
         return getattr(gateway, "groups", None) if gateway is not None else None
 
     def _agent_of(self, chat_id: str) -> str:
-        """The profile a Lekora chat belongs to: itself, or a group member's (docs/group-chats.md)."""
+        """The profile a Lekora chat belongs to: its main chat's, another of its chats'
+        (docs/multiple-chats.md) or a group member's (docs/group-chats.md)."""
+        member = self._group_member(chat_id)
+        return member if member else threads.agent_of(chat_id)
+
+    def _group_member(self, chat_id: str) -> Optional[str]:
+        """The profile, when this Hermes chat is a member's chat of a group."""
         groups = self._groups()
         parsed = groups.parse_chat(chat_id) if groups is not None else None
-        return parsed[1] if parsed else chat_id
+        return parsed[1] if parsed else None
+
+    def _registry(self) -> Optional[threads.ChatRegistry]:
+        """Which conversation each chat is on; None when there's one chat per agent."""
+        gateway = self._service.gateway if self._service is not None else None
+        return getattr(gateway, "threads", None) if gateway is not None else None
+
+    def _source(self, chat_id: str):
+        """Who Hermes sees for a chat (``threads.source_fields``); the sender is always the user."""
+        return self.build_source(**threads.source_fields(chat_id), user_id="lekora-owner",
+                                 user_name=self._user_name())
 
     def _hermes_analytics(self):
         """Hermes' usage records and account checks (docs/analytics.md); None without them."""
         try:
             from hermes_state import SessionDB  # noqa: F401
             from .hermes_analytics import HermesAnalytics
-            from .profiles import profile_home
-            root = Path(self._cfg.hermes_root) if self._cfg.hermes_root else None
-            return HermesAnalytics(lambda profile_id: profile_home(profile_id, root))
+            return HermesAnalytics(self._profile_home)
         except Exception:
             logger.info("Lekora: this Hermes can't be read for usage; Analytics is unavailable")
             return None
@@ -310,7 +354,7 @@ class LekoraAdapter(BasePlatformAdapter):
             from tools import voice_live  # noqa: F401
             from .hermes_live import HermesLive
             names = lambda pid: next((p.get("name") or pid for p in self._cfg.current_profiles()  # noqa: E731
-                                      if p["profile_id"] == pid), pid)
+                                      if p["profile_id"] == self._agent_of(pid)), self._agent_of(pid))
             return HermesLive(self._profile_home, names)
         except Exception:
             logger.info("Lekora: this Hermes has no live voice support")
@@ -357,6 +401,19 @@ class LekoraAdapter(BasePlatformAdapter):
         except Exception:
             logger.info("Lekora: saved logins' sign-in pages won't be checked on this Hermes")
             return None
+
+    def _hermes_lanes(self):
+        """Hermes' side of several chats per agent (docs/multiple-chats.md); None on a Hermes without the
+        session authority it needs, and then each agent has one chat, as before."""
+        try:
+            from gateway.session_authorities import authority_for_home  # noqa: F401
+            from gateway.session_contract import SessionRef  # noqa: F401
+            from hermes_state_runtime import list_session_admissions  # noqa: F401
+            from .hermes_lanes import HermesLanes
+        except Exception:
+            logger.info("Lekora: this Hermes can't keep several chats per agent; each agent has one")
+            return None
+        return HermesLanes(lambda: self.gateway_runner, self.build_source, self._profile_home, self._user_name)
 
     def group_chats_changed(self) -> None:
         """Groups changed: their members' chats get (or lose) their in-memory routes."""
@@ -427,18 +484,12 @@ class LekoraAdapter(BasePlatformAdapter):
     def _commands_for(self, profile_id: str) -> list[dict]:
         """The slash commands this agent can use, from Hermes' own lists (in its profile)."""
         from .hermes_commands import list_commands
-        from .profiles import profile_home
-        root = Path(self._cfg.hermes_root) if self._cfg.hermes_root else None
-        return list_commands(profile_home(profile_id, root))
+        return list_commands(self._profile_home(profile_id))
 
-    def _settings_for(self, profile_id: str) -> dict:
+    def _settings_for(self, chat_id: str) -> dict:
         """A chat's current settings, read from Hermes (docs/chat-settings.md)."""
         from .hermes_settings import read_settings
-        from .profiles import profile_home
-        source = self.build_source(chat_id=profile_id, chat_name=profile_id, chat_type="dm",
-                                   user_id="lekora-owner", user_name=self._user_name())
-        root = Path(self._cfg.hermes_root) if self._cfg.hermes_root else None
-        return read_settings(self.gateway_runner, source, profile_home(self._agent_of(profile_id), root))
+        return read_settings(self.gateway_runner, self._source(chat_id), self._profile_home(chat_id))
 
     def _user_name(self) -> str:
         """Who the agents are talking to: the name chosen in the app (docs/your-name.md).
@@ -448,9 +499,10 @@ class LekoraAdapter(BasePlatformAdapter):
         return store.user_name_for_agents() if store is not None else DEFAULT_USER_NAME
 
     def _profile_home(self, profile_id: str) -> Path:
+        """An agent's Hermes folder; any of its chats' keys does too."""
         from .profiles import profile_home
         root = Path(self._cfg.hermes_root) if self._cfg.hermes_root else None
-        return profile_home(profile_id, root)
+        return profile_home(self._agent_of(profile_id), root)
 
     def _hermes_voice_for(self, profile_id: str) -> dict:
         """Which voice this agent's Hermes settings use and whether Hermes can speak with it
@@ -511,17 +563,15 @@ class LekoraAdapter(BasePlatformAdapter):
             return holder["rate"], rest()
         return f"Hermes ({provider})", speak
 
-    def _session_key_for(self, profile_id: str) -> Optional[str]:
-        """Hermes' routing key for this agent's Lekora chat (its conversations hang off it)."""
+    def _session_key_for(self, chat_id: str) -> Optional[str]:
+        """Hermes' routing key for a Lekora chat (its conversations hang off it)."""
         runner = self.gateway_runner
         if runner is None:
             return None
-        source = self.build_source(chat_id=profile_id, chat_name=profile_id, chat_type="dm",
-                                   user_id="lekora-owner", user_name=self._user_name())
-        source = runner._normalize_source_for_session_key(source)
+        source = runner._normalize_source_for_session_key(self._source(chat_id))
         return runner._session_key_for_source(source)
 
-    def _sync_chat_origin(self, profile_id: str) -> bool:
+    def _sync_chat_origin(self, chat_id: str) -> bool:
         """Hermes saves who sent a chat's first message as the chat's origin and keeps it through
         every New Chat. It hands finished background work (sub-agents, processes) back to the agent
         only when that origin matches the sender of the user's messages, so an origin saved before
@@ -529,7 +579,7 @@ class LekoraAdapter(BasePlatformAdapter):
         carry) made every such result bounce (docs/delegation.md). Keep the origin in step with
         what Lekora sends. Hermes internals: re-check on upgrades."""
         runner = self.gateway_runner
-        key = self._session_key_for(profile_id)
+        key = self._session_key_for(chat_id)
         store = getattr(runner, "session_store", None) if runner is not None else None
         if not key or store is None:
             return False
@@ -538,7 +588,7 @@ class LekoraAdapter(BasePlatformAdapter):
             origin = getattr(entry, "origin", None)
             name = self._user_name()
             # A named agent's messages carry its profile (its route); the default agent's carry none.
-            agent = self._agent_of(profile_id)
+            agent = self._agent_of(chat_id)
             profile = None if agent == DEFAULT_PROFILE_ID else agent
             if origin is None or (getattr(origin, "user_name", None) == name
                                   and getattr(origin, "profile", None) == profile):
@@ -547,16 +597,32 @@ class LekoraAdapter(BasePlatformAdapter):
                 origin.user_name = name
                 origin.profile = profile
             store._save_entry(key)
-            logger.info("Lekora: %s's chat now carries the user's name, so finished work can reach it", profile_id)
+            logger.info("Lekora: %s now carries the user's name, so finished work can reach it", chat_id)
             return True
         except Exception:
-            logger.debug("Lekora: couldn't update %s's chat origin", profile_id, exc_info=True)
+            logger.debug("Lekora: couldn't update %s's chat origin", chat_id, exc_info=True)
             return False
 
     def sync_chat_origins(self) -> None:
-        """Every agent's chat (at start, and when the user's name changes)."""
+        """Every chat of every agent (at start, and when the user's name changes)."""
+        registry = self._registry()
         for profile in self.offered_profiles():
-            self._sync_chat_origin(profile["profile_id"])
+            agent = profile["profile_id"]
+            others = [c.key for c in registry.list(agent) if c.key != agent] if registry is not None else []
+            for chat_id in [agent, *others]:
+                self._sync_chat_origin(chat_id)
+
+    def _remember_conversation(self, chat_id: str) -> None:
+        """After a turn: the conversation the chat is on now (compaction and /new move it), so it can
+        be put back on it should Hermes drop the route (``threads.ChatRegistry``)."""
+        registry = self._registry()
+        if registry is None or self._group_member(chat_id) or not registry.is_known(chat_id):
+            return
+        session_id = self._current_session_for(chat_id)
+        other = registry.remember(chat_id, session_id) if session_id else None
+        if other is not None:
+            logger.warning("Lekora: %s and %s are on one Hermes conversation; only one of them gets replies",
+                           chat_id, other)
 
     def _current_session_for(self, profile_id: str) -> Optional[str]:
         """The Hermes conversation this chat is on now (in memory; docs/chats.md). Read only."""
@@ -666,8 +732,8 @@ class LekoraAdapter(BasePlatformAdapter):
                 remove(session_id)
         return HermesRecords(self._profile_home, lekora_key=key, writer=writer, deleted=deleted)
 
-    async def _resume_check(self, profile_id: str, session_id: str) -> Optional[str]:
-        """Hermes' own /resume access check for ``/resume <id> --all`` from this agent's Lekora chat
+    async def _resume_check(self, chat_id: str, session_id: str) -> Optional[str]:
+        """Hermes' own /resume access check for ``/resume <id> --all`` from this Lekora chat
         (gateway/slash_commands_session.py): None when allowed, else Hermes' own refusal words.
         Hermes internals: re-check on upgrades. Any doubt: None (the real /resume decides)."""
         runner = self.gateway_runner
@@ -675,9 +741,7 @@ class LekoraAdapter(BasePlatformAdapter):
         if check is None:
             return None
         try:
-            source = self.build_source(chat_id=profile_id, chat_name=profile_id, chat_type="dm",
-                                       user_id="lekora-owner", user_name=self._user_name())
-            source = runner._normalize_source_for_session_key(source)
+            source = runner._normalize_source_for_session_key(self._source(chat_id))
             if await check(source, session_id, allow_override=True):
                 return None
             from agent.i18n import t
@@ -805,11 +869,15 @@ class LekoraAdapter(BasePlatformAdapter):
                                spoken: bool = False, heard: Optional[str] = None) -> None:
         if not self._message_handler:
             return
+        said = {"profile_id": profile_id, "text": text, "message_id": message_id, "files": files,
+                "instructions": instructions, "spoken": spoken, "heard": heard}
+        await self._hand_over(profile_id, _Held(said, await self._event_for(**said)))
+
+    async def _event_for(self, profile_id: str, text: str, message_id: str, files: Optional[list[dict]],
+                         instructions: Optional[str], spoken: bool, heard: Optional[str]) -> MessageEvent:
         # Routes were refreshed when the gateway checked this profile (offered_profiles),
         # so Hermes stamps the routed profile here. Never deliver to a different agent.
-        source = self.build_source(
-            chat_id=profile_id, chat_name=profile_id, chat_type="dm",
-            user_id="lekora-owner", user_name=self._user_name())
+        source = self._source(profile_id)
         check_routed(source, self._agent_of(profile_id))
         self._sync_chat_origin(profile_id)
         event = MessageEvent(
@@ -833,7 +901,142 @@ class LekoraAdapter(BasePlatformAdapter):
             self._tell_unheard(profile_id, event, heard)
         except Exception:
             logger.warning("Lekora: couldn't tell the agent what of its reply was heard", exc_info=True)
-        await self.handle_message(event)
+        return event
+
+    async def _claim(self, chat_id: str) -> bool:
+        """Hermes keeps which app and chat used a conversation last and refuses any other: point it at this
+        chat (``HermesLanes.claim``). False: a turn another app started is still running in it."""
+        if self._lanes is None:
+            return True
+        try:
+            return await self._lanes.claim(chat_id)
+        except Exception:
+            logger.warning("Lekora: couldn't get Hermes ready for a message of %s", chat_id, exc_info=True)
+            return True  # Hermes decides
+
+    async def _hand_over(self, chat_id: str, held: _Held) -> None:
+        """A message to Hermes' own handling, once Hermes will take it. While another app's turn runs in
+        the conversation it would be refused and stay queued, so it waits here, after any already waiting,
+        and is saved so a restart doesn't lose it. /stop drops what waits and never waits itself."""
+        if _is_stop(held.said):
+            await self._stop_chat(chat_id, held)
+            return
+        queue = self._waiting.get(chat_id)
+        if queue is not None:
+            queue.append(held)
+            self._keep(held)
+            return
+        # Its place is taken before anything is awaited, so the order is settled.
+        queue = self._waiting[chat_id] = collections.deque([held])
+        waits = False
+        try:
+            if await self._claim(chat_id):
+                await self.handle_message(held.event)
+            else:
+                waits = True
+        except asyncio.CancelledError:
+            waits = True  # Hermes is stopping: kept for the next start
+            raise
+        finally:
+            if waits:
+                self._keep(held)
+            else:
+                queue.popleft()
+            self._drain(chat_id)
+
+    async def _stop_chat(self, chat_id: str, held: _Held) -> None:
+        queue = self._waiting.get(chat_id)
+        dropped = bool(queue) and any(waiting.saved for waiting in queue)
+        if dropped:
+            del self._waiting[chat_id]
+            task = self._drains.pop(chat_id, None)
+            if task is not None:
+                task.cancel()
+            self._save_waiting()
+        free = await self._claim(chat_id)
+        if dropped:
+            gateway = self._service.gateway if self._service is not None else None
+            if gateway is not None:
+                await gateway.publish_typing(chat_id, False)
+                await gateway.publish_message(
+                    chat_id, STOPPED_WAITING + ("" if free else OTHER_APP_GOES_ON), role="system")
+            if not free:
+                return  # nothing of this chat's is running, and Hermes' /stop would end the other app's reply
+        await self.handle_message(held.event)
+
+    def _keep(self, held: _Held) -> None:
+        # The model list is only asked for by someone looking at it now.
+        if not str(held.said["message_id"]).startswith(MODEL_PICKER_PREFIX):
+            held.saved = True
+            self._save_waiting()
+
+    def _save_waiting(self) -> None:
+        gateway = self._service.gateway if self._service is not None else None
+        if gateway is None:
+            return
+        try:
+            gateway.store.set_meta(WAITING_META, json.dumps(
+                [held.said for queue in self._waiting.values() for held in queue if held.saved]))
+        except Exception:
+            logger.warning("Lekora: couldn't save the waiting messages", exc_info=True)
+
+    def restore_waiting(self) -> None:
+        """Before phones can connect: the messages that were still waiting when Hermes stopped take their
+        place again, ahead of anything new. ``connect`` starts handing them over."""
+        gateway = self._service.gateway if self._service is not None else None
+        if gateway is None:
+            return
+        try:
+            saved = json.loads(gateway.store.get_meta(WAITING_META) or "[]")
+            for said in saved:
+                self._waiting.setdefault(said["profile_id"], collections.deque()).append(_Held(said, saved=True))
+        except Exception:
+            logger.warning("Lekora: couldn't read the messages that were waiting", exc_info=True)
+
+    def _drain(self, chat_id: str) -> None:
+        queue = self._waiting.get(chat_id)
+        if queue is None:
+            return
+        if not queue:
+            del self._waiting[chat_id]
+            return
+        running = self._drains.get(chat_id)
+        if self._stopping or (running is not None and not running.done()):
+            return
+        task = self._drains[chat_id] = asyncio.create_task(self._hand_over_waiting(chat_id, queue))
+
+        def done(finished: asyncio.Task) -> None:
+            if self._drains.get(chat_id) is finished:
+                del self._drains[chat_id]
+            if not finished.cancelled() and finished.exception() is not None:
+                logger.error("Lekora: the waiting messages of %s are stuck", chat_id,
+                             exc_info=finished.exception())
+
+        task.add_done_callback(done)
+
+    async def _hand_over_waiting(self, chat_id: str, queue: collections.deque[_Held]) -> None:
+        while queue and self._waiting.get(chat_id) is queue:
+            held = queue[0]
+            gateway = self._service.gateway if self._service is not None else None
+            try:
+                if held.event is None and self._service is not None:  # from before a restart
+                    await self._service._ready_chat(chat_id, held.said["text"])
+                while not await self._claim(chat_id):
+                    if gateway is not None:
+                        await gateway.publish_typing(chat_id, True, "Waiting for another app to finish…")
+                    await asyncio.sleep(CLAIM_EVERY)
+                if held.event is None:
+                    held.event = await self._event_for(**held.said)
+                await self.handle_message(held.event)
+            except Exception:
+                logger.error("Lekora: a message of %s didn't reach the agent", chat_id, exc_info=True)
+                if gateway is not None:
+                    await gateway.publish_typing(chat_id, False)
+                    await gateway.publish_message(chat_id, NOT_HANDED_OVER, role="system")
+            queue.popleft()
+            self._save_waiting()
+        if self._waiting.get(chat_id) is queue and not queue:
+            del self._waiting[chat_id]
 
     def _tell_unheard(self, chat_id: str, event: MessageEvent, heard: Optional[str]) -> None:
         """The user cut off a spoken reply (docs/voice.md §3): the agent is told what they never heard.
@@ -900,8 +1103,12 @@ class LekoraAdapter(BasePlatformAdapter):
             logger.info("Lekora: runs from the default profile only; the copy in profile %r stays idle", other)
             self._mark_connected()
             return True
+        self._lanes = self._hermes_lanes()
+        self._stopping = False
+        self._waiting.clear()
+        self._drains.clear()
         self._service = LekoraService(
-            self, config=self._cfg, hermes_version=_hermes_version(),
+            self, session_binder=self._lanes, config=self._cfg, hermes_version=_hermes_version(),
             profiles_provider=self.offered_profiles, resolvers=_hermes_resolvers(),
             commands_provider=self._commands_for, settings_reader=self._settings_for,
             hermes_voice=self._hermes_voice_for, speaker=self._speak_as,
@@ -947,6 +1154,9 @@ class LekoraAdapter(BasePlatformAdapter):
         self._wire_plugin_handlers(None)
         await self._start_bridge()
         self.sync_chat_origins()  # finished background work can reach every agent (docs/delegation.md)
+        for chat_id, queue in list(self._waiting.items()):
+            if queue and queue[0].event is None:  # restored; one being handed over now sees to itself
+                self._drain(chat_id)
         return True
 
     async def disconnect(self) -> None:
@@ -954,6 +1164,10 @@ class LekoraAdapter(BasePlatformAdapter):
         if _ACTIVE is not None and _ACTIVE[0] is self:
             _ACTIVE = None
         self._mark_disconnected()
+        self._stopping = True  # what waits stays saved for the next start
+        for task in list(self._drains.values()):
+            task.cancel()
+        self._drains.clear()
         if self._bridge is not None:
             await self._bridge.stop()
             self._bridge = None
@@ -1144,6 +1358,15 @@ class LekoraAdapter(BasePlatformAdapter):
             await self._live.turn_ended(chat_id)
             await self._service.prompts.turn_ended(chat_id)
             await self.stop_typing(chat_id)
+            try:
+                self._remember_conversation(chat_id)
+                gateway = self._service.gateway
+                # A command (/title, /new, …) changes the chat itself: tell the phones now.
+                if gateway is not None and str(getattr(event, "text", "") or "").startswith("/") \
+                        and not self._group_member(chat_id):
+                    await gateway.publish_chat_updated(chat_id)
+            except Exception:
+                logger.debug("Lekora: couldn't note what changed in %s", chat_id, exc_info=True)
 
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         return {"name": chat_id, "type": "dm", "chat_id": chat_id}
@@ -1153,9 +1376,10 @@ CRON_HOME_ENV = "LEKORA_HOME_CHANNEL"
 
 
 def lekora_target(ref: str):
-    """A schedule's ``lekora:<agent>``: that agent's Lekora chat (docs/scheduler.md)."""
+    """``lekora:<chat>`` as a delivery target: a schedule's ``lekora:<agent>`` is that agent's main
+    chat (docs/scheduler.md); another chat of it goes by its key (docs/multiple-chats.md)."""
     ref = str(ref or "").strip()
-    return (ref, None) if ref and _profiles._valid_id(ref) else None
+    return (ref, None) if ref and _profiles._valid_id(threads.agent_of(ref)) else None
 
 
 # How Lekora describes itself to the agent: Hermes' own per-platform hint (system prompt, like

@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Protocol
 
-from . import __version__
+from . import __version__, threads
 from .gateway import Gateway
 from .instance_lock import InstanceLock, LekoraAlreadyRunning  # noqa: F401 (re-exported)
 from .profile_admin import ProfileAdmin, RunCli, run_hermes_cli
@@ -31,6 +31,7 @@ from .store import Store
 
 if TYPE_CHECKING:
     from .prompts import Resolvers
+    from .threads import SessionBinder
 
 log = logging.getLogger(__name__)
 
@@ -63,7 +64,9 @@ def check_hermes_version(version: Optional[str]) -> None:
 
 
 class AgentBridge(Protocol):
-    """What Lekora needs from Hermes: hand a phone message to an agent profile."""
+    """What Lekora needs from Hermes: hand a phone message to an agent. ``profile_id`` here and on
+    ``LekoraService``'s methods is the chat's key (docs/multiple-chats.md): the agent itself for its
+    main chat."""
 
     async def deliver_to_agent(self, profile_id: str, text: str, message_id: str) -> None: ...
     # With photos or files (docs/files.md), also ``files=[{"path", "name", "mime"}]``; with
@@ -171,7 +174,10 @@ class LekoraService:
         config_io: Optional[tuple] = None,
         starts_fresh: Optional[Callable[[str], bool]] = None,
         repin: Optional[Callable[[str, str, Optional[str]], None]] = None,
+        session_binder: Optional["SessionBinder"] = None,
     ) -> None:
+        # Several live chats per agent (docs/multiple-chats.md): Hermes' side of them, from the adapter.
+        self._session_binder = session_binder
         # Whether an agent's next message opens a new Hermes conversation (a stuck one), from the adapter.
         self._starts_fresh = starts_fresh
         self._repin = repin  # puts right the instruction Hermes keeps for turns it starts itself
@@ -302,6 +308,11 @@ class LekoraService:
             **kwargs,
         )
         self.gateway.files = self._file_store()
+        registry = None
+        if self._session_binder is not None:
+            registry = threads.ChatRegistry(self._store, self._session_binder,
+                                            list_sessions=self._chat_sessions_reader)
+        self.gateway.threads = registry
         from .voice_settings import VoiceSettings
         self.gateway.voice = VoiceSettings(self._store, self.gateway.files,
                                            **({"hermes_voice": self._hermes_voice} if self._hermes_voice else {}),
@@ -338,7 +349,8 @@ class LekoraService:
                     refresh=self._continuity_refresh),
                 resume_check=self._resume_check,
                 backups=hermes_home / "lekora-backups" / "chats",
-                confirm_new=lambda profile_id: self.prompts.confirm_waiting(profile_id, "/new"))
+                confirm_new=lambda profile_id: self.prompts.confirm_waiting(profile_id, "/new"),
+                **({"registry": registry} if registry is not None else {}))
             self._store.session_tagger = self.gateway.chats.current
         from .artifacts import Artifacts
         self.gateway.artifacts = Artifacts(self._store, self.gateway.publish_artifact_message,
@@ -376,7 +388,8 @@ class LekoraService:
             profiles=lambda: [p["profile_id"] for p in gateway_for_backups._profiles()])
         from .live_calls import LiveCalls
         gateway_for_live, store_for_live, hermes_live = self.gateway, self._store, self._hermes_live
-        names = lambda pid: next((p.get("name") or pid for p in gateway_for_live._profiles() if p["profile_id"] == pid), pid)  # noqa: E731
+        names = lambda pid: next((p.get("name") or pid for p in gateway_for_live._profiles()  # noqa: E731
+                                  if p["profile_id"] == threads.agent_of(pid)), threads.agent_of(pid))
         history = None
         if hermes_live is not None:
             from .hermes_live import chat_history
@@ -504,14 +517,17 @@ class LekoraService:
         sync = getattr(self._bridge, "sync_chat_origins", None)
         self.gateway.name_changed = sync if callable(sync) else None
         # "/model … --global" and friends, from the model picker: handed to Hermes like a typed command.
-        def send_command(chat_id: str, text: str) -> Any:
+        async def send_command(chat_id: str, text: str) -> None:
             if self.gateway is not None and self.gateway.projects is not None:
                 self.gateway.projects.switching(chat_id, text)  # the next turn waits for a /new or /resume
-            return self._bridge.deliver_to_agent(chat_id, text, "lekora-" + uuid.uuid4().hex[:12])
+            await send_command_as(chat_id, text, "lekora-" + uuid.uuid4().hex[:12])
         self.prompts.send_command = send_command
+
         # The Model button's /model: under its own id, so Hermes' text replies to it can be told apart.
-        self.prompts.send_command_as = lambda chat_id, text, message_id: self._bridge.deliver_to_agent(
-            chat_id, text, message_id)
+        async def send_command_as(chat_id: str, text: str, message_id: str) -> None:
+            await self._ready_chat(chat_id, text)
+            await self._bridge.deliver_to_agent(chat_id, text, message_id)
+        self.prompts.send_command_as = send_command_as
         self.gateway.commands_provider = self._commands_provider
         self.gateway.models = self._models_service()
         from .chat_settings import ChatSettings
@@ -528,6 +544,17 @@ class LekoraService:
             self.gateway.voice_replies.expire_leftovers()
         except Exception:
             logging.getLogger(__name__).exception("Lekora: could not finish old voice replies")
+        if registry is not None:
+            try:
+                # Once per agent: saved messages get their conversation, before any chat is moved.
+                await asyncio.to_thread(registry.tag_all,
+                                        [p["profile_id"] for p in self.gateway._profiles()])
+            except Exception:
+                log.warning("Lekora: couldn't tag saved messages with their chats; trying again later",
+                            exc_info=True)
+        restore = getattr(self._bridge, "restore_waiting", None)
+        if restore is not None:
+            restore()  # messages still waiting at the last stop go ahead of anything new
         try:
             port = await self.gateway.start()
         except BaseException:
@@ -545,22 +572,50 @@ class LekoraService:
             logging.getLogger(__name__).exception("Lekora: could not resume Delegated cards")
         return port
 
-    def _delegating_chat(self, session_id: Optional[str], created_by: Optional[str]) -> Optional[str]:
-        """The Lekora chat a board task was handed off from: its agent's chat, when the task came
-        from one of that agent's Lekora conversations."""
+    async def _ready_chat(self, chat_key: str, command: str) -> None:
+        """Before a command reaches a chat: put back on its conversation if Hermes dropped its route
+        (docs/multiple-chats.md). A group's member chats aren't kept there. When that fails the command isn't
+        sent: it would apply to another conversation (/new and /resume, which leave it anyway, still are)."""
+        gateway = self.gateway
+        registry = gateway.threads if gateway is not None else None
+        if registry is None or (gateway.groups is not None and gateway.groups.parse_chat(chat_key)):
+            return
+        chat = registry.get(chat_key)
+        saved = chat.session_id if chat is not None else None
+        session = await registry.ready(chat_key)
+        if saved and session is None and command.split()[:1] not in (["/new"], ["/resume"]):
+            chat = registry.get(chat_key)
+            if chat is not None and chat.session_id == saved:  # not one another chat has taken since
+                raise RuntimeError("Hermes couldn't put the chat back on its conversation")
+
+    async def _delegating_chat(self, session_id: Optional[str], created_by: Optional[str]) -> Optional[str]:
+        """The Lekora chat a board task was handed off from: the one of its agent's chats that is, or
+        was, on the conversation it came from."""
         gateway = self.gateway
         if not session_id or not created_by or gateway is None or gateway.chats is None:
             return None
         if created_by not in {p["profile_id"] for p in gateway._profiles()}:
             return None
-        if gateway.chats.current(created_by) == session_id:
+        if gateway.threads is not None:
+            on_it = gateway.threads.holder(created_by, [session_id])
+            if on_it:
+                return on_it
+        elif gateway.chats.current(created_by) == session_id:
             return created_by
-        try:
-            listed = gateway.chats._sessions(created_by).get("sessions") or []
-        except Exception:
+        chats = gateway.chats
+        keys = chats._keys(created_by)  # the main chat and those used last
+
+        def search() -> Optional[str]:  # a conversation the chat has since left (/new)
+            for key in keys:
+                try:
+                    listed = chats._sessions(key).get("sessions") or []
+                except Exception:
+                    continue
+                if any(isinstance(r, dict) and str(r.get("id") or r.get("session_id") or "") == session_id
+                       for r in listed):
+                    return key
             return None
-        ids = {str(r.get("id") or r.get("session_id") or "") for r in listed if isinstance(r, dict)}
-        return created_by if session_id in ids else None
+        return await asyncio.to_thread(search)  # Hermes' database, once per chat
 
     async def _watch_delegations(self) -> None:
         """Sub-agents: every second while any work; the board: every 3 seconds (docs/delegation.md)."""
@@ -643,7 +698,8 @@ class LekoraService:
                                                     Path(path).name, exc_info=True)
         # Audio plays in the chat: a format iPhone can't play is converted when ffmpeg is here.
         path, name = await asyncio.to_thread(_playable_copy, Path(path), name, mime)
-        described = await asyncio.to_thread(files.add_agent_file, self.gateway.phone_key(profile_id), Path(path), name, mime)
+        owner = threads.agent_of(self.gateway.phone_key(profile_id))  # files are the agent's, whichever chat
+        described = await asyncio.to_thread(files.add_agent_file, owner, Path(path), name, mime)
         return await self.gateway.publish_files(profile_id, [described], caption or ""), None
 
     def _models_service(self):

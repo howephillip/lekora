@@ -442,6 +442,13 @@ class Prompts:
     async def respond(self, profile_id: str, data: dict) -> tuple[str, str]:
         """Returns (card id, its status afterwards). Raises PromptError for bad requests."""
         live = next((c for i, c in self._live.items() if i == data.get("card_id")), None)
+        if live is not None and live.seq is not None:
+            saved = self._gw().store.get_event(live.seq)
+            if saved is not None and saved.chat != self._phone_key(live.chat_id):
+                # Its conversation was opened as another chat (docs/multiple-chats.md): an answer would reach
+                # the chat it was asked in, which is on something else now.
+                await self._close(live, "closed")
+                live = None
         if live is not None and live.kind == "model" and self._phone_key(live.chat_id) == profile_id:
             async with self._switch_locks.setdefault(profile_id, asyncio.Lock()):
                 return await self._respond(profile_id, data)
@@ -768,7 +775,7 @@ class Prompts:
         return phone_key(chat_id) if callable(phone_key) else chat_id
 
     def _stored_card(self, profile_id: str, card_id: str) -> Optional[dict]:
-        for event in self._gw().store.events_for_profile(profile_id):
+        for event in self._gw().store.events_for_chat(profile_id):  # this chat's only
             card = event.payload.get("card")
             if isinstance(card, dict) and card.get("id") == card_id:
                 return card

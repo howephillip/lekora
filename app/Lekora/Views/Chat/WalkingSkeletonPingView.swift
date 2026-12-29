@@ -112,6 +112,8 @@ public struct WalkingSkeletonPingView: View {
     @State private var loadingSpeech: String?
     /// Only replies that arrive after the chat opened are spoken by themselves.
     @State private var openedAt = Date()
+    /// The chat that was opened then (one screen shows one chat after another).
+    @State private var openedChat: String?
     /// Voice mode: how many parts of a reply were handed to the player, and replies being fetched.
     @State private var appendedParts: [String: Int] = [:]
     @State private var pumping: Set<String> = []
@@ -158,6 +160,9 @@ public struct WalkingSkeletonPingView: View {
 
     private var currentChat: String? { gateway.currentChat[gateway.activeProfileId] }
 
+    /// Whose chat this is: the chat on screen is one of the agent's (docs/multiple-chats.md).
+    private var agentId: String { gateway.activeAgentId }
+
     /// From another conversation than the one going on now. The instance says which conversation
     /// each message is in; a saved message it hasn't told this phone about yet is kept out (dates
     /// can't tell: a resumed conversation began long before messages sent since; owner, 2026-11-15).
@@ -174,6 +179,16 @@ public struct WalkingSkeletonPingView: View {
 
     private var hasEarlierChats: Bool {
         allMessages.contains(where: isEarlier) || (gateway.pastChats[gateway.activeProfileId]?.count ?? 0) > 1
+            || hasOtherChats
+    }
+
+    private var hasOtherChats: Bool {
+        group == nil && gateway.chatKeys(of: agentId).count > 1
+    }
+
+    /// A new chat with nothing in it yet.
+    private var isEmptyNewChat: Bool {
+        gateway.isNotMadeYet(gateway.activeProfileId) && allMessages.isEmpty
     }
 
     /// An artifact's card: the newest with its preview, older ones as a quiet line.
@@ -278,7 +293,7 @@ public struct WalkingSkeletonPingView: View {
                     // "@": a group's members; in a one-to-one chat, the other agents (to start a group).
                     if isConnected {
                         let members = group.map { group in group.members.compactMap { id in gateway.profiles.first { $0.profile_id == id } } }
-                            ?? gateway.profiles.filter { $0.profile_id != gateway.activeProfileId }
+                            ?? gateway.profiles.filter { $0.profile_id != agentId }
                         let mentions = LKMentionMatcher.suggestions(for: draft, members: members)
                             .filter { group != nil || $0.handle != "all" }
                         if !mentions.isEmpty {
@@ -395,12 +410,20 @@ public struct WalkingSkeletonPingView: View {
                     draft = gateway.drafts[gateway.activeProfileId] ?? ""
                     attachments = gateway.draftAttachments[gateway.activeProfileId] ?? []
                 }
+                if openedChat == nil { openedChat = gateway.activeProfileId }
                 takeBackRecording()
             }
             .onChange(of: draft) { _, text in
                 gateway.drafts[draftChat ?? gateway.activeProfileId] = text.isEmpty ? nil : text
             }
-            .onChange(of: gateway.activeProfileId) { _, _ in swapDraft() }
+            // Kept as they're chosen, so a chat holding only a photo is known to hold something.
+            .onChange(of: attachments) { _, held in
+                gateway.draftAttachments[draftChat ?? gateway.activeProfileId] = held.isEmpty ? nil : held
+            }
+            .onChange(of: gateway.activeProfileId) { _, _ in
+                swapDraft()
+                showingAnotherChat()
+            }
             .onChange(of: gateway.group(for: gateway.activeProfileId), initial: true) { _, now in
                 if let now { lastGroup = now }
             }
@@ -408,10 +431,13 @@ public struct WalkingSkeletonPingView: View {
                 if gone { editingGroup = nil }
             }
             // This agent's commands; again once connected, if the chat opened offline.
-            .task(id: "\(gateway.activeProfileId)|\(isConnected)") {
+            .task(id: "\(gateway.activeProfileId)|\(isConnected)|\(gateway.isNotMadeYet(gateway.activeProfileId))") {
                 if isConnected, group == nil {
                     await gateway.loadVoiceSettings(for: gateway.activeProfileId)
-                    await gateway.loadSettings(for: gateway.activeProfileId)
+                    // A new chat has nothing to ask about until its first message.
+                    if !gateway.isNotMadeYet(gateway.activeProfileId) {
+                        await gateway.loadSettings(for: gateway.activeProfileId)
+                    }
                     await gateway.loadChats(for: gateway.activeProfileId)
                     await gateway.loadCommands(for: gateway.activeProfileId)
                 }
@@ -443,6 +469,7 @@ public struct WalkingSkeletonPingView: View {
                 try? await Task.sleep(nanoseconds: 400_000_000)
                 isAtBottom = true
                 scrollToBottom(animated: false)
+                focusIfNew()  // New Chat from Home: straight to typing
             }
             .onDisappear {
                 isOnScreen = false
@@ -484,7 +511,7 @@ public struct WalkingSkeletonPingView: View {
             #if os(iOS)
             .sheet(isPresented: $showingPastChats) {
                 NavigationStack {
-                    PastChatsView(gateway: gateway, profileId: gateway.activeProfileId, agentName: profileName, standalone: true)
+                    PastChatsView(gateway: gateway, profileId: agentId, agentName: profileName, standalone: true)
                 }
             }
             .fullScreenCover(item: $openedArtifact) { artifact in
@@ -772,7 +799,7 @@ public struct WalkingSkeletonPingView: View {
     /// Voice replies off (nil), or on in this style (tts | personality).
     private func setVoiceMode(_ style: String?) {
         // Off and on again keeps "To My Voice Notes".
-        let lastOn = "voice.lastOn.\(gateway.savedHost?.instanceId ?? "").\(gateway.activeProfileId)"
+        let lastOn = "voice.lastOn.\(gateway.savedHost?.instanceId ?? "").\(agentId)"
         if style == nil {
             hush()
             if voiceSettings.repliesOn { UserDefaults.standard.set(voiceSettings.speak, forKey: lastOn) }
@@ -811,7 +838,44 @@ public struct WalkingSkeletonPingView: View {
 
     /// Straight away, no question (owner's decision): the old chat stays in Past Chats. Only while the
     /// agent is working it asks first, because Hermes stops that work at once.
+    /// Another chat is on the same screen: nothing of the one before goes on here.
+    private func showingAnotherChat() {
+        openedAt = Date()
+        openedChat = gateway.activeProfileId
+        heldByLock = nil
+        iphoneReading.removeAll()
+        speaker.stop()
+        player.stop()
+        groupOffer = nil
+        workInTheWay = nil
+        deletingUnsent = nil
+        pageInFlight = false
+        timeReveal = 0
+        focusIfNew()
+    }
+
+    /// A new, empty chat: the keyboard is up, ready to type.
+    private func focusIfNew() {
+        let chat = gateway.activeProfileId
+        guard isEmptyNewChat else { return }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 450_000_000)  // once a sheet or menu over it has gone
+            guard isOnScreen, gateway.activeProfileId == chat else { return }
+            inputFocused = true
+            focusRequests += 1
+        }
+    }
+
     private func newChat(in profileId: String, stoppingWork: Bool = false) {
+        // Beside the others, at once: nothing stops (docs/multiple-chats.md).
+        let before = gateway.activeProfileId
+        let holds = !draft.isEmpty || !attachments.isEmpty || recorder.isRecording || recorder.isFinishing
+            || recorder.draft != nil
+        if let opened = gateway.newChat(with: profileId, leaving: holds ? before : nil) {
+            newChats += 1
+            if opened == before { focusIfNew() }  // the empty one already on screen
+            return
+        }
         guard !startingNewChat else { return }
         startingNewChat = true
         Task {
@@ -835,7 +899,7 @@ public struct WalkingSkeletonPingView: View {
 
     /// Plays the newest reply's parts strictly in order, each once, as they arrive.
     private func playLiveParts(_ live: LiveParts) {
-        guard !handsFree, !recorder.isRecording, recorder.draft == nil,
+        guard !handsFree, !recorder.isRecording, recorder.draft == nil, openedChat == gateway.activeProfileId,
               let entry = messages.last(where: { $0.id == live.id }),
               entry.status == .streaming || (entry.date ?? .distantPast) > openedAt,
               !pumping.contains(live.id), !silenced.contains(live.id) else { return }
@@ -875,6 +939,7 @@ public struct WalkingSkeletonPingView: View {
             return
         }
         guard !handsFree, voiceSettings.speak != "off", scenePhase == .active, !recorder.isRecording, recorder.draft == nil,
+              openedChat == gateway.activeProfileId,
               let entry = messages.last(where: { $0.id == reply.id }), !isVoiceReply(entry),
               entry.status == .streaming || (entry.date ?? .distantPast) > openedAt else { return }
         if voiceSettings.speak == "voice_notes" {
@@ -1212,25 +1277,16 @@ public struct WalkingSkeletonPingView: View {
         ScrollView {
             LazyVStack(spacing: LK.Spacing.sm) {
                 if hasEarlierChats {
-                    // Earlier conversations with this agent, folded away (docs/chats.md).
-                    Button { showingPastChats = true } label: {
-                        Label("All Chats", systemImage: "clock.arrow.circlepath")
-                            .font(LK.Typography.footnote.weight(.semibold))
-                            .padding(.horizontal, LK.Spacing.md)
-                            .padding(.vertical, 6)
-                            .background(LK.Surface.inset, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, LK.Spacing.xs)
+                    allChatsPill
                 } else if gateway.canLoadOlder(gateway.activeProfileId) {
                     // Older messages are on the host; they load when scrolling up near here.
                     ProgressView()
                         .opacity(gateway.loadingOlder.contains(gateway.activeProfileId) ? 1 : 0)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, LK.Spacing.sm)
-                } else if messages.isEmpty {
+                }
+                // A new chat beside others still says hello, under the way to them.
+                if messages.isEmpty, hasEarlierChats ? isEmptyNewChat : !gateway.canLoadOlder(gateway.activeProfileId) {
                     emptyState
                 }
                 let timeLines = LKTime.separatorIds(for: messages)
@@ -1403,6 +1459,32 @@ public struct WalkingSkeletonPingView: View {
         }
     }
 
+    /// Earlier conversations with this agent, folded away (docs/chats.md), and its other live chats: a dot
+    /// for one with something new, dots while one is working.
+    private var allChatsPill: some View {
+        let news = gateway.otherChatsWithNews(than: gateway.activeProfileId)
+        let working = gateway.otherChatsWorking(than: gateway.activeProfileId)
+        return Button { showingPastChats = true } label: {
+            HStack(spacing: 6) {
+                Label("All Chats", systemImage: "clock.arrow.circlepath")
+                if news > 0 {
+                    Circle().fill(LK.Palette.accent).frame(width: 8, height: 8)
+                } else if working {
+                    LKTypingDots()
+                }
+            }
+            .font(LK.Typography.footnote.weight(.semibold))
+            .padding(.horizontal, LK.Spacing.md)
+            .padding(.vertical, 6)
+            .background(LK.Surface.inset, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, LK.Spacing.xs)
+        .accessibilityValue(news > 0 ? "New messages in another chat" : working ? "Working in another chat" : "")
+    }
+
     private var emptyState: some View {
         VStack(spacing: LK.Spacing.md) {
             Image(systemName: "bubble.left.and.text.bubble.right")
@@ -1440,7 +1522,7 @@ public struct WalkingSkeletonPingView: View {
         guard canSend else { return }
         // @mentioning other agents in a one-to-one chat: ask about a group first (owner, 2026-11-20).
         if group == nil, attachments.isEmpty, isConnected {
-            let others = gateway.profiles.filter { $0.profile_id != gateway.activeProfileId }
+            let others = gateway.profiles.filter { $0.profile_id != agentId }
             let mentioned = LKMentionMatcher.mentioned(in: draft, among: others)
             if !mentioned.isEmpty {
                 groupOffer = mentioned
@@ -1474,6 +1556,15 @@ public struct WalkingSkeletonPingView: View {
     private func swapDraft() {
         let now = gateway.activeProfileId
         guard let was = draftChat, was != now else { return }
+        // The chat itself moved on: what's written went with it, and nothing goes back under the old one.
+        if gateway.takeFollow(from: was, to: now) {
+            draftChat = now
+            draft = gateway.drafts[now] ?? ""
+            composerID += 1
+            attachments = gateway.draftAttachments[now] ?? []
+            takeBackRecording()
+            return
+        }
         gateway.drafts[was] = draft.isEmpty ? nil : draft
         draftChat = now
         draft = gateway.drafts[now] ?? ""

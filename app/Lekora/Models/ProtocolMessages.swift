@@ -7,6 +7,8 @@ public struct Envelope<T: Codable>: Codable {
     public let type: String
     public let instance_id: String
     public let profile_id: String?
+    /// Which of the agent's chats; absent: its main one (protocol.md §37).
+    public let chat_id: String?
     public let ts: String
     public let data: T
 
@@ -16,6 +18,7 @@ public struct Envelope<T: Codable>: Codable {
         type: String,
         instance_id: String,
         profile_id: String? = nil,
+        chat_id: String? = nil,
         ts: String = ISO8601DateFormatter().string(from: Date()),
         data: T
     ) {
@@ -24,6 +27,7 @@ public struct Envelope<T: Codable>: Codable {
         self.type = type
         self.instance_id = instance_id
         self.profile_id = profile_id
+        self.chat_id = chat_id
         self.ts = ts
         self.data = data
     }
@@ -34,6 +38,7 @@ public struct EnvelopeHeader: Codable {
     public let type: String
     public let id: String
     public let profile_id: String?
+    public var chat_id: String? = nil
     /// The computer it came from; a message for another computer is ignored.
     public let instance_id: String?
 }
@@ -93,6 +98,8 @@ public struct HelloData: Codable, Equatable {
     public let since_rev: Int?
     public let client_version: String
     public let proto_version: Int
+    /// This app keeps several chats per agent (protocol.md §37). Without it, only main chats are sent.
+    public var multi_chat: Bool? = nil
 
     public init(
         device_id: String,
@@ -164,6 +171,8 @@ public struct HelloAckData: Codable, Equatable {
     public var restart: Bool? = nil
     public var boot: String? = nil
     public var restarting: Bool? = nil
+    /// The live chats, when the plugin keeps several per agent (protocol.md §37); absent from older plugins.
+    public var chats: [LiveChat]? = nil
 
     public init(
         status: String = "ok",
@@ -208,6 +217,8 @@ public struct ChatSendData: Codable, Equatable {
     public let review: [ReviewComment]?
     /// In a call, cutting in: what of the agent's reply was actually heard, "" for nothing (docs/voice.md §3).
     public var heard: String? = nil
+    /// A new chat's first message: the project it starts in (protocol.md §37).
+    public var project_id: String? = nil
 
     public init(text: String, files: [String]? = nil, voice: VoiceDetails? = nil, hands_free: Bool? = nil,
                 about: ArtifactRef? = nil, review: [ReviewComment]? = nil, heard: String? = nil) {
@@ -1181,6 +1192,11 @@ public struct ChatSettingsData: Codable, Equatable, Sendable {
 
     /// The agent runs risky commands without asking: auto-approve in this chat, or approvals off.
     public var runsWithoutAsking: Bool { yolo == true || approvals == "off" }
+
+    /// Only what every chat with the agent has in common.
+    public var agentsOnly: ChatSettingsData {
+        ChatSettingsData(show_reasoning: show_reasoning, personality: personality, approvals: approvals)
+    }
 }
 
 /// A setting's new value: text or on/off.
@@ -1916,6 +1932,8 @@ public struct ChatSessionInfo: Codable, Equatable, Hashable, Identifiable, Senda
     public let match: String?
     /// What it cost in USD, as Hermes counts it (absent when Hermes has no figure, or from older plugins).
     public let cost: Double?
+    /// The key of the live chat on this conversation (protocol.md §37).
+    public var chat_id: String? = nil
     public var id: String { (instance_id ?? "") + "/" + (profile_id ?? "") + "/" + session_id }
 
     public init(instance_id: String? = nil, profile_id: String? = nil, session_id: String, title: String? = nil,
@@ -2709,4 +2727,94 @@ struct HermesRestartReply: Codable {
     var restarting: Bool
     var busy: Int
     var background: Int? = nil
+}
+
+// MARK: - Several chats per agent (docs/multiple-chats.md, protocol.md §37)
+
+/// One string names a chat, everywhere in the app: the agent's profile id for its main chat,
+/// "<agent>.c-<32 hex>" for any other, "group:<id>" for a group. Split only where a message is built or read.
+public struct ChatKey: Hashable, Sendable {
+    public let raw: String
+
+    public init(_ raw: String) { self.raw = raw }
+
+    /// From an envelope's `profile_id` and `chat_id`.
+    public init(profileId: String, chatId: String?) {
+        if let chatId, !chatId.isEmpty { raw = chatId } else { raw = profileId }
+    }
+
+    /// A chat that doesn't exist yet; its first message makes it.
+    public static func new(for agent: String) -> ChatKey {
+        ChatKey(agent + mark + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())
+    }
+
+    private static let mark = ".c-"
+
+    /// The agent; for a group, the group's key.
+    public var agent: String {
+        guard let found = raw.range(of: Self.mark, options: .backwards) else { return raw }
+        let agent = raw[..<found.lowerBound], uid = raw[found.upperBound...]
+        guard !agent.isEmpty, !agent.contains("."), !agent.contains(":"), (8...32).contains(uid.utf8.count),
+              uid.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return raw }
+        return String(agent)
+    }
+
+    /// A chat beside the agent's main one.
+    public var isExtra: Bool { agent != raw }
+    /// The envelope's `profile_id`.
+    public var profileId: String { agent }
+    /// The envelope's `chat_id`; nil for a main chat or a group.
+    public var chatId: String? { isExtra ? raw : nil }
+
+    public static func agent(of key: String) -> String { ChatKey(key).agent }
+}
+
+/// A chat the instance keeps live (`hello.ack.chats`, `chat.updated`).
+public struct LiveChat: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public let profile_id: String
+    /// Nil: the main chat.
+    public var chat_id: String? = nil
+    public var session_id: String? = nil
+    public var title: String? = nil
+    public var preview: String? = nil
+    /// Unix seconds.
+    public var last_at: Double? = nil
+    /// Its read marker.
+    public var read: Int? = nil
+    public var working: Bool? = nil
+    public var needs_you: Bool? = nil
+    public var project_id: String? = nil
+    /// In `chat.updated`: it's gone.
+    public var removed: Bool? = nil
+
+    public var key: String { ChatKey(profileId: profile_id, chatId: chat_id).raw }
+    public var id: String { key }
+    public var lastDate: Date? { last_at.map { Date(timeIntervalSince1970: $0) } }
+
+    public init(profile_id: String, chat_id: String? = nil, session_id: String? = nil, title: String? = nil,
+                preview: String? = nil, last_at: Double? = nil, read: Int? = nil, working: Bool? = nil,
+                needs_you: Bool? = nil, project_id: String? = nil, removed: Bool? = nil) {
+        self.profile_id = profile_id
+        self.chat_id = chat_id
+        self.session_id = session_id
+        self.title = title
+        self.preview = preview
+        self.last_at = last_at
+        self.read = read
+        self.working = working
+        self.needs_you = needs_you
+        self.project_id = project_id
+        self.removed = removed
+    }
+}
+
+/// `chat.open`.
+struct ChatOpenData: Codable { let session_id: String }
+
+/// `chat.open.result`.
+public struct ChatOpenResult: Codable, Equatable, Sendable {
+    /// Nil: the main chat.
+    public var chat_id: String? = nil
+    public let session_id: String
+    public let created: Bool
 }

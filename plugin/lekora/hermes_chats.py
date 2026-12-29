@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .continuity import AUTOMATED_SOURCES, cost_of, one_line, rank_key, snippet
+from .threads import from_session_key
 
 log = logging.getLogger(__name__)
 
@@ -150,7 +151,7 @@ class HermesRecords:
                  writer: Optional[Callable[[str], Any]] = None,
                  deleted: Optional[Callable[[str, str], Any]] = None) -> None:
         self._home_of = home_of
-        self._lekora_key = lekora_key   # this agent's Lekora chat key: other agents' Lekora chats aren't its own
+        self._lekora_key = lekora_key   # Hermes' session key of this agent's main Lekora chat (``_mine``)
         self._clock = clock
         # Deleting: the running gateway's own SessionDB for an agent (None: open one), and what the
         # gateway does after Hermes deleted a conversation (drop its routes, as Hermes' API does).
@@ -218,7 +219,8 @@ class HermesRecords:
     # ---- rows ---------------------------------------------------------------------------
 
     def _mine(self, profile_id: str, row: dict) -> bool:
-        """This agent's: its own profile's, and for Lekora chats only its own Lekora chat (not a group's)."""
+        """This agent's: its own profile's, and for Lekora chats only its own ones (the main chat and the
+        others, docs/multiple-chats.md; not a group's)."""
         owner = row.get("profile_name")
         if owner and owner != profile_id:
             return False
@@ -227,7 +229,7 @@ class HermesRecords:
             if time.monotonic() - at > 60:
                 key = self._lekora_key(profile_id)
                 self._keys[profile_id] = (time.monotonic(), key)
-            if key and row.get("session_key") and row.get("session_key") != key:
+            if key and row.get("session_key") and from_session_key(row.get("session_key"), key) is None:
                 return False
         return True
 

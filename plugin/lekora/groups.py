@@ -18,6 +18,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Iterable, Optional
 
+from .threads import agent_of
+
 log = logging.getLogger(__name__)
 
 KEY_PREFIX = "group:"
@@ -180,10 +182,12 @@ class Groups:
     async def start_from(self, from_profile: Any, mentioned: Any) -> tuple[dict, bool]:
         """@mentioning agents in a one-to-one chat (owner, 2026-11-20): the group of that agent and the
         mentioned ones (an existing group with exactly them, else a new one), which then gets the last
-        few messages of the one-to-one chat as context. Returns ``(group, made)``."""
+        few messages of the one-to-one chat as context. ``from_profile``: the agent, or the key of the one of its
+        chats they were mentioned in (docs/multiple-chats.md). Returns ``(group, made)``."""
         names = self._names()
-        if not isinstance(from_profile, str) or from_profile not in names:
+        if not isinstance(from_profile, str) or agent_of(from_profile) not in names:
             raise GroupError("INVALID_GROUP", "Unknown agent")
+        from_chat, from_profile = from_profile, agent_of(from_profile)
         if not isinstance(mentioned, list) or not mentioned:
             raise GroupError("INVALID_GROUP", "Mention an agent to start a group")
         members = list(dict.fromkeys([from_profile, *mentioned]))
@@ -194,13 +198,14 @@ class Groups:
             title = [names.get(m, m) for m in members]
             name = " & ".join(title) if len(title) == 2 else ", ".join(title[:-1]) + " & " + title[-1]
             group = self._require((await self.create(name, members))["group_id"])
-        await asyncio.to_thread(self._bring_context, group, from_profile, names.get(from_profile, from_profile))
+        await asyncio.to_thread(self._bring_context, group, from_profile, names.get(from_profile, from_profile),
+                                from_chat)
         return self.wire(self._require(group["group_id"])), made
 
-    def _bring_context(self, group: dict, from_profile: str, from_name: str) -> None:
+    def _bring_context(self, group: dict, from_profile: str, from_name: str, from_chat: str) -> None:
         """The one-to-one chat's last messages, copied into the group after a note saying where from."""
         key = self.key(group["group_id"])
-        recent = [e for e in self.store.messages_after(from_profile, 0, CONTEXT_MESSAGES * 4)
+        recent = [e for e in self.store.messages_after(from_chat, 0, CONTEXT_MESSAGES * 4)
                   if e.payload.get("role") in ("user", "assistant") and str(e.payload.get("text") or "").strip()]
         recent = recent[-CONTEXT_MESSAGES:]
         if not recent:

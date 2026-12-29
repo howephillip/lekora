@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from . import voice_codec
+from .threads import agent_of
 from .voice_codec import PACKET_SAMPLES, PACKETS_PER_SECOND, OpusEncoder
 
 log = logging.getLogger(__name__)
@@ -78,7 +79,7 @@ def next_sentences(text: str, after: int, final: bool) -> tuple[list[str], int]:
 
 @dataclass
 class _Reply:
-    profile_id: str
+    profile_id: str               # the chat's key (docs/multiple-chats.md): settings and files are its agent's
     key: str                      # the phone's id for the message: draft id, or "seq-N"
     style: str                    # tts | personality
     instructions: str = ""
@@ -323,7 +324,8 @@ class VoiceReplies:
                  persona: Optional[Callable[[str, Optional[str]], str]] = None,
                  direct: Any = None) -> None:
         self.direct = direct              # DirectVoice, or None (docs/voice.md §4)
-        self.quiet: set[str] = set()      # agents in a live call: its own voice speaks (docs/live-calls.md)
+        # Everything kept here is per chat (a chat key); only settings, voices and files are the agent's.
+        self.quiet: set[str] = set()      # chats in a live call: its own voice speaks (docs/live-calls.md)
         # (profile, Hermes personality name or None for the agent's own) -> its text (blocking)
         self.persona = persona
         self.gateway = gateway
@@ -389,13 +391,14 @@ class VoiceReplies:
         """Voice-mode settings for a new reply, or None (a text reply)."""
         if self.synthesize is None or self.gateway.files is None or profile_id in self.quiet:
             return None  # quiet: a live call's own voice speaks (docs/live-calls.md)
-        settings = self.settings.get_settings(profile_id)
+        agent = agent_of(profile_id)
+        settings = self.settings.get_settings(agent)
         mode = settings.get("speak", "off")
         if self._hands_free.get(profile_id):
             mode = "always"
         if not (mode == "always" or (mode == "voice_notes" and self._last_was_voice.get(profile_id))):
             return None
-        if not self.settings.hermes_voice(profile_id).get("available"):
+        if not self.settings.hermes_voice(agent).get("available"):
             return None
         return settings
 
@@ -412,7 +415,7 @@ class VoiceReplies:
         if source == "preset" and self.persona is not None:
             # The agent already is its own Hermes self; a Hermes personality is described to it.
             try:
-                persona = await asyncio.to_thread(self.persona, profile_id, settings.get("style_preset"))
+                persona = await asyncio.to_thread(self.persona, agent_of(profile_id), settings.get("style_preset"))
             except Exception:
                 log.warning("Lekora: couldn't read Hermes' %s personality", settings.get("style_preset"), exc_info=True)
         return voice_turn_instructions(settings, persona)
@@ -432,7 +435,7 @@ class VoiceReplies:
         reply = _Reply(profile_id, key, style, instructions, asked=self._asked.pop(profile_id, None))
         if self.direct is not None:
             try:
-                reply.direct = await asyncio.to_thread(self.direct.resolve, profile_id)
+                reply.direct = await asyncio.to_thread(self.direct.resolve, agent_of(profile_id))
             except Exception:
                 log.warning("Lekora: direct voice isn't usable for %s", profile_id, exc_info=True)
         reply.streaming = reply.direct is not None
@@ -518,7 +521,7 @@ class VoiceReplies:
             for number, path in enumerate(paths):
                 try:
                     part = await asyncio.to_thread(
-                        self.gateway.files.add_agent_file, reply.profile_id, path,
+                        self.gateway.files.add_agent_file, agent_of(reply.profile_id), path,
                         f"Voice reply part {index + 1}{path.suffix or '.mp3'}")
                 except Exception:
                     log.exception("Lekora: couldn't keep a voice reply part")
@@ -643,7 +646,7 @@ class VoiceReplies:
         try:
             path = await asyncio.to_thread(_write_audio, rate, pcm)
             try:
-                part = await asyncio.to_thread(self.gateway.files.add_agent_file, reply.profile_id, path,
+                part = await asyncio.to_thread(self.gateway.files.add_agent_file, agent_of(reply.profile_id), path,
                                                f"Voice reply part {index + 1}{path.suffix}")
             finally:
                 await asyncio.to_thread(shutil.rmtree, path.parent, True)
@@ -709,7 +712,7 @@ class VoiceReplies:
         script = piece  # exactly what the agent wrote (it wrote it to be spoken)
         for attempt in (1, 2):  # a provider hiccup gets one retry
             try:
-                paths = [Path(p) for p in await asyncio.to_thread(self.synthesize, reply.profile_id, script)]
+                paths = [Path(p) for p in await asyncio.to_thread(self.synthesize, agent_of(reply.profile_id), script)]
                 return script, [await asyncio.to_thread(playable, p) for p in paths]
             except UnplayableAudio as exc:
                 reply.problem = exc.reason

@@ -36,6 +36,29 @@ final class FakeHost: @unchecked Sendable {
     /// The conversation every message is in (`currentChat`, to see them in the chat); nil = not said.
     var messageSession: String?
 
+    /// Several chats per agent (docs/multiple-chats.md, protocol.md §37). A message's `profile` above is its
+    /// chat's key; false acts like a plugin from before (one chat per agent, never a `chat_id`).
+    var multiChat = false
+    /// More facts about a chat in `hello.ack.chats`, by key (title, working, needs_you, session_id).
+    var liveChatFacts: [String: [String: Any]] = [:]
+    /// The project each new chat asked for, by key.
+    var chatProjects: [String: String] = [:]
+    /// The chat `chat.open` puts a conversation in.
+    var opensChat = "default.c-0123456789abcdef"
+
+    private func liveChat(_ key: String) -> [String: Any] {
+        let chat = ChatKey(key)
+        var data: [String: Any] = ["profile_id": chat.profileId, "read": readMarkers[key] ?? 0,
+                                   "last_at": Double(history.last { $0.profile == key }?.seq ?? 0)]
+        if let chatId = chat.chatId { data["chat_id"] = chatId }
+        return data.merging(liveChatFacts[key] ?? [:]) { _, fact in fact }
+    }
+
+    /// The chat a request is about.
+    private func chatKey(of message: [String: Any]) -> String {
+        message["chat_id"] as? String ?? message["profile_id"] as? String ?? ""
+    }
+
     /// The routing saved by models.routing.set (docs/model-picker.md).
     var routing: [String: Any] = ["mode": "balanced", "hosts": []]
     /// Backup models (docs/backup-models.md): each agent's saved entries, and every agent's main model.
@@ -1528,6 +1551,11 @@ final class FakeHost: @unchecked Sendable {
                 ack["boot"] = restartBoot
                 if restartPending { ack["restarting"] = true }
             }
+            if multiChat, data["multi_chat"] as? Bool == true {
+                let mains = profiles.compactMap { $0["profile_id"] }
+                let extras = Set(history.map(\.profile) + liveChatFacts.keys).filter { ChatKey($0).isExtra }.sorted()
+                ack["chats"] = (mains + extras).map(liveChat)
+            }
             send(type: "hello.ack", id: id, data: ack, on: connection)
             for (sent, event) in replay.enumerated() {
                 if let cutsReplayAfter, sent == cutsReplayAfter {
@@ -1541,7 +1569,7 @@ final class FakeHost: @unchecked Sendable {
             if resendSafe, let rev = ack["rev"] { send(type: "replay.done", id: id, data: ["rev": rev], on: connection) }
 
         case "history.fetch":
-            let profile = message["profile_id"] as? String ?? ""
+            let profile = chatKey(of: message)
             let before = data["before_seq"] as? Int ?? Int.max
             let limit = data["limit"] as? Int ?? 100
             let older = history.filter { $0.profile == profile && $0.seq < before }
@@ -1905,7 +1933,7 @@ final class FakeHost: @unchecked Sendable {
                  profileId: message["profile_id"] as? String, on: connection)
 
         case "chat.read":
-            let profile = message["profile_id"] as? String ?? ""
+            let profile = chatKey(of: message)
             if let seq = data["seq"] as? Int, seq > readMarkers[profile] ?? 0 { readMarkers[profile] = seq }
 
         case "device.unpair":
@@ -2123,6 +2151,15 @@ final class FakeHost: @unchecked Sendable {
             }
             send(type: "chats.search.result", id: id, data: ["results": results], on: connection)
 
+        case "chat.open":
+            let sid = data["session_id"] as? String ?? ""
+            if otherAppSessions.contains(sid), continuityAllowed != true {
+                send(error: "NEEDS_PERMISSION", reason: "This chat started in another app.", id: id, on: connection, close: false)
+                return
+            }
+            send(type: "chat.open.result", id: id, data: ["chat_id": opensChat, "session_id": sid, "created": true],
+                 profileId: message["profile_id"] as? String, on: connection)
+
         case "continuity.allow":
             continuityAllowed = true
             send(type: "continuity.allow.result", id: id,
@@ -2291,15 +2328,17 @@ final class FakeHost: @unchecked Sendable {
             if resendSafe, let known = clientIds.first(where: { $0.value == id })?.key,
                let event = history.first(where: { $0.seq == known }) {
                 // Had it already: only the answer again.
-                send(type: "chat.message", data: messageData(event), profileId: profile, on: connection)
+                send(type: "chat.message", data: messageData(event), profileId: event.profile, on: connection)
                 return
             }
             let text = data["text"] as? String ?? ""
             let reply = "\(profile) says: \(text)"
             let seq = (history.last?.seq ?? 0) + 1
+            let chat = chatKey(of: message)
+            if let project = data["project_id"] as? String { chatProjects[chat] = project }
             clientIds[seq] = id
-            history.append((seq, "user", text, profile))
-            history.append((seq + 1, "assistant", reply, profile))
+            history.append((seq, "user", text, chat))
+            history.append((seq + 1, "assistant", reply, chat))
             // Like the plugin: the sender gets its own message back with its seq and client_id.
             var echo = messageData(history[history.count - 2])
             if let id { echo["client_id"] = id }
@@ -2313,9 +2352,9 @@ final class FakeHost: @unchecked Sendable {
                 sentVoice.append(voice)
             }
             if losesAnswers { return }
-            send(type: "chat.message", data: echo, profileId: profile, on: connection)
+            send(type: "chat.message", data: echo, profileId: chat, on: connection)
             send(type: "chat.message", data: messageData(history[history.count - 1]),
-                 profileId: profile, on: connection)
+                 profileId: chat, on: connection)
 
         default:
             break
@@ -2331,7 +2370,12 @@ final class FakeHost: @unchecked Sendable {
             "v": 1, "id": id ?? UUID().uuidString, "type": type,
             "instance_id": pretendInstanceId ?? instanceId, "ts": "2026-11-07T21:05:00Z", "data": data,
         ]
-        if let profileId { envelope["profile_id"] = profileId }
+        if let profileId {
+            // A chat's key stands for its agent and, from a plugin with several chats, its `chat_id`.
+            let chat = ChatKey(profileId)
+            envelope["profile_id"] = chat.profileId
+            if multiChat, let chatId = chat.chatId { envelope["chat_id"] = chatId }
+        }
         guard let body = try? JSONSerialization.data(withJSONObject: envelope) else { return }
         let metadata = NWProtocolWebSocket.Metadata(opcode: .text)
         let context = NWConnection.ContentContext(identifier: "message", metadata: [metadata])

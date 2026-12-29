@@ -27,6 +27,7 @@ A message you send either reaches your agent once, or stays on the phone and say
 - **A voice reply cut off by a restart** shows its text with a short explanation instead of loading for ever.
 
 ## In the plugin
+- **A message waiting behind a reply another app is writing** is kept: it survives a Hermes restart and is given to the agent after it (if it can't be, the chat says to send it again). `/stop` in that chat drops what is waiting.
 - **One dead phone holds up nobody.** Each connection has its own queue and its own writer; saving a message and giving it to the agent never wait for a phone. A connection that takes nothing for 60 seconds is dropped. Of a reply being written, a slow phone gets only the latest version.
 - **The agent gets a chat's messages in the order they were sent**, also a text right after a photo or voice note, whose file is read first. None waits more than 10 seconds for the one before it. Other chats don't wait.
 - **When Hermes stops,** messages just saved are still given to the agent (at most 3 seconds).

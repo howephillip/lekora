@@ -26,11 +26,13 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
 
 from .store import Store, TokenExpired, TokenInvalid
+from .threads import MAIN_CHATS_EACH, LiveChatError, agent_of, from_wire, is_extra, is_group, wire
 from .ws import ConnectionClosed, ServerConnection, serve
 
 if TYPE_CHECKING:
     from .profile_admin import ProfileAdmin
     from .prompts import Prompts
+    from .threads import ChatRegistry
 
 log = logging.getLogger(__name__)
 
@@ -66,6 +68,18 @@ NOTES_TOGETHER = 60.0
 RECENT_PER_PROFILE = 50   # a phone with no cache gets each agent's newest 50 messages
 MAX_CHANGES_REPLAY = 1000  # more changes than this waiting: send the recent ones instead
 PAGE_LIMIT = 100           # history.fetch page size cap
+# Several chats per agent (docs/multiple-chats.md). The requests whose envelope names a chat (``chat_id``);
+# the others are about the agent.
+PER_CHAT = ("chat.send", "history.fetch", "chat.read", "prompt.respond", "delegation.stop", "settings.get",
+            "settings.set", "settings.action", "model.picker", "status_updates.set", "call.state", "voice.log",
+            "voice.timing", "live.audio", "live.engine.get", "live.engine.set", "live.start", "live.stop",
+            "live.ask", "live.mute")
+# ...of those, the ones taken for a chat that doesn't exist (yet): its first message, what a phone only tells
+# us, and what's about the agent's calls.
+MAY_BE_NEW = ("chat.send", "call.state", "voice.log", "voice.timing", "live.audio", "live.engine.get",
+              "live.engine.set", "live.stop", "live.mute")
+NEEDS_YOU = ("approval", "question", "confirm", "login")  # cards a chat waits on
+TITLE_WAIT = 10.0          # Hermes may name a chat a moment after its first turn
 
 # (profile_id, text, message_id[, files=[{path, name, mime}]])
 Dispatch = Callable[..., Awaitable[None]]
@@ -79,6 +93,10 @@ def _now() -> str:
 
 MAX_INSTANCE_NAME = 40
 MAX_USER_NAME = 80
+
+
+class _OtherChat(str):
+    """A frame about a chat beside an agent's main one: only phones that keep several chats get it."""
 
 
 @dataclass(eq=False)
@@ -112,6 +130,7 @@ class _Conn:
     _wake: asyncio.Event = field(default_factory=asyncio.Event)
     _ended: Optional[ConnectionClosed] = None
     call: Optional[_Call] = None  # None: it never said (an older app)
+    multi_chat: bool = False      # it keeps several chats per agent (hello.multi_chat)
 
     @property
     def authed(self) -> bool:
@@ -243,6 +262,11 @@ class Gateway:
         self.schedules: Optional[Any] = None   # Schedules: agents' Hermes cron jobs (docs/scheduler.md)
         self.chats: Optional[Any] = None       # ChatSessions: past chats (docs/chats.md)
         self.projects: Optional[Any] = None    # Projects (docs/projects.md)
+        # Several live chats per agent (docs/multiple-chats.md); set by LekoraService. None: one each.
+        self.threads: Optional["ChatRegistry"] = None
+        self._working: set[str] = set()   # chats an agent is working in
+        self._needed: set[str] = set()    # chats last told to be waiting for the user
+        self.title_wait = TITLE_WAIT
         # The voice notes waiting for Hermes' transcript, per chat, oldest first: (seq, when) (docs/voice.md).
         self._awaiting_transcript: dict[str, list[tuple[int, float]]] = {}
         # The last message of each chat still being given to the agent; the next one waits for it.
@@ -323,8 +347,9 @@ class Gateway:
             "data": data,
         }
         if profile_id is not None:
-            env["profile_id"] = profile_id
-        return json.dumps(env)
+            env.update(wire(profile_id))  # a chat's key: the agent, and which of its chats
+        text = json.dumps(env)
+        return _OtherChat(text) if "chat_id" in env else text
 
     async def _send(self, conn: _Conn, text: str) -> None:
         """An answer to this phone; waits until it's written. For all phones: ``_tell_phones``."""
@@ -332,8 +357,10 @@ class Gateway:
 
     def _tell_phones(self, payload: str, but: Optional[_Conn] = None, key: Optional[str] = None) -> None:
         """To every connected phone (``but`` one), without waiting for any of them."""
+        other_chat = isinstance(payload, _OtherChat)
         for conn in list(self._conns):
-            if conn is not but and conn.authed and self.store.is_device_active(conn.device_id):
+            if conn is not but and conn.authed and self.store.is_device_active(conn.device_id) \
+                    and (conn.multi_chat or not other_chat):
                 conn.push(payload, key)
 
     @staticmethod
@@ -403,16 +430,23 @@ class Gateway:
             review=ev.payload.get("review"), session=self._session_of(ev),
             delegation=ev.payload.get("delegation"), speaker=ev.payload.get("speaker"),
             notice=ev.payload.get("notice"), from_app=ev.payload.get("from_app")),
-            profile_id=ev.profile_id)
+            profile_id=ev.chat)
 
     # ---- publishing (agent -> phones) --------------------------------------
 
     def _phone(self, chat_id: str) -> tuple[str, Optional[str]]:
         """The phone's chat for a Hermes chat, and who spoke: a member's chat of a group is the
-        group's chat, spoken by that member (docs/group-chats.md). Anything else is itself."""
-        if self.groups is None:
-            return chat_id, None
-        return self.groups.phone(chat_id)
+        group's chat, spoken by that member (docs/group-chats.md). A chat that was since removed (a scheduled job
+        or background result can outlive it) is its agent's main chat, so it's never made again. Anything else
+        is itself."""
+        chat, speaker = self.groups.phone(chat_id) if self.groups is not None else (chat_id, None)
+        if speaker is None and self._removed(chat):
+            chat = agent_of(chat)
+        return chat, speaker
+
+    def _removed(self, chat_key: str) -> bool:
+        """An extra chat that isn't there (any more)."""
+        return self.threads is not None and is_extra(chat_key) and not self.threads.is_known(chat_key)
 
     def phone_key(self, chat_id: str) -> str:
         return self._phone(chat_id)[0]
@@ -430,6 +464,7 @@ class Gateway:
         chat, speaker = self._phone(profile_id)
         if speaker is not None:
             return await self._publish_group_message(profile_id, chat, speaker, text, role, draft_id, notice)
+        profile_id = chat  # the main chat, for a removed one
         payload: dict[str, Any] = {"role": role, "text": text}
         if notice:
             payload["notice"] = notice
@@ -517,8 +552,9 @@ class Gateway:
         return "opus" if conn.call.opus else "pcm"
 
     def _voice_phones(self, profile_id: str, form: str) -> list[_Conn]:
+        other_chat = is_extra(profile_id)
         return [conn for conn in self._conns if conn.authed and self._voice_form(conn, profile_id) == form
-                and self.store.is_device_active(conn.device_id)]
+                and (conn.multi_chat or not other_chat) and self.store.is_device_active(conn.device_id)]
 
     def voice_wanted(self, profile_id: str, form: str) -> bool:
         return bool(self._voice_phones(profile_id, form))
@@ -606,6 +642,7 @@ class Gateway:
         chat, speaker = self._phone(profile_id)
         seq = self.store.append_event(chat, "chat.message", self._said({"role": role, "text": text, "card": card}, speaker))
         await self._broadcast(self.store.get_event(seq))
+        self._needs_changed(chat)
         return seq
 
     async def update_card(self, seq: int, card: dict, text: Optional[str] = None) -> None:
@@ -619,6 +656,7 @@ class Gateway:
         updated = self.store.update_event_payload(seq, payload)
         if updated is not None:
             await self._broadcast(updated)
+            self._needs_changed(updated.chat)
 
     async def publish_helpers(self, profile_id: str, text: str, delegation: dict) -> int:
         """A Delegated card (docs/delegation.md), saved as a chat message and sent to every phone."""
@@ -656,6 +694,7 @@ class Gateway:
             await self._broadcast_ephemeral(self._envelope(
                 "chat.draft", {"draft_id": draft_id, "text": text, "speaker": speaker}, profile_id=chat))
             return
+        profile_id = chat  # the main chat, for a removed one
         if text and self.voice_replies is not None:
             # Voice or text is decided before phones see the first words, so a phone never
             # starts reading a voice reply with the iPhone voice (owner, 2026-11-13: both at once).
@@ -677,10 +716,18 @@ class Gateway:
         data: dict[str, Any] = {"active": active}
         if active and status:
             data["status"] = status
+        if self._removed(profile_id):
+            return  # nothing to save, and it mustn't switch the main chat's own "working" off
         chat, speaker = self._phone(profile_id)
         if speaker:
             data["speaker"] = speaker
         await self._broadcast_ephemeral(self._envelope("chat.typing", data, profile_id=chat))
+        if not speaker and active != (chat in self._working):
+            (self._working.add if active else self._working.discard)(chat)
+            if self.threads is not None and self._several_phones():
+                self._spawn(self.publish_chat_updated(chat))
+                if not active:
+                    self._spawn(self._look_again(chat))
 
     async def _broadcast_ephemeral(self, payload: str, key: Optional[str] = None) -> None:
         self._tell_phones(payload, key=key)
@@ -699,7 +746,7 @@ class Gateway:
             review=ev.payload.get("review"), session=self._session_of(ev),
             delegation=ev.payload.get("delegation"), speaker=ev.payload.get("speaker"),
             notice=ev.payload.get("notice"), from_app=ev.payload.get("from_app")),
-            profile_id=ev.profile_id)
+            profile_id=ev.chat)
         # Queued in the order they were saved, and nothing here waits for a phone.
         for conn in list(self._conns):
             if not conn.authed:
@@ -708,6 +755,8 @@ class Gateway:
                 # Revoked from the CLI while connected: send nothing more, drop it.
                 self._spawn(conn.ws.close(1008, "AUTH_FAILED"))
                 continue
+            if isinstance(payload, _OtherChat) and not conn.multi_chat:
+                continue  # an app that keeps one chat per agent
             if ev.rev <= max(conn.sent_rev, conn.sent_revs.get(ev.seq, 0)):
                 continue  # already delivered, by the replay or as a newer version
             conn.push(payload)
@@ -772,6 +821,11 @@ class Gateway:
             raise _Reject("INVALID_MESSAGE", "instance_id does not match this host",
                           False, True, msg_id)
 
+        if conn.authed and type_ not in ("pair.request", "hello", "device.unpair") \
+                and self.store.is_device_active(conn.device_id):
+            # From here on, "profile_id" of a request about a chat is that chat's key.
+            env["profile_id"] = self._addressed(conn, msg_id, type_, env.get("profile_id"), env.get("chat_id"))
+
         if type_ == "pair.request":
             await self._pair(conn, msg_id, data)
         elif type_ == "hello":
@@ -802,7 +856,7 @@ class Gateway:
         elif type_ in ("file.upload.begin", "file.upload.chunk", "file.upload.end", "file.read", "files.usage"):
             await self._file_request(conn, msg_id, type_, env.get("profile_id"), data)
         elif type_ in ("chats.list", "chat.history", "chat.resume", "chats.overview", "chats.search", "chat.delete",
-                       "chat.rename"):
+                       "chat.rename", "chat.open"):
             await self._chats_request(conn, msg_id, type_, env.get("profile_id"), data)
         elif type_ in PROJECT_REQUESTS:
             await self._projects_request(conn, msg_id, type_, data)
@@ -968,7 +1022,10 @@ class Gateway:
         # The instance's addresses as they are now (home network, Tailscale): the phone keeps them, so a new
         # address never needs pairing again (owner, 2026-11-22).
         current = await self._current_endpoints()
-        conn.device_id = device_id
+        several = data.get("multi_chat") is True and self.threads is not None
+        # Looked up before the phone gets live messages, which must come after the reply to its hello.
+        described = await self._describe(self._listed_chats(self._profiles())) if several else {}
+        conn.device_id, conn.multi_chat = device_id, several
         # Back in the middle of a call: the voice goes on in its form until the phone says otherwise.
         conn.call = self._calls.get(device_id)
         profiles = self._profiles()
@@ -991,18 +1048,18 @@ class Gateway:
         # meanwhile can slip between the replay and the live messages.
         rev_now = self.store.current_rev()
         if since_rev is None:  # an app from before chat history: everything after last_seq
-            replay = [e for e in self.store.fetch_events_since(last_seq)
+            replay = [e for e in self.store.fetch_events_since(last_seq, all_chats=several)
                       if e.event_type == "chat.message"]
         else:
             replay = []
             if since_rev > 0:
-                replay = self.store.messages_changed_since(since_rev, MAX_CHANGES_REPLAY + 1)
+                replay = self.store.messages_changed_since(since_rev, MAX_CHANGES_REPLAY + 1, all_chats=several)
             # Behind a removal: only the recent messages make the phone drop what it saved.
             if since_rev > 0 and since_rev >= self.store.removed_at_rev() and len(replay) <= MAX_CHANGES_REPLAY:
                 ack["replay"] = "changes"
             else:
                 ack["replay"] = "recent"
-                replay = self.store.recent_messages(RECENT_PER_PROFILE)
+                replay = self.store.recent_messages(RECENT_PER_PROFILE, all_chats=several)
             ack["rev"] = rev_now
             # Every message id is remembered for good, so the phone may send one again after a lost
             # connection; and "replay.done" follows the messages below (docs/message-delivery.md).
@@ -1013,9 +1070,19 @@ class Gateway:
                 for group in self.groups.list():
                     key = self.groups.key(group["group_id"])
                     ack["read"][key] = self.store.read_marker(key)
+        listed: dict[str, None] = {}
+        if several:  # the live chats: each agent's, and any other the replay has messages of
+            offered = {p["profile_id"] for p in profiles}
+            listed = dict.fromkeys(self._listed_chats(profiles))
+            listed.update(dict.fromkeys(e.chat for e in replay if is_extra(e.chat) and e.profile_id in offered))
+            needing = self._needing()
+            self._needed |= needing
+            ack["chats"] = [self._live_chat(key, described.get(key) or {}, needing) for key in listed]
+        if since_rev is not None:
             # Each chat's Status Updates setting (docs/status-updates.md): the phone filters notices by it.
             from . import status_updates
-            ack["status_updates"] = status_updates.for_chats(self.store, ack["read"].keys())
+            ack["status_updates"] = status_updates.for_chats(
+                self.store, [*ack["read"], *(key for key in listed if is_extra(key))])
         if current:
             ack["endpoints"] = current
         # The agents as they are now (reading the addresses may have taken a moment), and whether one is being
@@ -1094,9 +1161,27 @@ class Gateway:
                 for_agent = f'{text}\n\n(About the artifact "{about["title"]}", id {about["artifact_id"]}, version {about["version"]}.)'
             if msg_id:
                 payload["client_id"] = msg_id
+            made = False
+            if self.threads is not None and group is None:
+                # Its chat is ready for the agent before the message is saved, so it's saved with the right
+                # conversation; a new chat is made here.
+                made = is_extra(profile_id) and not self.threads.is_known(profile_id)
+                project = data.get("project_id") if made else None
+                try:
+                    await self._ready_chat(profile_id, project if isinstance(project, str) and project else None)
+                except Exception as exc:
+                    # Not delivered: there is no conversation to deliver it to, or the chat's own one couldn't
+                    # be reopened and delivering would start a new one over it.
+                    if is_extra(profile_id) or isinstance(exc, LiveChatError):
+                        raise
+                    log.error("Lekora: couldn't check the chat's conversation: %s", _what_failed(exc))
+                if await self._already_received(conn, msg_id):
+                    return  # sent again on a new connection meanwhile
             seq = self.store.append_event(profile_id, "chat.message", payload)
         except (_Reject, ConnectionClosed):
             raise
+        except LiveChatError as exc:
+            raise _Reject(exc.code, exc.reason, True, False, msg_id) from None
         except Exception as exc:
             # Answered, with the connection kept: closing it would have the phone send this message again
             # and again (docs/message-delivery.md).
@@ -1113,6 +1198,10 @@ class Gateway:
         # Every phone gets it, the sender too: client_id tells it which bubble now has this seq.
         with _agent_still_gets_it("showing a message on the phones"):
             await self._broadcast(self.store.get_event(seq))
+        if made:
+            with _agent_still_gets_it("telling the phones of a new chat"):
+                self._tell_status_updates(profile_id)
+                self._spawn(self.publish_chat_updated(profile_id))
         if group is not None:
             # A group: every addressed member gets its turn (docs/group-chats.md).
             self._spawn(self.groups.user_said(profile_id, seq, text, attachments))
@@ -1139,11 +1228,11 @@ class Gateway:
             del self._handing[profile_id]
 
     def _known_profile(self, profile_id: Any, msg_id: Optional[str]) -> str:
-        """An agent's id, or a group's chat (docs/group-chats.md)."""
+        """An agent's id, one of its chats' keys (``_addressed``), or a group's chat (docs/group-chats.md)."""
         if self.groups is not None and self.groups.group_for_key(profile_id) is not None:
             return profile_id
         known = {p["profile_id"] for p in self._profiles()}
-        if not isinstance(profile_id, str) or profile_id not in known:
+        if not isinstance(profile_id, str) or agent_of(profile_id) not in known:
             raise _Reject("UNKNOWN_PROFILE", "Unknown profile", True, False, msg_id)
         return profile_id
 
@@ -1332,6 +1421,11 @@ class Gateway:
                                               msg_id=msg_id, profile_id=chat))
         payload = self._envelope("status_updates.changed", {"value": value}, profile_id=chat)
         self._tell_phones(payload, but=conn)
+        if self.threads is not None and not is_extra(chat) and not is_group(chat):
+            # The agent's chats without a setting of their own follow its main one.
+            for other in self.threads.list(chat, MAIN_CHATS_EACH + 1):
+                if is_extra(other.key) and self.store.get_app_setting(other.key, status_updates.KEY) is None:
+                    self._tell_phones(self._envelope("status_updates.changed", {"value": value}, profile_id=other.key))
 
     def _spawn(self, coro) -> None:
         task = asyncio.create_task(coro)
@@ -1482,13 +1576,157 @@ class Gateway:
         await self._broadcast(self.store.get_event(seq))
         return seq
 
+    # ---- several chats per agent (docs/multiple-chats.md, protocol.md §37) ---------
+
+    def _addressed(self, conn: _Conn, msg_id: Optional[str], type_: str, profile_id: Any, chat_id: Any) -> Any:
+        """A request's ``profile_id`` with its ``chat_id``: the chat's key, or ``profile_id`` as it came when it
+        means the main chat or the request is about the agent."""
+        if isinstance(profile_id, str) and is_extra(profile_id):
+            raise _Reject("UNKNOWN_PROFILE", "Unknown profile", True, False, msg_id)  # chats go in chat_id
+        if type_ not in PER_CHAT or chat_id in (None, "", profile_id):
+            return profile_id
+        try:
+            if not conn.multi_chat or not isinstance(profile_id, str):
+                raise ValueError("this app didn't say it keeps several chats")
+            key = from_wire(profile_id, chat_id)
+        except ValueError:
+            raise _Reject("INVALID_REQUEST", "That chat isn't one of this agent's", True, False, msg_id) from None
+        self._known_profile(profile_id, msg_id)
+        if type_ not in MAY_BE_NEW and not self.threads.is_known(key):  # type: ignore[union-attr]
+            raise _Reject("UNKNOWN_CHAT", "That chat isn't there any more", True, False, msg_id)
+        return key
+
+    async def _ready_chat(self, chat_key: str, project_id: Optional[str] = None) -> None:
+        """Before a message is saved and handed over: the chat is made or put back on its conversation, and a
+        new one that was started in a project goes into it."""
+        session = await self.threads.ready(chat_key, project_id)  # type: ignore[union-attr]
+        chat = self.threads.get(chat_key)  # type: ignore[union-attr]
+        if session and chat is not None and chat.pending_project_id and self.projects is not None:
+            with _agent_still_gets_it("putting a chat in its project"):
+                await self.projects.started(chat_key, session)
+
+    def _chat_on(self, profile_id: str, session_id: str) -> Optional[str]:
+        """The live chat on this conversation, if any."""
+        if self.threads is None or not session_id:
+            return None
+        try:
+            return self.threads.holder(profile_id, [session_id])
+        except Exception:
+            log.debug("Lekora: couldn't tell which chat is on a conversation", exc_info=True)
+            return None
+
+    def _listed_chats(self, profiles: list[dict]) -> list[str]:
+        """The keys of ``hello.ack.chats``: every agent's main chat and its other chats used last."""
+        keys: list[str] = []
+        for agent in (p["profile_id"] for p in profiles):
+            keys.append(agent)
+            keys += [c.key for c in self.threads.list(agent) if is_extra(c.key)][:MAIN_CHATS_EACH]  # type: ignore[union-attr]
+        return keys
+
+    async def _describe(self, keys: list[str]) -> dict:
+        """What Hermes knows of these chats: conversation, title, preview, project."""
+        if self.chats is None or not keys:
+            return {}
+        try:
+            return await asyncio.to_thread(self.chats.describe, keys) or {}
+        except Exception:
+            log.warning("Lekora: couldn't read the chats' titles", exc_info=True)
+            return {}
+
+    def _needing(self) -> set[str]:
+        """The chats with a card waiting for the user."""
+        return {e.chat for e in self.store.pending_cards()
+                if (e.payload.get("card") or {}).get("kind") in NEEDS_YOU}
+
+    def _live_chat(self, chat_key: str, described: dict, needing: Optional[set[str]] = None) -> dict:
+        data: dict[str, Any] = dict(wire(chat_key))
+        chat = self.threads.get(chat_key)  # type: ignore[union-attr]
+        for name in ("session_id", "title", "preview", "project_id"):
+            if described.get(name):
+                data[name] = described[name]
+        if "session_id" not in data:
+            session = self.threads.session(chat_key)  # type: ignore[union-attr]
+            if session:
+                data["session_id"] = session
+        if chat is not None and chat.last_at > 0:
+            data["last_at"] = chat.last_at
+        data.update(read=self.store.read_marker(chat_key), working=chat_key in self._working,
+                    needs_you=chat_key in (self._needing() if needing is None else needing))
+        return data
+
+    def _several_phones(self) -> list[_Conn]:
+        return [c for c in self._conns if c.authed and c.multi_chat and self.store.is_device_active(c.device_id)]
+
+    def _tell_several(self, payload: str) -> None:
+        """To the phones that keep several chats (main chats' news too)."""
+        for conn in self._several_phones():
+            conn.push(payload)
+
+    async def publish_chat_updated(self, chat_key: str) -> None:
+        """A chat was made, or something about it besides its messages changed (``chat.updated``)."""
+        if self.threads is None or is_group(chat_key) or not self._several_phones():
+            return
+        described = await self._describe([chat_key])
+        if not self.threads.is_known(chat_key):
+            return  # removed meanwhile
+        # Working and waiting are read now, after the wait: a late one never says something old.
+        self._tell_several(self._envelope("chat.updated", self._live_chat(chat_key, described.get(chat_key) or {}),
+                                          profile_id=chat_key))
+
+    def publish_chat_removed(self, chat_key: str) -> None:
+        self._working.discard(chat_key)
+        self._needed.discard(chat_key)
+        self._tell_several(self._envelope("chat.updated", {**wire(chat_key), "removed": True}, profile_id=chat_key))
+
+    async def _look_again(self, chat_key: str) -> None:
+        await asyncio.sleep(self.title_wait)
+        await self.publish_chat_updated(chat_key)
+
+    def _needs_changed(self, chat_key: str) -> None:
+        if self.threads is None or is_group(chat_key):
+            return
+        needs = chat_key in self._needing()
+        if needs != (chat_key in self._needed):
+            (self._needed.add if needs else self._needed.discard)(chat_key)
+            if self._several_phones():
+                self._spawn(self.publish_chat_updated(chat_key))
+
+    def _tell_status_updates(self, chat_key: str) -> None:
+        """A chat that's new to the phones follows its agent's main chat until it has a setting of its own."""
+        from . import status_updates
+        value = status_updates.get(self.store, chat_key)
+        if value != status_updates.DEFAULT:
+            self._tell_phones(self._envelope("status_updates.changed", {"value": value}, profile_id=chat_key))
+
+    async def _chat_open(self, conn: _Conn, msg_id: Optional[str], profile_id: str, data: dict) -> None:
+        """A past conversation as a live chat (``chat.open``)."""
+        from .chat_sessions import ChatError
+        if self.threads is None or not conn.multi_chat:
+            raise _Reject("UNAVAILABLE", "Opening past chats isn't available on this Hermes instance",
+                          True, False, msg_id)
+        try:
+            opened = await self.chats.open(profile_id, str(data.get("session_id") or ""))  # type: ignore[union-attr]
+        except (ChatError, LiveChatError) as exc:
+            raise _Reject(exc.code, exc.reason, True, False, msg_id)
+        for event in opened.moved:  # sent again: they're in this chat now
+            await self._broadcast(event)
+        self._tell_phones(self._envelope("chat.read", {"seq": self.store.read_marker(opened.key)},
+                                         profile_id=opened.key))
+        if opened.created:
+            self._tell_status_updates(opened.key)
+        await self.publish_chat_updated(opened.key)
+        result: dict[str, Any] = {"session_id": str(data.get("session_id")), "created": opened.created}
+        if is_extra(opened.key):
+            result["chat_id"] = opened.key
+        await self._send(conn, self._envelope("chat.open.result", result, msg_id=msg_id, profile_id=profile_id))
+
     # ---- past chats (docs/chats.md) ------------------------------------------
 
     def _session_of(self, ev) -> Optional[str]:
         if self.chats is None or ev is None:
             return None
         try:
-            return self.chats.session_of(ev.profile_id, ev.payload, ev.created_at)
+            return self.chats.session_of(ev.chat, ev.payload, ev.created_at)
         except Exception:
             return None
 
@@ -1507,6 +1745,9 @@ class Gateway:
             await self._send(conn, self._envelope(type_ + ".result", result, msg_id=msg_id))
             return
         profile_id = self._known_profile(profile_id, msg_id)
+        if type_ == "chat.open":
+            await self._chat_open(conn, msg_id, profile_id, data)
+            return
         if type_ == "chats.list":
             result = await asyncio.to_thread(self.chats.list, profile_id, str(data.get("query") or ""),
                                              everyone, data.get("before"), data.get("limit"),
@@ -1523,10 +1764,16 @@ class Gateway:
             elif type_ == "chat.delete":
                 # Owner, 2026-12-23: any chat, from any app, with Hermes' own delete (a copy kept first).
                 name = next((p.get("name") for p in self._profiles() if p.get("profile_id") == profile_id), None)
+                on_it = self._chat_on(profile_id, session_id)
                 try:
-                    await self.chats.delete(profile_id, chat, name=name)
+                    deleted = await self.chats.delete(profile_id, chat, name=name)
                 except ChatError as exc:
                     raise _Reject(exc.code, exc.reason, True, False, msg_id)
+                removed = list(deleted.get("removed") or []) if isinstance(deleted, dict) else []
+                for key in removed:
+                    self.publish_chat_removed(key)
+                if on_it and on_it not in removed:
+                    self._spawn(self.publish_chat_updated(on_it))
                 left = self.projects is not None and await asyncio.to_thread(
                     self.projects.forget_chat, profile_id, session_id)
                 result = {"session_id": session_id}
@@ -1547,13 +1794,17 @@ class Gateway:
                 # Every phone shows the new name (this one too: its other screens update from it).
                 renamed = self._envelope("chat.renamed", result, profile_id=profile_id)
                 self._tell_phones(renamed)
+                on_it = self._chat_on(profile_id, session_id)
+                if on_it:
+                    self._spawn(self.publish_chat_updated(on_it))
                 return
             else:
                 try:
-                    await self.chats.resume(profile_id, session_id, chat)
-                except ChatError as exc:
+                    await self.chats.resume(profile_id, session_id, chat, multi_chat=conn.multi_chat)
+                except (ChatError, LiveChatError) as exc:
                     raise _Reject(exc.code, exc.reason, True, False, msg_id)
                 result = {"session_id": session_id}
+                self._spawn(self.publish_chat_updated(profile_id))  # the main chat is on it now
         await self._send(conn, self._envelope(type_ + ".result", result, msg_id=msg_id, profile_id=profile_id))
 
     async def _continuity_allow(self, conn: _Conn, msg_id: Optional[str]) -> None:
@@ -1581,6 +1832,8 @@ class Gateway:
 
     async def publish_from_app(self, profile_id: str, payload: dict, created_at: Optional[str]) -> None:
         """A turn another app took in this agent's Lekora conversation: into the chat, to every phone."""
+        if self._removed(profile_id):
+            profile_id = agent_of(profile_id)
         seq = self.store.append_event(profile_id, "chat.message", payload, created_at=created_at)
         await self._broadcast(self.store.get_event(seq))
 
@@ -1614,6 +1867,11 @@ class Gateway:
         await self._send(conn, self._envelope(type_ + ".result", result, msg_id=msg_id))
         if type_ not in ("projects.list", "projects.get"):
             await projects.changed()
+        if type_ == "projects.assign" and self.threads is not None and isinstance(data.get("profile_id"), str):
+            key = data.get("chat_id") or self._chat_on(data["profile_id"], str(data.get("session_id") or "")) \
+                or data["profile_id"]
+            if isinstance(key, str) and agent_of(key) == data["profile_id"]:
+                self._spawn(self.publish_chat_updated(key))
 
     async def _project_note(self, profile_id: str, text: Optional[str] = None) -> Optional[str]:
         """For a turn in a chat that's in a project: its name and goal, as Hermes' per-turn chat
@@ -1625,7 +1883,7 @@ class Gateway:
             known = await self.projects.switched(profile_id, text)
             if self.projects.switching(profile_id, text) or not known:
                 return None  # a command that leaves this chat, or which chat it lands in isn't known
-            if not self.projects.has_chats(profile_id):
+            if not self.projects.has_chats(agent_of(profile_id)):
                 return None
             return await asyncio.to_thread(self.projects.note, profile_id)
         except Exception:
@@ -1897,7 +2155,8 @@ class Gateway:
 
     async def publish_artifact_changed(self, profile_id: str, artifact: dict) -> None:
         """Phones showing this artifact load its new version."""
-        await self._broadcast_ephemeral(self._envelope("artifact.changed", {"artifact": artifact}, profile_id=profile_id))
+        await self._broadcast_ephemeral(self._envelope("artifact.changed", {"artifact": artifact},
+                                                       profile_id=agent_of(profile_id)))
 
     async def _artifact_request(self, conn: _Conn, msg_id: Optional[str], type_: str,
                                 profile_id: Any, data: dict) -> None:
@@ -2041,6 +2300,14 @@ class Gateway:
         listener = lambda text, final: updates.put_nowait((text, final))  # noqa: E731
         self.reply_listeners.setdefault(profile_id, []).append(listener)
         try:
+            if self.threads is not None:
+                try:
+                    await self._ready_chat(profile_id)
+                except LiveChatError as exc:
+                    yield exc.reason  # said in the call; delivering would start a new conversation over it
+                    return
+                except Exception as exc:
+                    log.error("Lekora: couldn't check the chat's conversation: %s", _what_failed(exc))
             seq = self.store.append_event(profile_id, "chat.message", {"role": "user", "text": request})
             with _agent_still_gets_it("showing a message on the phones"):
                 await self._broadcast(self.store.get_event(seq))

@@ -276,6 +276,17 @@ async def test_a_task_handed_to_another_agent_shows_in_the_chat_it_came_from(gw,
     assert card["text"] == "Delegated 1 task to researcher (1 open)"
 
 
+async def test_the_chat_of_a_handed_off_task_may_be_looked_up_off_the_loop(gw, store, board, board_helpers):
+    async def lookup(session, by):
+        return await asyncio.to_thread({("sess-1", "assistant"): "assistant"}.get, (session, by))
+    board_helpers._chat_for = lookup
+    await board_helpers.board_tick()
+    ws = await phone(gw, store)
+    board.add("t_1", "Fix the nightly backups", "researcher")
+    await board_helpers.board_tick()
+    assert cards(await drain(ws))[-1]["delegation"]["helpers"][0]["task"] == "t_1"
+
+
 async def test_tasks_from_elsewhere_are_not_shown(gw, store, board, board_helpers):
     await board_helpers.board_tick()
     ws = await phone(gw, store)

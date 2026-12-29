@@ -26,7 +26,8 @@ public struct ChatEntry: Identifiable, Equatable, Codable {
 
     /// The `chat.send` envelope id for messages sent from this phone, or "seq-<n>" for host messages.
     public let id: String
-    public let profileId: String
+    /// The chat it's in (`ChatKey`): the agent for its main chat. The instance can move a message to another one.
+    public var profileId: String
     public var role: Role
     public var text: String
     /// Host sequence number; nil for our own messages until the host reports them back.
@@ -109,7 +110,7 @@ public struct ChatEntry: Identifiable, Equatable, Codable {
 /// instead of showing it twice, and updates any seq it has already seen.
 public struct ChatTimeline: Equatable {
     public private(set) var entries: [ChatEntry] = []
-    /// Agents whose whole history is here (no older page left on the host).
+    /// Chats whose whole history is here (no older page left on the host).
     public private(set) var completeProfiles: Set<String> = []
 
     public init() {}
@@ -143,8 +144,9 @@ public struct ChatTimeline: Equatable {
         entries += unsent
     }
 
-    /// A page of older messages from the host (scrolling up).
-    public mutating func applyPage(profileId: String, messages: [ChatMessageData], hasMore: Bool) {
+    /// A page of older messages from the host (scrolling up). `moves` false: a past conversation read for its
+    /// words (`chat.history`), which says nothing about the chat a message held here is in.
+    public mutating func applyPage(profileId: String, messages: [ChatMessageData], hasMore: Bool, moves: Bool = true) {
         for message in messages {
             applyIncoming(seq: message.seq, profileId: profileId, role: message.role,
                           text: message.text, clientId: message.client_id,
@@ -154,20 +156,20 @@ public struct ChatTimeline: Equatable {
                           voiceKey: message.voice_key, spokenText: message.spoken_text,
                           artifact: message.artifact, about: message.about, review: message.review,
                           session: message.session, delegation: message.delegation, speaker: message.speaker,
-                          notice: message.notice, fromApp: message.from_app, isPage: true)
+                          notice: message.notice, fromApp: message.from_app, isPage: true, moves: moves)
         }
         if !hasMore { completeProfiles.insert(profileId) }
     }
 
-    /// What the phone keeps between launches: saved messages only, the newest `perProfile`
-    /// of each agent. An agent trimmed here is no longer complete.
-    public func cacheSnapshot(perProfile: Int) -> ChatTimeline {
+    /// What the phone keeps between launches: saved messages only, the newest `perProfile` of each chat
+    /// (`perExtraChat` of one beside an agent's main chat). A chat trimmed here is no longer complete.
+    public func cacheSnapshot(perProfile: Int, perExtraChat: Int? = nil) -> ChatTimeline {
         var kept: [ChatEntry] = []
         var counts: [String: Int] = [:]
         var trimmed: Set<String> = []
         for entry in entries.reversed() where entry.seq != nil && entry.status != .streaming {
             let count = counts[entry.profileId, default: 0]
-            if count >= perProfile {
+            if count >= (ChatKey(entry.profileId).isExtra ? perExtraChat ?? perProfile : perProfile) {
                 trimmed.insert(entry.profileId)
                 continue
             }
@@ -181,20 +183,39 @@ public struct ChatTimeline: Equatable {
         entries.filter { $0.profileId == profileId }
     }
 
-    /// Drops a deleted agent's messages (the host keeps them in its backup).
+    /// Drops one chat's messages: a deleted group's, a removed chat's.
     public mutating func removeEntries(for profileId: String) {
         entries.removeAll { $0.profileId == profileId }
         completeProfiles.remove(profileId)
     }
 
-    /// Drops a deleted conversation's messages (the host keeps a copy).
-    public mutating func removeEntries(for profileId: String, session: String) {
-        entries.removeAll { $0.profileId == profileId && $0.session == session }
+    /// Drops a deleted agent's messages, of every chat (the host keeps them in its backup).
+    public mutating func removeEntries(agent: String) {
+        entries.removeAll { ChatKey.agent(of: $0.profileId) == agent }
+        completeProfiles = completeProfiles.filter { ChatKey.agent(of: $0) != agent }
+    }
+
+    /// Drops a chat's saved messages: what hasn't got to the instance yet stays.
+    public mutating func removeSaved(for profileId: String) {
+        entries.removeAll { $0.profileId == profileId && $0.seq != nil }
+        completeProfiles.remove(profileId)
+    }
+
+    /// Drops a deleted conversation's messages, whichever of the agent's chats holds them (the host keeps a copy).
+    public mutating func removeEntries(for agent: String, session: String) {
+        entries.removeAll { ChatKey.agent(of: $0.profileId) == agent && $0.session == session }
+    }
+
+    /// Puts a chat's messages in another one (`unsentOnly`: those the instance doesn't have yet).
+    public mutating func move(from old: String, to new: String, unsentOnly: Bool = false) {
+        for index in entries.indices where entries[index].profileId == old && (!unsentOnly || entries[index].seq == nil) {
+            entries[index].profileId = new
+        }
     }
 
     /// Live text of a reply being written. Empty text drops the bubble.
     public mutating func applyDraft(draftId: String, profileId: String, text: String, speaker: String? = nil) {
-        if let index = entries.firstIndex(where: { $0.id == draftId }) {
+        if let index = entries.firstIndex(where: { $0.id == draftId && $0.profileId == profileId }) {
             guard entries[index].status == .streaming else { return }  // already saved: ignore late drafts
             if text.isEmpty {
                 entries.remove(at: index)
@@ -262,9 +283,16 @@ public struct ChatTimeline: Equatable {
                                        artifact: ArtifactCard? = nil, about: ArtifactCard? = nil,
                                        review: [ReviewComment]? = nil, session: String? = nil,
                                        delegation: HelpersTree? = nil, speaker: String? = nil,
-                                       notice: String? = nil, fromApp: String? = nil, isPage: Bool = false) {
-        if let index = entries.firstIndex(where: { $0.seq == seq }) {
-            // Seen before (replay) — or a correction the agent made after saving it.
+                                       notice: String? = nil, fromApp: String? = nil, isPage: Bool = false,
+                                       moves: Bool = true) {
+        // Words from another app have numbers below zero, which two agents can both have.
+        if let index = entries.firstIndex(where: {
+            $0.seq == seq && (seq >= 0 || ChatKey.agent(of: $0.profileId) == ChatKey.agent(of: profileId))
+        }) {
+            // Seen before (replay) — or a correction the agent made after saving it, or it's in another chat now.
+            // Another app's words go with their conversation to the chat it's opened in.
+            let sameConversation = seq < 0 && session != nil && entries[index].session == session
+            if moves || sameConversation, entries[index].profileId != profileId { entries[index].profileId = profileId }
             if entries[index].text != text { entries[index].text = text }
             if let files, entries[index].files != files { entries[index].files = files }
             if let voice, entries[index].voice != voice { entries[index].voice = voice }
@@ -292,7 +320,8 @@ public struct ChatTimeline: Equatable {
         }
 
         // The saved version of a live reply: replace the bubble in place.
-        if let draftId, let index = entries.firstIndex(where: { $0.id == draftId && $0.seq == nil }) {
+        if let draftId,
+           let index = entries.firstIndex(where: { $0.id == draftId && $0.seq == nil && $0.profileId == profileId }) {
             entries[index].seq = seq
             entries[index].text = text
             if let session { entries[index].session = session }
@@ -319,6 +348,7 @@ public struct ChatTimeline: Equatable {
             return $0.status == .sent && $0.profileId == profileId && $0.text == text
         }) {
             entries[index].seq = seq
+            entries[index].profileId = profileId  // saved in the chat the instance says
             if let files { entries[index].files = files }
             if let about { entries[index].about = about }
             if let review, entries[index].review == nil { entries[index].review = review }

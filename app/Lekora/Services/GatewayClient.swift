@@ -21,6 +21,16 @@ public struct HostError: Error, LocalizedError, Equatable {
     public var meansCredentialsInvalid: Bool { code == "AUTH_FAILED" }
 }
 
+/// What's kept per agent, asked with any of its chats' keys too (`ChatKey`).
+public struct ByAgent<Value> {
+    private var values: [String: Value] = [:]
+
+    public subscript(_ key: String) -> Value? {
+        get { values[ChatKey.agent(of: key)] }
+        set { values[ChatKey.agent(of: key)] = newValue }
+    }
+}
+
 @MainActor
 public final class GatewayClient: ObservableObject {
     @Published public private(set) var state: GatewayConnectionState = .disconnected
@@ -77,7 +87,7 @@ public final class GatewayClient: ObservableObject {
     /// Hermes pings every ~2 s while an agent works; 3 missed pings means it's done.
     var activityTimeout: TimeInterval = 6
 
-    /// The agent the chat screen talks to; `chat.send` goes to this profile.
+    /// The open chat's key (`ChatKey`: the agent for its main chat); `chat.send` goes there.
     @Published public private(set) var activeProfileId: String = "default"
 
     /// The host's agents that this phone uses, in the host's order.
@@ -87,7 +97,7 @@ public final class GatewayClient: ObservableObject {
     }
 
     public var activeProfile: ProfileData? {
-        profiles.first { $0.profile_id == activeProfileId }
+        profiles.first { $0.profile_id == activeAgentId }
     }
 
     /// Something that happened by itself and the user should know (an open group was deleted elsewhere, an agent
@@ -168,6 +178,11 @@ public final class GatewayClient: ObservableObject {
             if let saved {
                 loadCache(for: saved)
                 restoreUnsent(for: saved)
+                // New chats left empty: nothing of them outlasts the app.
+                for key in newChats.keys where !unsentUnread && !hasContent(key) {
+                    newChats[key] = nil
+                    liveChats[key] = nil
+                }
             }
         }
     }
@@ -188,6 +203,9 @@ public final class GatewayClient: ObservableObject {
         chatsOverview = Dictionary((cache.overview ?? []).map { ($0.profile_id, $0) }, uniquingKeysWith: { a, _ in a })
         continuityAllowed = cache.continuityAllowed ?? false
         projects = cache.projects
+        hasMultipleChats = cache.multipleChats ?? false
+        liveChats = Dictionary((cache.liveChats ?? []).map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+        newChats = cache.newChats ?? [:]
         activeProfileId = host.activeProfileId ?? cache.profiles.first?.profile_id ?? "default"
     }
 
@@ -211,14 +229,19 @@ public final class GatewayClient: ObservableObject {
     /// `soon`: written away from the main thread, so a reply coming in doesn't make the screen hitch.
     private func saveCache(soon: Bool) {
         guard let cacheStore, let host = savedHost else { return }
-        let kept = timeline.cacheSnapshot(perProfile: ChatCache.messagesPerAgent)
+        let kept = timeline.cacheSnapshot(perProfile: ChatCache.messagesPerAgent,
+                                          perExtraChat: ChatCache.messagesPerExtraChat)
         let cache = ChatCache(
             instanceId: host.instanceId, rev: currentRev, lastSeq: currentSeq,
             entries: kept.entries, completeProfiles: Array(kept.completeProfiles).sorted(),
             read: readMarkers, hostTracksRead: hostTracksRead, profiles: profiles, groups: groups,
             statusUpdates: statusUpdates,
             overview: chatsOverview.values.sorted { $0.profile_id < $1.profile_id },
-            continuityAllowed: continuityAllowed, projects: projects)
+            continuityAllowed: continuityAllowed, projects: projects,
+            multipleChats: hasMultipleChats ? true : nil,
+            // Who's at work is only known while connected.
+            liveChats: hasMultipleChats ? liveChats.values.map(Self.atRest).sorted { $0.key < $1.key } : nil,
+            newChats: newChats.isEmpty ? nil : newChats)
         if soon { cacheStore.saveSoon(cache) } else { cacheStore.save(cache) }
     }
 
@@ -344,6 +367,11 @@ public final class GatewayClient: ObservableObject {
 
     /// Each one in its chat (again): after a launch, or when an agent that was missing for a while is back.
     private func showUnsent() {
+        // A chat only this phone knows of so far is listed too.
+        for message in outbox where hasMultipleChats && ChatKey(message.profileId).isExtra
+            && liveChats[message.profileId] == nil && timeline.newestSeq(for: message.profileId) == nil {
+            noteNewChat(message.profileId, projectId: message.projectId)
+        }
         for message in outbox where (isListed(message.profileId) || profiles.isEmpty)
             && !timeline.entries.contains(where: { $0.id == message.id }) {
             timeline.addOutgoing(id: message.id, profileId: message.profileId, text: message.text, files: Self.shownFiles(message),
@@ -385,6 +413,12 @@ public final class GatewayClient: ObservableObject {
     /// Kept on the phone first and shown in its chat; `sendWaiting` sends it as soon as it can be.
     private func add(_ message: OutgoingMessage) {
         var message = message
+        if let project = newChats[message.profileId], !project.isEmpty { message.projectId = project }
+        if var chat = liveChats[message.profileId] {
+            chat.last_at = message.createdAt.timeIntervalSince1970
+            if !message.text.isEmpty { chat.preview = Self.preview(message.text) }
+            liveChats[message.profileId] = chat
+        }
         message.onlyByHand = isAnswer(message.text, in: message.profileId)
         if message.onlyByHand, !canAnswer { Self.refuseLater(&message) }
         outbox.append(message)
@@ -425,7 +459,7 @@ public final class GatewayClient: ObservableObject {
     }
 
     private func isListed(_ chat: String) -> Bool {
-        GroupData.isKey(chat) ? group(for: chat) != nil : profiles.contains { $0.profile_id == chat }
+        GroupData.isKey(chat) ? group(for: chat) != nil : profiles.contains { $0.profile_id == ChatKey.agent(of: chat) }
     }
 
     /// After this many handovers without an answer, sending it once more is the user's decision: something about
@@ -445,6 +479,8 @@ public final class GatewayClient: ObservableObject {
             guard await uploadFiles(of: next) else { continue }
             // Still wanted, and still the same connection, after what may have been a long upload.
             guard webSocketTask === wsTask, let ready = nextToSend(in: chat), ready.id == next.id else { continue }
+            // A new chat says its project with the message that makes it (none other on its way does already).
+            let makesChat = newChats[chat] != nil && !outbox.contains { $0.id != ready.id && $0.profileId == chat && $0.state == .handed }
             // Asked after this was written (or it would be marked as an answer).
             if isAsking(in: chat), !ready.onlyByHand {
                 fail(ready.id, reason: "a question came in first, and this would have been taken as the answer")
@@ -453,7 +489,8 @@ public final class GatewayClient: ObservableObject {
             let envelope = Self.makeChatSendEnvelope(
                 text: ready.text, instanceId: ready.instanceId, profileId: ready.profileId,
                 files: ready.files.isEmpty ? nil : ready.files.compactMap { $0.uploaded?.file_id }, voice: ready.voice,
-                handsFree: ready.handsFree, about: ready.about?.artifact_id, review: ready.review, heard: ready.heard, id: ready.id)
+                handsFree: ready.handsFree, about: ready.about?.artifact_id, review: ready.review, heard: ready.heard,
+                projectId: makesChat ? ready.projectId : nil, id: ready.id)
             guard let size = try? JSONEncoder().encode(envelope).count, size <= Self.maxMessageBytes else {
                 fail(ready.id, reason: "it's too long for one message")
                 continue
@@ -677,12 +714,14 @@ public final class GatewayClient: ObservableObject {
     /// connect, as the instance keeps it per connection. An older plugin answers with an error, which means nothing here.
     private func sendCallState() {
         guard case .connected = state, let wsTask = webSocketTask, let instanceId = savedHost?.instanceId else { return }
+        // A call in a new chat: said once its first words have made it.
+        if let callChat, newChats[callChat] != nil { return }
         let earlier = callStateSent
         callStateSent = Task { [weak self] in
             await earlier?.value  // one after the other: the last one counts
             guard let self, self.webSocketTask === wsTask else { return }
-            let envelope = Envelope(type: "call.state", instance_id: instanceId, profile_id: self.callChat ?? self.activeProfileId,
-                                    data: CallStateData(on: self.callChat != nil))
+            let envelope = self.addressed("call.state", for: self.callChat ?? self.activeProfileId,
+                                         instanceId: instanceId, data: CallStateData(on: self.callChat != nil))
             try? await self.send(envelope, on: wsTask)
         }
     }
@@ -701,13 +740,16 @@ public final class GatewayClient: ObservableObject {
         }
     }
 
-    /// The user deleted this agent or group here: what was still waiting for it goes too. (One that's only missing
-    /// from the list keeps its messages: it may be back in a moment.)
-    private func deleteUnsent(in chat: String) {
-        for message in outbox where message.profileId == chat { confirm(message.id) }
-        drafts[chat] = nil
-        draftAttachments[chat] = nil
-        draftRecordings[chat] = nil
+    /// The user deleted this agent or group here: what was still waiting for any of its chats goes too. (One that's
+    /// only missing from the list keeps its messages: it may be back in a moment.)
+    private func deleteUnsent(in agent: String) {
+        for message in outbox where ChatKey.agent(of: message.profileId) == agent { confirm(message.id) }
+        for key in Set(drafts.keys).union(draftAttachments.keys).union(draftRecordings.keys).union([agent])
+        where ChatKey.agent(of: key) == agent {
+            drafts[key] = nil
+            draftAttachments[key] = nil
+            draftRecordings[key] = nil
+        }
     }
 
     // MARK: Is the connection still there?
@@ -753,14 +795,346 @@ public final class GatewayClient: ObservableObject {
 
     // MARK: - Unread (docs/chat-history.md)
 
-    /// An agent has replies newer than its read marker.
+    /// A chat has replies newer than its read marker.
     public func hasUnread(_ profileId: String) -> Bool {
         guard hostTracksRead else { return false }
         let marker = readMarkers[profileId] ?? 0
-        return timeline.entries.contains {
-            $0.profileId == profileId && ($0.seq ?? 0) > marker
-                && ($0.role == .agent || $0.role == .prompt || $0.notice == StatusUpdates.important)
+        return timeline.entries.contains { $0.profileId == profileId && Self.isNews($0, after: marker) }
+    }
+
+    private static func isNews(_ entry: ChatEntry, after marker: Int) -> Bool {
+        (entry.seq ?? 0) > marker && (entry.role == .agent || entry.role == .prompt || entry.notice == StatusUpdates.important)
+    }
+
+    // MARK: - Several chats per agent (docs/multiple-chats.md, protocol.md §37)
+    //
+    // A chat is named by its key (`ChatKey`): wherever this class takes a chat's `profileId`, it takes a key.
+    // What is about the agent (commands, voice, files, All Chats) may be asked with any of its chats' keys.
+    // With a plugin that keeps one chat per agent, no key is ever anything but the agent.
+
+    /// The instance keeps several chats per agent (`hello.ack.chats`). False: one each, and no `chat_id` is sent.
+    @Published public private(set) var hasMultipleChats = false
+    /// The live chats the instance told of (`hello.ack.chats`, `chat.updated`), and new ones made here, by key.
+    @Published public private(set) var liveChats: [String: LiveChat] = [:]
+    /// Chats made here that the instance hasn't heard of yet: key -> the project it starts in ("" none).
+    private var newChats: [String: String] = [:]
+    /// Conversations this phone is deleting: no news about their chats closing.
+    private var deletingSessions: Set<String> = []
+    /// An agent's chats besides its main one that the instance lists at most.
+    private static let listedChats = 20
+
+    /// The agent of the open chat (for a group, the group's key).
+    public var activeAgentId: String { ChatKey.agent(of: activeProfileId) }
+
+    /// An agent's live chats, the one used last first. (Not new ones that were left empty.)
+    public func liveChats(of agent: String) -> [LiveChat] {
+        liveChats.values
+            .filter { $0.profile_id == agent && (newChats[$0.key] == nil || $0.key == activeProfileId || hasContent($0.key)) }
+            .sorted { ($0.last_at ?? 0, $1.key) > ($1.last_at ?? 0, $0.key) }
+    }
+
+    /// Something is in this chat on this phone, sent or not.
+    private func hasContent(_ key: String) -> Bool {
+        timeline.entries.contains { $0.profileId == key } || outbox.contains { $0.profileId == key }
+            || drafts[key]?.isEmpty == false || draftAttachments[key]?.isEmpty == false
+            || draftRecordings[key] != nil || callChat == key
+    }
+
+    /// New Chat: opens a fresh chat at once (nothing is sent until its first message) and returns its key.
+    /// `projectId`: the chat starts in that project. Nil: the instance keeps one chat per agent, so use
+    /// `startNewChat`.
+    /// `leaving`: the chat on screen, when something is held there that only the screen knows of (a photo, a
+    /// recording): it isn't taken for an empty one. `show` false: it's made without going to it.
+    public func newChat(with agent: String, projectId: String? = nil, leaving: String? = nil,
+                        show: Bool = true) -> String? {
+        let agent = ChatKey.agent(of: agent)
+        guard hasMultipleChats, !GroupData.isKey(agent), savedHost != nil,
+              profiles.contains(where: { $0.profile_id == agent }) else { return nil }
+        // One that was left empty is used again.
+        let key = newChats.keys.sorted().first { ChatKey.agent(of: $0) == agent && $0 != leaving && !hasContent($0) }
+            ?? ChatKey.new(for: agent).raw
+        liveChats[key] = nil
+        noteNewChat(key, projectId: projectId)
+        if show { openAgent(key) }
+        cacheChanged()
+        return key
+    }
+
+    /// Something written here and not sent: words, files or a recording.
+    private func holdsUnsent(_ key: String) -> Bool {
+        drafts[key]?.isEmpty == false || draftAttachments[key]?.isEmpty == false || draftRecordings[key] != nil
+    }
+
+    /// A new chat with only that in it: nothing else would show that it's there.
+    func isDraftOnly(_ key: String) -> Bool {
+        newChats[key] != nil && holdsUnsent(key) && !timeline.entries.contains { $0.profileId == key }
+    }
+
+    /// The new chats of a project with only a draft in them.
+    func draftOnlyChats(in projectId: String) -> [String] {
+        newChats.filter { $0.value == projectId && isDraftOnly($0.key) }.keys.sorted()
+    }
+
+    /// An agent's new chats with only a draft in them.
+    func draftOnlyChats(of agent: String) -> [String] {
+        newChats.keys.filter { ChatKey.agent(of: $0) == agent && isDraftOnly($0) }.sorted()
+    }
+
+    /// The cards of draft-only chats follow what's typed.
+    private var shownDraftOnly: Set<String> = []
+
+    private func noteDraftOnlyChats() {
+        guard !newChats.isEmpty || !shownDraftOnly.isEmpty else { return }
+        let now = Set(newChats.keys.filter(isDraftOnly))
+        guard now != shownDraftOnly else { return }
+        shownDraftOnly = now
+        objectWillChange.send()
+    }
+
+    /// The live chat on this conversation of the agent's, if one is.
+    func liveChatKey(onSession sessionId: String?, of agent: String) -> String? {
+        guard hasMultipleChats, let sessionId else { return nil }
+        return liveChats(of: agent).first { (currentChat[$0.key] ?? $0.session_id) == sessionId }?.key
+    }
+
+    /// A new chat its first message hasn't made yet: it can't be asked about, or called with a live voice.
+    func isNotMadeYet(_ key: String) -> Bool { newChats[key] != nil }
+
+    private func noteNewChat(_ key: String, projectId: String?) {
+        newChats[key] = projectId ?? ""
+        var chat = liveChats[key] ?? LiveChat(profile_id: ChatKey.agent(of: key), chat_id: ChatKey(key).chatId,
+                                               last_at: Date().timeIntervalSince1970)
+        chat.project_id = projectId
+        liveChats[key] = chat
+    }
+
+    /// Shows a chat (or a group); new messages go to it. An agent that was off on this iPhone is switched on.
+    public func showChat(_ key: String) {
+        openAgent(key)
+    }
+
+    /// Opens a past conversation as a live chat (`chat.open`) and returns its key. It doesn't change what's on
+    /// screen: the answer can be slow, so whoever asked shows it (`showChat`) only if the user is still there.
+    /// With one chat per agent this is Continue Here, and returns the agent.
+    public func openChat(_ sessionId: String, in agent: String) async throws -> String {
+        let agent = ChatKey.agent(of: agent)
+        guard hasMultipleChats, !GroupData.isKey(agent) else {
+            try await continueChat(sessionId, in: agent)
+            return agent
         }
+        func open() async throws -> ChatOpenResult {
+            try await request(type: "chat.open", profileId: agent, data: ChatOpenData(session_id: sessionId),
+                              reply: ChatOpenResult.self, timeout: 30)
+        }
+        let opened: ChatOpenResult
+        do {
+            opened = try await open()
+        } catch let error as HostError where error.code == "NEEDS_PERMISSION" {
+            try await allowContinuity()  // the tap is the go-ahead, as for Continue Here
+            opened = try await open()
+        }
+        let key = ChatKey(profileId: agent, chatId: opened.chat_id).raw
+        var chat = liveChats[key] ?? LiveChat(profile_id: agent, chat_id: opened.chat_id,
+                                               last_at: Date().timeIntervalSince1970)
+        chat.session_id = opened.session_id
+        liveChats[key] = chat
+        newChats[key] = nil
+        currentChat[key] = opened.session_id
+        cacheChanged()
+        await loadConversation(opened.session_id, in: key)  // its messages may not be on the phone yet
+        return key
+    }
+
+    /// Any of the agent's chats has unread replies.
+    public func agentHasUnread(_ agent: String) -> Bool {
+        guard hostTracksRead else { return false }
+        return timeline.entries.contains {
+            ChatKey.agent(of: $0.profileId) == agent && Self.isNews($0, after: readMarkers[$0.profileId] ?? 0)
+        }
+    }
+
+    /// Any of the agent's chats is at work or waiting for an answer.
+    public func agentIsWorking(_ agent: String) -> Bool {
+        agentActivity.keys.contains { ChatKey.agent(of: $0) == agent }
+            || liveChats.values.contains { $0.profile_id == agent && ($0.working == true || $0.needs_you == true) }
+            || timeline.entries.contains { ChatKey.agent(of: $0.profileId) == agent && Self.isAtWork($0) }
+    }
+
+    /// The envelope of a message about a chat: whose it is, and which of the agent's chats.
+    private func addressed<T: Codable>(_ type: String, for key: String?, instanceId: String, data: T) -> Envelope<T> {
+        let chat = key.map(ChatKey.init)
+        // A chat that isn't made yet can't be named.
+        let chatId = hasMultipleChats && Self.saysWhichChat(type) ? chat?.chatId : nil
+        return Envelope(type: type, instance_id: instanceId, profile_id: chat?.profileId,
+                        chat_id: chatId.flatMap { newChats[$0] == nil ? $0 : nil }, data: data)
+    }
+
+    /// The messages that say which of the agent's chats they're about; the others only say whose (protocol.md §37).
+    private nonisolated static func saysWhichChat(_ type: String) -> Bool {
+        ["chat.read", "history.fetch", "prompt.respond", "delegation.stop", "model.picker",
+         "voice.log", "voice.timing", "call.state"].contains(type)
+            || ["settings.", "status_updates.", "live."].contains { type.hasPrefix($0) }
+    }
+
+    private static func preview(_ text: String) -> String { String(text.prefix(140)) }
+
+    private static func atRest(_ chat: LiveChat) -> LiveChat {
+        var chat = chat
+        chat.working = nil
+        chat.needs_you = nil
+        return chat
+    }
+
+    /// The chats `hello` told of; nil: a plugin that keeps one chat per agent.
+    private func takeLiveChats(_ listed: [LiveChat]?) {
+        guard let listed else { return keepOneChatPerAgent() }
+        hasMultipleChats = true
+        var fresh = Dictionary(listed.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+        for key in fresh.keys { newChats[key] = nil }
+        let listedPerAgent = Dictionary(grouping: fresh.keys.filter { ChatKey($0).isExtra }, by: ChatKey.agent(of:))
+            .mapValues(\.count)
+        // Chats held here that weren't listed: gone, unless the agent has more than are listed.
+        let held = Set(liveChats.keys).union(timeline.entries.filter { $0.seq != nil }.map(\.profileId))
+        for key in held where ChatKey(key).isExtra && fresh[key] == nil && newChats[key] == nil {
+            if !isListed(key) { continue }  // its agent is away for now: what was typed for it waits
+            if listedPerAgent[ChatKey.agent(of: key), default: 0] < Self.listedChats {
+                chatRemoved(key)
+            } else if let known = liveChats[key] {
+                fresh[key] = Self.atRest(known)
+            }
+        }
+        for key in newChats.keys { fresh[key] = liveChats[key] }
+        liveChats = fresh
+        for chat in listed {
+            if let session = chat.session_id { currentChat[chat.key] = session }
+        }
+        cacheChanged()
+    }
+
+    /// The instance keeps one chat per agent (an older plugin, or one gone back to): what was in other chats is in
+    /// the main one there, and so it is here.
+    private func keepOneChatPerAgent() {
+        hasMultipleChats = false
+        let keys = Set(timeline.entries.map(\.profileId)).union(liveChats.keys).union(newChats.keys)
+            .union(outbox.map(\.profileId)).union(drafts.keys).union(draftAttachments.keys).union(draftRecordings.keys)
+        liveChats = [:]
+        newChats = [:]
+        for key in keys.sorted() where ChatKey(key).isExtra {
+            // Written for another chat: the user decides whether it goes to this one.
+            for index in outbox.indices where outbox[index].profileId == key {
+                if outbox[index].state == .waiting {
+                    outbox[index].state = .failed
+                    outbox[index].reason = "that chat isn't there any more"
+                } else if outbox[index].state == .handed {
+                    outbox[index].state = .unsure
+                }
+                timeline.updateOutgoing(id: outbox[index].id, status: outbox[index].status,
+                                        files: Self.shownFiles(outbox[index]))
+            }
+            timeline.move(from: key, to: ChatKey.agent(of: key))
+            moveUnsent(from: key, to: ChatKey.agent(of: key))
+            readMarkers[key] = nil
+        }
+    }
+
+    /// What was written in `old` and isn't on the instance yet, and the screen if it shows it, go to `new`.
+    private func moveUnsent(from old: String, to new: String) {
+        var moved = false
+        for index in outbox.indices where outbox[index].profileId == old {
+            outbox[index].profileId = new
+            moved = true
+        }
+        timeline.move(from: old, to: new, unsentOnly: true)
+        if let text = drafts.removeValue(forKey: old), !text.isEmpty {
+            drafts[new] = [drafts[new], text].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+        }
+        if let files = draftAttachments.removeValue(forKey: old) { draftAttachments[new, default: []] += files }
+        if let note = draftRecordings.removeValue(forKey: old), draftRecordings[new] == nil { draftRecordings[new] = note }
+        if activeProfileId == old {
+            followed = (old, new)
+            activeProfileId = new
+        }
+        if moved { saveOutbox() }
+    }
+
+    /// The chat on screen moved on to another (`moveUnsent`), not yet taken up by the screen.
+    private var followed: (from: String, to: String)?
+
+    /// Whether going from `old` to `new` on screen is the chat itself moving on: then what's written there
+    /// has gone with it already, and must not be put back under `old`. True once.
+    func takeFollow(from old: String, to new: String) -> Bool {
+        guard let followed, followed == (old, new) else { return false }
+        self.followed = nil
+        return true
+    }
+
+    /// A chat this phone already has something of.
+    private func knowsChat(_ key: String) -> Bool {
+        !ChatKey(key).isExtra || liveChats[key] != nil || newChats[key] != nil
+            || timeline.entries.contains { $0.profileId == key }
+    }
+
+    /// `chat.updated`: a chat was made or something about it changed.
+    private func chatUpdated(_ chat: LiveChat) {
+        let key = chat.key
+        guard hasMultipleChats else { return }
+        if chat.removed == true { return chatRemoved(key) }
+        let isNew = newChats.removeValue(forKey: key) != nil
+        if liveChats[key] != chat { liveChats[key] = chat }
+        if let session = chat.session_id, currentChat[key] != session { currentChat[key] = session }
+        if let read = chat.read, read > readMarkers[key] ?? 0 { readMarkers[key] = read }
+        if isNew { chatBegan(key) }
+        cacheChanged()
+    }
+
+    /// A message of this chat arrived: it's there, and used last.
+    private func chatSaid(_ key: String, _ message: ChatMessageData) {
+        guard hasMultipleChats, !GroupData.isKey(key) else { return }
+        let isNew = newChats.removeValue(forKey: key) != nil
+        var chat = liveChats[key] ?? LiveChat(profile_id: ChatKey.agent(of: key), chat_id: ChatKey(key).chatId)
+        if message.seq >= timeline.newestSeq(for: key) ?? 0 {
+            if let at = message.date?.timeIntervalSince1970, at > chat.last_at ?? 0 { chat.last_at = at }
+            if message.role != "system", !message.text.isEmpty { chat.preview = Self.preview(message.text) }
+        }
+        if message.card != nil, chat.needs_you == true { chat.needs_you = openPrompt(for: key) != nil }
+        if liveChats[key] != chat { liveChats[key] = chat }
+        if isNew { chatBegan(key) }
+    }
+
+    /// The instance knows a chat made here now.
+    private func chatBegan(_ key: String) {
+        if key == activeProfileId { refreshSettingsSoon(key) }
+        if key == callChat { sendCallState() }
+    }
+
+    /// A chat is gone (its conversation was deleted and nothing is left in it).
+    private func chatRemoved(_ key: String) {
+        guard ChatKey(key).isExtra else { return }
+        let session = liveChats[key]?.session_id ?? currentChat[key]
+        liveChats[key] = nil
+        currentChat[key] = nil
+        chatSettings[key] = nil
+        statusUpdates[key] = nil
+        readMarkers[key] = nil
+        agentActivity[key] = nil
+        cacheChanged()
+        if outbox.contains(where: { $0.profileId == key }) {
+            // What's still waiting to go there makes it again.
+            timeline.removeSaved(for: key)
+            noteNewChat(key, projectId: nil)
+            return
+        }
+        timeline.removeEntries(for: key)
+        newChats[key] = nil
+        drafts[key] = nil
+        draftAttachments[key] = nil
+        draftRecordings[key] = nil
+        guard activeProfileId == key else { return }
+        activeProfileId = ChatKey.agent(of: key)
+        if chatOpen, !(session.map(deletingSessions.contains) ?? false) {
+            news = "That chat was deleted, so you're in \(agentName(key))'s main chat."
+        }
+        markActiveChatRead()
     }
 
     // MARK: - Status Updates (docs/status-updates.md)
@@ -797,13 +1171,17 @@ public final class GatewayClient: ObservableObject {
 
     /// How many other agents have unread replies (the count by the chat's back button).
     public var otherAgentsWithUnread: Int {
-        enabledProfiles.filter { $0.profile_id != activeProfileId && hasUnread($0.profile_id) }.count
+        enabledProfiles.filter { $0.profile_id != activeAgentId && agentHasUnread($0.profile_id) }.count
     }
 
     /// Each agent's avatar colours, unique among the host's agents (and, while there are
     /// colours left, different from the agents of computers paired earlier).
     public var avatarPalettes: [String: Int] {
-        LKAgentLook.assignPalettes(profiles.map(\.profile_id), avoiding: palettesTakenElsewhere())
+        var palettes = LKAgentLook.assignPalettes(profiles.map(\.profile_id), avoiding: palettesTakenElsewhere())
+        for key in Set(liveChats.keys).union([activeProfileId]) where ChatKey(key).isExtra {
+            palettes[key] = palettes[ChatKey.agent(of: key)]  // a chat's colours are its agent's
+        }
+        return palettes
     }
 
     /// Called once pairing succeeded and the computer is saved (`HostsModel` adds it).
@@ -814,7 +1192,11 @@ public final class GatewayClient: ObservableObject {
 
     /// Unsent text per agent, kept while switching between chats (as Messages does) and after quitting.
     public var drafts: [String: String] = [:] {
-        didSet { if drafts != oldValue { saveDraftsSoon() } }
+        didSet {
+            guard drafts != oldValue else { return }
+            saveDraftsSoon()
+            noteDraftOnlyChats()
+        }
     }
     private var draftSaveTask: Task<Void, Never>?
 
@@ -836,11 +1218,15 @@ public final class GatewayClient: ObservableObject {
     }
 
     /// Photos and files chosen but not sent yet, per agent, while the app runs.
-    public var draftAttachments: [String: [LKPendingAttachment]] = [:]
+    public var draftAttachments: [String: [LKPendingAttachment]] = [:] {
+        didSet { if draftAttachments != oldValue { noteDraftOnlyChats() } }
+    }
     /// A recorded voice note not sent yet, per agent, while the app runs.
-    var draftRecordings: [String: VoiceRecorder.Draft] = [:]
+    var draftRecordings: [String: VoiceRecorder.Draft] = [:] {
+        didSet { noteDraftOnlyChats() }
+    }
     /// The user's own voice personality per agent while it couldn't be saved (docs/voice.md).
-    public var unsavedVoiceWords: [String: String] = [:]
+    public var unsavedVoiceWords = ByAgent<String>()
     /// Counts New Chats per agent, so the chat on screen stops reading the old one aloud.
     @Published public private(set) var newChatStarts: [String: Int] = [:]
 
@@ -849,7 +1235,7 @@ public final class GatewayClient: ObservableObject {
     public var agentsByRecency: [ProfileData] {
         // Notices the chat hides don't move it up (docs/status-updates.md).
         let shown = timeline.entries.filter { !StatusUpdates.hides($0, setting: statusUpdates[$0.profileId]) }
-        let newest = Dictionary(grouping: shown, by: \.profileId).mapValues { entries in
+        let newest = Dictionary(grouping: shown) { ChatKey.agent(of: $0.profileId) }.mapValues { entries in
             // A message on its way counts as the newest of all (one that failed doesn't keep its chat on top).
             entries.compactMap { $0.seq ?? (Self.isOnItsWay($0) ? Int.max : nil) }.max() ?? Int.min
         }
@@ -870,7 +1256,11 @@ public final class GatewayClient: ObservableObject {
     /// When an agent's chat last changed, for ordering agents across computers (seq numbers
     /// are per computer). An unsent message counts as now; nil = no dated messages.
     public func newestActivity(for profileId: String) -> Date? {
-        visibleEntries(for: profileId).compactMap { $0.seq == nil && Self.isOnItsWay($0) ? Date() : $0.date }.max()
+        // An agent's: any of its chats.
+        timeline.entries.filter {
+            ($0.profileId == profileId || ChatKey.agent(of: $0.profileId) == profileId)
+                && !StatusUpdates.hides($0, setting: statusUpdates[$0.profileId])
+        }.compactMap { $0.seq == nil && Self.isOnItsWay($0) ? Date() : $0.date }.max()
     }
 
     /// The chat screen tells the client when it's on screen with the app in front.
@@ -894,27 +1284,32 @@ public final class GatewayClient: ObservableObject {
     private func sendRead(profileId: String, seq: Int) {
         guard case .connected = state, hostTracksRead, let wsTask = webSocketTask,
               let instanceId = savedHost?.instanceId else { return }
-        let envelope = Envelope(type: "chat.read", instance_id: instanceId, profile_id: profileId,
-                                data: ChatReadData(seq: seq))
+        let envelope = addressed("chat.read", for: profileId, instanceId: instanceId, data: ChatReadData(seq: seq))
         Task { [weak self] in try? await self?.send(envelope, on: wsTask) }
     }
 
-    /// The host's markers after `hello`: keep the furthest of the host's and this phone's,
-    /// and send any reading done here while offline.
-    private func mergeReadMarkers(_ host: [String: Int]?) {
-        guard let host else {
+    /// The host's markers after `hello` (`chats`: each live chat's own): keep the furthest of the host's and this
+    /// phone's. Returns the reading done here that the host hasn't had yet.
+    private func mergeReadMarkers(_ host: [String: Int]?, chats: [LiveChat]?) -> [String: Int] {
+        guard var host else {
             hostTracksRead = false
-            return
+            return [:]
         }
+        for chat in chats ?? [] { host[chat.key] = max(host[chat.key] ?? 0, chat.read ?? 0) }
         hostTracksRead = true
         var merged = host
-        for (profileId, local) in readMarkers where host[profileId] != nil {
-            if local > host[profileId]! {
-                merged[profileId] = local
-                sendRead(profileId: profileId, seq: local)
+        var unsent: [String: Int] = [:]
+        for (key, local) in readMarkers {
+            if let there = host[key] {
+                guard local > there else { continue }
+                merged[key] = local
+                unsent[key] = local
+            } else if ChatKey(key).isExtra, liveChats[key] != nil {
+                merged[key] = local  // not one of the chats listed this time
             }
         }
         readMarkers = merged
+        return unsent
     }
 
     /// Messages cached before the host sent times: fetch each such agent's newest page again
@@ -1018,10 +1413,13 @@ public final class GatewayClient: ObservableObject {
     /// Whether an agent is in the middle of something a new chat would stop: working, writing, or waiting
     /// for the user's answer (Hermes sends no signs of life meanwhile).
     public func isBusy(_ profileId: String) -> Bool {
-        agentActivity[profileId] != nil || timeline.entries(for: profileId).contains { entry in
-            entry.status == .streaming
-                || (entry.card.map { ($0.kind == .approval || $0.kind == .question || $0.kind == .login) && $0.isOpen(now: Date()) } ?? false)
-        }
+        agentActivity[profileId] != nil || timeline.entries(for: profileId).contains(where: Self.isAtWork)
+    }
+
+    /// Being written, or waiting for your answer.
+    private static func isAtWork(_ entry: ChatEntry) -> Bool {
+        entry.status == .streaming
+            || (entry.card.map { ($0.kind == .approval || $0.kind == .question || $0.kind == .login) && $0.isOpen(now: Date()) } ?? false)
     }
 
     /// Hermes' open "Confirm /…" cards for a command in an agent's chat.
@@ -1061,7 +1459,7 @@ public final class GatewayClient: ObservableObject {
     // MARK: - Slash commands (docs/slash-commands.md)
 
     /// Each agent's commands, as its Hermes profile offers them (refreshed when its chat opens).
-    @Published public private(set) var commands: [String: [SlashCommand]] = [:]
+    @Published public private(set) var commands = ByAgent<[SlashCommand]>()
 
     /// Asks the host for an agent's commands. Keeps the last list if the host can't answer.
     public func loadCommands(for profileId: String) async {
@@ -1258,7 +1656,8 @@ public final class GatewayClient: ObservableObject {
     /// (reused when one has exactly them), which starts with the chat's last few messages.
     @discardableResult
     public func startGroup(from profileId: String, with members: [String]) async throws -> GroupData {
-        let started = try await request(type: "group.start", data: GroupStartRequest(from: profileId, members: members),
+        let started = try await request(type: "group.start",
+                                        data: GroupStartRequest(from: reachable(profileId), members: members),
                                         reply: GroupStartResult.self, timeout: 20).group
         applyGroups(groups.filter { $0.group_id != started.group_id } + [started])
         return started
@@ -1339,7 +1738,7 @@ public final class GatewayClient: ObservableObject {
     /// The microphone's sound for a live call (no reply, never stored).
     func sendLiveAudio(_ base64: String, profileId: String) {
         guard case .connected = state, let wsTask = webSocketTask, let instanceId = savedHost?.instanceId else { return }
-        let envelope = Envelope(type: "live.audio", instance_id: instanceId, profile_id: profileId, data: LiveAudioData(data: base64))
+        let envelope = addressed("live.audio", for: profileId, instanceId: instanceId, data: LiveAudioData(data: base64))
         Task { [weak self] in try? await self?.send(envelope, on: wsTask) }
     }
 
@@ -1500,7 +1899,8 @@ public final class GatewayClient: ObservableObject {
 
     /// Usage and spend for the last `days` (1, 7 or 30), for every agent or one.
     public func analytics(days: Int, profileId: String? = nil) async throws -> AnalyticsReport {
-        try await request(type: "analytics.get", data: AnalyticsRequest(days: days, profile_id: profileId),
+        try await request(type: "analytics.get",
+                          data: AnalyticsRequest(days: days, profile_id: profileId.map(ChatKey.agent(of:))),
                           reply: AnalyticsReport.self, timeout: 45)
     }
 
@@ -1516,7 +1916,8 @@ public final class GatewayClient: ObservableObject {
 
     /// An agent's name from its profile id (the id itself when it isn't known here).
     public func agentName(_ profileId: String) -> String {
-        profiles.first { $0.profile_id == profileId }?.name ?? profileId
+        let agent = ChatKey.agent(of: profileId)
+        return profiles.first { $0.profile_id == agent }?.name ?? agent
     }
 
     // MARK: - Older messages (docs/chat-history.md)
@@ -1524,7 +1925,7 @@ public final class GatewayClient: ObservableObject {
     /// Whether scrolling to the top of an agent's chat can load more from the host.
     public func canLoadOlder(_ profileId: String) -> Bool {
         guard case .connected = state else { return false }
-        return !timeline.completeProfiles.contains(profileId)
+        return !timeline.completeProfiles.contains(profileId) && newChats[profileId] == nil
     }
 
     /// Fetches and shows the page of messages before the oldest one shown.
@@ -1549,8 +1950,8 @@ public final class GatewayClient: ObservableObject {
         applyPage(page.messages, hasMore: page.has_more, for: profileId)
     }
 
-    private func applyPage(_ messages: [ChatMessageData], hasMore: Bool, for profileId: String) {
-        timeline.applyPage(profileId: profileId, messages: messages, hasMore: hasMore)
+    private func applyPage(_ messages: [ChatMessageData], hasMore: Bool, for profileId: String, moves: Bool = true) {
+        timeline.applyPage(profileId: profileId, messages: messages, hasMore: hasMore, moves: moves)
         for id in messages.compactMap(\.client_id) { confirm(id) }
     }
 
@@ -1741,18 +2142,16 @@ public final class GatewayClient: ObservableObject {
         do {
             // On a fresh launch currentSeq is 0, so the host replays the conversation;
             // after a dropped connection it is the last seq seen, so only new messages come.
-            let helloEnvelope = Envelope(
-                type: "hello",
-                instance_id: host.instanceId,
-                data: HelloData(
-                    device_id: host.deviceId,
-                    device_token: host.deviceToken,
-                    last_seq: currentSeq,
-                    since_rev: currentRev,
-                    client_version: "1.0.0",
-                    proto_version: 1
-                )
+            var hello = HelloData(
+                device_id: host.deviceId,
+                device_token: host.deviceToken,
+                last_seq: currentSeq,
+                since_rev: currentRev,
+                client_version: "1.0.0",
+                proto_version: 1
             )
+            hello.multi_chat = true  // messages are routed by chat
+            let helloEnvelope = Envelope(type: "hello", instance_id: host.instanceId, data: hello)
             try await send(helloEnvelope, on: wsTask)
 
             let ack = try await receiveReply(HelloAckData.self, on: wsTask)
@@ -1775,11 +2174,13 @@ public final class GatewayClient: ObservableObject {
             timeline.dropUnfinishedReplies()
             // Agents deleted while this phone was away.
             let current = Set(ack.profiles.map(\.profile_id))
-            for gone in Set(timeline.entries.map(\.profileId)).subtracting(current) where !GroupData.isKey(gone) {
-                timeline.removeEntries(for: gone)  // a group's chat is checked when the groups arrive
+            for gone in Set(timeline.entries.map { ChatKey.agent(of: $0.profileId) }).subtracting(current)
+            where !GroupData.isKey(gone) {
+                timeline.removeEntries(agent: gone)  // a group's chat is checked when the groups arrive
             }
+            takeLiveChats(ack.chats)
             beginCatchUp(ack)  // the missed messages follow; `currentRev` moves once they're all here
-            mergeReadMarkers(ack.read)
+            let unsentReading = mergeReadMarkers(ack.read, chats: ack.chats)
             if let settings = ack.status_updates, settings != statusUpdates {
                 statusUpdates = settings
                 cacheChanged()
@@ -1798,6 +2199,7 @@ public final class GatewayClient: ObservableObject {
             startHeartbeat()
             startReceiveLoop(wsTask: wsTask)
             connections += 1
+            for (key, seq) in unsentReading { sendRead(profileId: key, seq: seq) }  // read while offline
             sendCallState()
             if let rev = ack.rev {
                 // What's waiting goes once the missed messages are here (`caughtUp`).
@@ -1924,6 +2326,7 @@ public final class GatewayClient: ObservableObject {
     private func setActivity(_ profileId: String, active: Bool, status: String?) {
         guard active else {
             agentActivity[profileId] = nil
+            if liveChats[profileId]?.working == true { liveChats[profileId]?.working = false }
             return
         }
         // Keep when it started working, so the phone can show "· 12 min".
@@ -1970,6 +2373,11 @@ public final class GatewayClient: ObservableObject {
         endRestart()
         restartWanted = false
         projects = nil
+        hasMultipleChats = false
+        liveChats = [:]
+        newChats = [:]
+        currentChat = [:]
+        deletingSessions = []
         activeProfileId = "default"
         setupDraft = nil
         lateAgents = []
@@ -2010,7 +2418,10 @@ public final class GatewayClient: ObservableObject {
         let remembered = host.activeProfileId.flatMap { enabled.contains($0) ? $0 : nil } ?? enabled.first
         host.activeProfileId = remembered  // never a group
         if host.enabledProfileIds != nil { host.enabledProfileIds = enabled + missing }
-        if !GroupData.isKey(activeProfileId) { activeProfileId = remembered ?? available.first ?? "default" }
+        if !GroupData.isKey(activeProfileId) {
+            let next = remembered ?? available.first ?? "default"
+            if activeAgentId != next { activeProfileId = next }  // else its open chat stays
+        }
         persistProfileChoice(host)
     }
 
@@ -2031,8 +2442,8 @@ public final class GatewayClient: ObservableObject {
             // An open group stays open; the agent to come back to must still be on.
             if !chosen.contains(host.activeProfileId ?? "") { host.activeProfileId = chosen[0] }
         } else {
-            if !chosen.contains(activeProfileId) { activeProfileId = chosen[0] }
-            host.activeProfileId = activeProfileId
+            if !chosen.contains(activeAgentId) { activeProfileId = chosen[0] }
+            host.activeProfileId = activeAgentId
         }
         setupDraft = nil
         persistProfileChoice(host)
@@ -2047,20 +2458,27 @@ public final class GatewayClient: ObservableObject {
             markActiveChatRead()
             return
         }
-        guard var host = savedHost, enabledProfiles.contains(where: { $0.profile_id == id }) else { return }
-        activeProfileId = id
-        host.activeProfileId = id
+        let agent = ChatKey.agent(of: id)
+        guard var host = savedHost, enabledProfiles.contains(where: { $0.profile_id == agent }) else { return }
+        activeProfileId = reachable(id)
+        host.activeProfileId = agent
         persistProfileChoice(host)
         markActiveChatRead()
+        // A chat none of whose messages are on this phone: its newest ones.
+        if ChatKey(activeProfileId).isExtra, canLoadOlder(activeProfileId), timeline.newestSeq(for: activeProfileId) == nil {
+            let chat = activeProfileId
+            Task { [weak self] in await self?.loadOlderMessages(chat) }
+        }
     }
 
     /// Opens the chat the user picked. Search and All Chats show every agent on the instance, also one that's
     /// off on this iPhone: it's switched on, and says so. Otherwise the chat would open on another agent.
     public func openAgent(_ id: String) {
-        if !GroupData.isKey(id), savedHost != nil, profiles.contains(where: { $0.profile_id == id }),
-           !enabledProfiles.contains(where: { $0.profile_id == id }) {
-            chooseProfiles(enabledProfiles.map(\.profile_id) + [id])
-            news = "\(agentName(id)) was off on this iPhone. It's on now."
+        let agent = ChatKey.agent(of: id)
+        if !GroupData.isKey(agent), savedHost != nil, profiles.contains(where: { $0.profile_id == agent }),
+           !enabledProfiles.contains(where: { $0.profile_id == agent }) {
+            chooseProfiles(enabledProfiles.map(\.profile_id) + [agent])
+            news = "\(agentName(agent)) was off on this iPhone. It's on now."
         }
         switchToProfile(id)
     }
@@ -2070,8 +2488,9 @@ public final class GatewayClient: ObservableObject {
         let removed = Set(profiles.map(\.profile_id)).subtracting(newProfiles.map(\.profile_id))
         profiles = newProfiles
         for id in removed {
-            timeline.removeEntries(for: id)
-            readMarkers[id] = nil
+            timeline.removeEntries(agent: id)
+            readMarkers = readMarkers.filter { ChatKey.agent(of: $0.key) != id }
+            liveChats = liveChats.filter { $0.value.profile_id != id }
         }
         reconcileProfileChoice()
         showUnsent()
@@ -2224,7 +2643,11 @@ public final class GatewayClient: ObservableObject {
         guard case .connected = state, let wsTask = webSocketTask, let instanceId = savedHost?.instanceId else {
             throw HostError(code: "DISCONNECTED", reason: "Not connected to the Hermes instance.")
         }
-        let envelope = Envelope(type: type, instance_id: instanceId, profile_id: profileId, data: data)
+        // A chat not made yet has nothing to ask about. (The call engine is the agent's, so that goes without it.)
+        if let profileId, Self.saysWhichChat(type), newChats[profileId] != nil, !type.hasPrefix("live.engine.") {
+            throw HostError(code: "UNKNOWN_CHAT", reason: "Send a message in this chat first.")
+        }
+        let envelope = addressed(type, for: profileId, instanceId: instanceId, data: data)
         let raw: Data = try await withCheckedThrowingContinuation { continuation in
             pendingReplies[envelope.id] = continuation
             Task { [weak self] in
@@ -2289,24 +2712,26 @@ public final class GatewayClient: ObservableObject {
                                                         about: String? = nil,
                                                         review: [ReviewComment]? = nil,
                                                         heard: String? = nil,
+                                                        projectId: String? = nil,
                                                         id: String = UUID().uuidString) -> Envelope<ChatSendData> {
-        Envelope(
-            id: id,
-            type: "chat.send",
-            instance_id: instanceId,
-            profile_id: profileId,
-            data: ChatSendData(text: text, files: files, voice: voice, hands_free: handsFree ? true : nil,
-                               about: about.map { ArtifactRef(artifact_id: $0) }, review: review,
-                               heard: handsFree ? heard : nil)
-        )
+        let chat = ChatKey(profileId)
+        var data = ChatSendData(text: text, files: files, voice: voice, hands_free: handsFree ? true : nil,
+                                about: about.map { ArtifactRef(artifact_id: $0) }, review: review,
+                                heard: handsFree ? heard : nil)
+        data.project_id = projectId
+        return Envelope(id: id, type: "chat.send", instance_id: instanceId, profile_id: chat.profileId,
+                        chat_id: chat.chatId, data: data)
     }
+
+    /// Where something written for `key` goes: a plugin with one chat per agent has only the main one.
+    private func reachable(_ key: String) -> String { hasMultipleChats ? key : ChatKey.agent(of: key) }
 
     /// Sends `text` to `chat` (the open one when not given). It shows in the chat straight away, is kept on the
     /// phone until the instance has it, and goes once connected (docs/message-delivery.md).
     public func sendMessage(_ text: String, files: [ChatFile] = [], voice: VoiceDetails? = nil,
                             handsFree: Bool = false, about: ArtifactCard? = nil,
                             review: [ReviewComment]? = nil, heard: String? = nil, to chat: String? = nil) async {
-        let chat = chat ?? activeProfileId
+        let chat = reachable(chat ?? activeProfileId)
         // Nothing goes to a deleted group.
         if GroupData.isKey(chat), group(for: chat) == nil { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2334,6 +2759,7 @@ public final class GatewayClient: ObservableObject {
     /// phone can't keep its own copies; after that the originals aren't needed any more.
     public func sendFiles(_ files: [LKPendingAttachment], text: String, to chat: String) throws {
         guard let instanceId = savedHost?.instanceId, !files.isEmpty else { return }
+        let chat = reachable(chat)
         try refuseDeletedGroup(chat)
         if let big = files.first(where: { $0.size > Self.maxFileBytes }) {
             throw HostError(code: "FILE_TOO_LARGE", reason: "\(big.name) is too big: files can be up to 100 MB.")
@@ -2532,7 +2958,7 @@ public final class GatewayClient: ObservableObject {
         guard let instanceId = savedHost?.instanceId else {
             throw HostError(code: "DISCONNECTED", reason: "Not connected to the Hermes instance.")
         }
-        let chat = chat ?? activeProfileId
+        let chat = reachable(chat ?? activeProfileId)
         try refuseDeletedGroup(chat)
         var message = OutgoingMessage(instanceId: instanceId, profileId: chat, text: "")
         message.voice = VoiceDetails(duration: duration, waveform: waveform)
@@ -2551,9 +2977,9 @@ public final class GatewayClient: ObservableObject {
     // MARK: - Hearing replies (docs/voice.md §2)
 
     /// Each agent's voice settings, as last read from the instance.
-    @Published public private(set) var voiceSettings: [String: AgentVoiceSettings] = [:]
+    @Published public private(set) var voiceSettings = ByAgent<AgentVoiceSettings>()
     /// Each agent's Hermes voice, if it has a cloud one.
-    @Published public private(set) var hermesVoice: [String: HermesVoiceInfo] = [:]
+    @Published public private(set) var hermesVoice = ByAgent<HermesVoiceInfo>()
 
     /// The default personality-voice instructions, from the instance.
     @Published public private(set) var defaultStyleInstructions: String?
@@ -2570,19 +2996,21 @@ public final class GatewayClient: ObservableObject {
 
     /// Each agent's current Hermes conversation (the chat shows only it; earlier ones fold away).
     @Published public private(set) var currentChat: [String: String] = [:]
-    @Published public private(set) var pastChats: [String: [ChatSessionInfo]] = [:]
+    @Published public private(set) var pastChats = ByAgent<[ChatSessionInfo]>()
 
     /// False when the instance didn't answer.
     @discardableResult
     public func loadChats(for profileId: String) async -> Bool {
         let asked = titleTick()
-        guard let got = try? await request(type: "chats.list", profileId: profileId, data: ChatsQuery(query: nil),
+        let agent = ChatKey.agent(of: profileId)
+        guard let got = try? await request(type: "chats.list", profileId: agent, data: ChatsQuery(query: nil),
                                            reply: ChatSessionsData.self, timeout: 20) else { return false }
-        freshTitles(got.chats, in: profileId, asked: asked)
-        pastChats[profileId] = got.chats
-        if let current = got.current {
-            currentChat[profileId] = current
-            await loadConversation(current, in: profileId)
+        freshTitles(got.chats, in: agent, asked: asked)
+        pastChats[agent] = got.chats
+        if let current = got.current { currentChat[agent] = current }  // the main chat is on it
+        // The conversation of the chat that asks.
+        if let own = profileId == agent ? got.current : currentChat[profileId] {
+            await loadConversation(own, in: profileId)
         }
         return true
     }
@@ -2591,7 +3019,7 @@ public final class GatewayClient: ObservableObject {
     /// from before learn which one they're in (so nothing from another conversation shows).
     private func loadConversation(_ sessionId: String, in profileId: String) async {
         guard let messages = try? await chatHistory(sessionId, in: profileId) else { return }
-        applyPage(messages, hasMore: true, for: profileId)
+        applyPage(messages, hasMore: true, for: profileId, moves: false)
         cacheChanged()
     }
 
@@ -2600,7 +3028,7 @@ public final class GatewayClient: ObservableObject {
         let asked = titleTick()
         let found = try await request(type: "chats.list", profileId: profileId, data: ChatsQuery(query: query),
                                       reply: ChatSessionsData.self, timeout: 30).chats
-        freshTitles(found, in: profileId, asked: asked)
+        freshTitles(found, in: ChatKey.agent(of: profileId), asked: asked)
         return found
     }
 
@@ -2611,6 +3039,7 @@ public final class GatewayClient: ObservableObject {
 
     /// Continue an earlier conversation (Hermes' own /resume).
     public func resumeChat(_ sessionId: String, in profileId: String) async throws {
+        let profileId = ChatKey.agent(of: profileId)  // the main chat's
         _ = try await request(type: "chat.resume", profileId: profileId, data: ChatSessionRef(session_id: sessionId),
                               reply: ChatSessionRef.self, timeout: 30)
         currentChat[profileId] = sessionId
@@ -2661,8 +3090,9 @@ public final class GatewayClient: ObservableObject {
                                                      sort: sort == .recent ? nil : sort.rawValue,
                                                      offset: sort == .recent ? nil : offset),
                                     reply: ChatSessionsData.self, timeout: 30)
-        freshTitles(got.chats, in: profileId, asked: asked)
-        return ChatSessionsData(current: got.current, chats: got.chats.map { stamped($0, profileId: profileId) },
+        let agent = ChatKey.agent(of: profileId)
+        freshTitles(got.chats, in: agent, asked: asked)
+        return ChatSessionsData(current: got.current, chats: got.chats.map { stamped($0, profileId: agent) },
                                 more: got.more)
     }
 
@@ -2705,7 +3135,9 @@ public final class GatewayClient: ObservableObject {
     /// lists drop them straight away (All Chats, search results).
     @Published public private(set) var deletedChats: Set<String> = []
 
-    public static func deletedKey(profileId: String, sessionId: String) -> String { profileId + "/" + sessionId }
+    public static func deletedKey(profileId: String, sessionId: String) -> String {
+        ChatKey.agent(of: profileId) + "/" + sessionId
+    }
 
     public func isDeleted(_ chat: ChatSessionInfo) -> Bool {
         guard let profileId = chat.profile_id else { return false }
@@ -2715,6 +3147,8 @@ public final class GatewayClient: ObservableObject {
     /// Deletes a chat from Hermes everywhere (Hermes' own delete; the instance keeps a copy first).
     /// The chat Lekora is on gets a fresh one first. Errors: `CHAT_ACTIVE` (the agent is still replying).
     public func deleteChat(_ sessionId: String, in profileId: String) async throws {
+        let profileId = ChatKey.agent(of: profileId)
+        deletingSessions.insert(sessionId)  // (not cleared: its chat may close after the answer)
         _ = try await request(type: "chat.delete", profileId: profileId, data: ChatSessionRef(session_id: sessionId),
                               reply: ChatSessionRef.self, timeout: 40)
         let wasCurrent = currentChat[profileId] == sessionId
@@ -2733,7 +3167,9 @@ public final class GatewayClient: ObservableObject {
         }
         pastChats[profileId]?.removeAll { $0.session_id == sessionId }
         timeline.removeEntries(for: profileId, session: sessionId)
-        if currentChat[profileId] == sessionId { currentChat[profileId] = nil }
+        for (key, current) in currentChat where current == sessionId && ChatKey.agent(of: key) == profileId {
+            currentChat[key] = nil
+        }
         cacheChanged()
     }
 
@@ -2831,10 +3267,15 @@ public final class GatewayClient: ObservableObject {
             let fresh = past.map(retitle)
             if fresh != past { pastChats[profileId] = fresh }
         }
-        // The Lekora chat's own name (Chat Settings) when it's the chat it's on.
-        if currentChat[profileId] == sessionId, var settings = chatSettings[profileId], settings.title != title {
-            settings.title = title
-            chatSettings[profileId] = settings
+        // A live chat's own name (Chat Settings, the chat lists) when it's on that conversation.
+        for (key, current) in currentChat where current == sessionId && ChatKey.agent(of: key) == profileId {
+            if var settings = chatSettings[key], settings.title != title {
+                settings.title = title
+                chatSettings[key] = settings
+            }
+        }
+        for (key, chat) in liveChats where chat.profile_id == profileId && chat.session_id == sessionId && chat.title != title {
+            liveChats[key]?.title = title
         }
         cacheChanged()
     }
@@ -2891,8 +3332,10 @@ public final class GatewayClient: ObservableObject {
 
     /// The project a chat is in.
     public func project(for profileId: String, session sessionId: String?) -> ProjectSummary? {
+        // A new chat that isn't made yet: the project it will start in.
+        if let pending = newChats[profileId], !pending.isEmpty { return projects?.first { $0.id == pending } }
         guard let sessionId else { return nil }
-        return projects?.first { $0.contains(profileId: profileId, sessionId: sessionId) }
+        return projects?.first { $0.contains(profileId: ChatKey.agent(of: profileId), sessionId: sessionId) }
     }
 
     public func projectDetail(_ projectId: String) async throws -> ProjectDetail {
@@ -2908,6 +3351,7 @@ public final class GatewayClient: ObservableObject {
     /// A new project, with `chat` in it when it's made from one.
     @discardableResult
     public func createProject(name: String, icon: String?, goal: String?, chat: ProjectChatRef? = nil) async throws -> ProjectSummary {
+        let chat = chat.map { ProjectChatRef(profile_id: ChatKey.agent(of: $0.profile_id), session_id: $0.session_id) }
         let made = try await request(type: "projects.create",
                                      data: ProjectCreateData(name: name, icon: icon, goal: goal, chat: chat),
                                      reply: ProjectResult.self, timeout: 20).project
@@ -2933,8 +3377,25 @@ public final class GatewayClient: ObservableObject {
     }
 
     /// Puts a chat in a project (moving it from another), or takes it out (`projectId` nil).
-    /// `sessionId` "current": the one that agent's Lekora chat is on now.
+    /// `sessionId` "current": the one the chat `profileId` is on now.
     public func assignChat(_ sessionId: String, in profileId: String, to projectId: String?) async throws {
+        var sessionId = sessionId
+        let chatKey = profileId
+        let profileId = ChatKey.agent(of: profileId)
+        if sessionId == "current", ChatKey(chatKey).isExtra {
+            if newChats[chatKey] != nil {
+                // Not made yet: it starts there with its first message.
+                noteNewChat(chatKey, projectId: projectId)
+                for index in outbox.indices where outbox[index].profileId == chatKey { outbox[index].projectId = projectId }
+                saveOutbox()
+                cacheChanged()
+                return
+            }
+            guard let own = currentChat[chatKey] ?? liveChats[chatKey]?.session_id else {
+                throw HostError(code: "UNKNOWN_CHAT", reason: "Send a message in this chat first.")
+            }
+            sessionId = own
+        }
         let got = try await request(type: "projects.assign",
                                     data: ProjectAssignData(profile_id: profileId, session_id: sessionId, project_id: projectId),
                                     reply: ProjectAssignData.self, timeout: 20)
@@ -3473,7 +3934,8 @@ public final class GatewayClient: ObservableObject {
             kanbanChanges += 1
         case "voice.stream":
             guard let envelope = try? decoder.decode(Envelope<VoiceStreamData>.self, from: data) else { return }
-            if let callChat, let from = envelope.profile_id, from != callChat { return }  // another agent's
+            if let callChat, let from = envelope.profile_id,
+               ChatKey(profileId: from, chatId: envelope.chat_id).raw != callChat { return }  // another chat's
             onVoiceStream?(envelope.data)
         case "live.audio":
             guard let envelope = try? decoder.decode(Envelope<LiveAudioData>.self, from: data) else { return }
@@ -3507,7 +3969,7 @@ public final class GatewayClient: ObservableObject {
         case "status_updates.changed":
             // A chat's Status Updates setting, changed on another phone (docs/status-updates.md).
             guard let envelope = try? decoder.decode(Envelope<StatusUpdatesData>.self, from: data),
-                  let chat = envelope.profile_id else { return }
+                  let chat = Self.chatKey(envelope.profile_id, envelope.chat_id) else { return }
             statusUpdates[chat] = envelope.data.value
             cacheChanged()
         case "instance.changed":
@@ -3544,6 +4006,13 @@ public final class GatewayClient: ObservableObject {
         case "replay.done":
             guard let envelope = try? decoder.decode(Envelope<ReplayDoneData>.self, from: data) else { return }
             caughtUp(rev: envelope.data.rev)
+        case "chat.updated":
+            if catchUp == .recent {
+                heldMessages.append(data)  // in step with the messages
+                return
+            }
+            guard let envelope = try? decoder.decode(Envelope<LiveChat>.self, from: data) else { return }
+            chatUpdated(envelope.data)
         case "chat.received":
             // It arrived the first time, and was deleted there since.
             guard let envelope = try? decoder.decode(Envelope<ChatReceivedData>.self, from: data) else { return }
@@ -3557,7 +4026,13 @@ public final class GatewayClient: ObservableObject {
             guard let envelope = try? decoder.decode(Envelope<ChatMessageData>.self, from: data) else { return }
             currentSeq = max(currentSeq, envelope.data.seq)
             if let rev = envelope.data.rev { currentRev = max(currentRev, rev) }
-            let profileId = envelope.profile_id ?? activeProfileId
+            let profileId = Self.chatKey(envelope.profile_id, envelope.chat_id) ?? activeProfileId
+            // Written in one chat and saved in one this phone didn't know (the instance started a new one): follow
+            // it there. A message the instance moved to a chat it already has goes alone.
+            if hasMultipleChats, envelope.profile_id != nil, let sent = envelope.data.client_id,
+               let mine = outbox.first(where: { $0.id == sent }), mine.profileId != profileId, !knowsChat(profileId) {
+                moveUnsent(from: mine.profileId, to: profileId)
+            }
             timeline.applyIncoming(
                 seq: envelope.data.seq,
                 profileId: profileId,
@@ -3585,6 +4060,7 @@ public final class GatewayClient: ObservableObject {
                 fromApp: envelope.data.from_app
             )
             if let sent = envelope.data.client_id { confirm(sent) }
+            chatSaid(profileId, envelope.data)
             if let session = envelope.data.session, envelope.data.seq >= (timeline.newestSeq(for: profileId) ?? 0) {
                 // The newest message is in the current conversation (after New Chat, a resume, or Hermes' own reset).
                 if currentChat[profileId] != session { currentChat[profileId] = session }
@@ -3596,7 +4072,7 @@ public final class GatewayClient: ObservableObject {
         case "chat.read":
             // Read on another phone.
             guard let envelope = try? decoder.decode(Envelope<ChatReadData>.self, from: data),
-                  let profileId = envelope.profile_id else { return }
+                  let profileId = Self.chatKey(envelope.profile_id, envelope.chat_id) else { return }
             if envelope.data.seq > readMarkers[profileId] ?? 0 {
                 readMarkers[profileId] = envelope.data.seq
                 cacheChanged()
@@ -3605,7 +4081,7 @@ public final class GatewayClient: ObservableObject {
             guard let envelope = try? decoder.decode(Envelope<ChatDraftData>.self, from: data) else { return }
             onlyWriting = true
             timeline.applyDraft(draftId: envelope.data.draft_id,
-                                profileId: envelope.profile_id ?? activeProfileId,
+                                profileId: Self.chatKey(envelope.profile_id, envelope.chat_id) ?? activeProfileId,
                                 text: envelope.data.text, speaker: envelope.data.speaker)
             onlyWriting = false
         case "chat.typing":
@@ -3618,7 +4094,7 @@ public final class GatewayClient: ObservableObject {
                 status = said.hasPrefix("is ") || said.hasPrefix("has ") ? "\(name) \(said)"
                     : said.isEmpty ? "\(name) is thinking…" : "\(name): \(said)"
             }
-            setActivity(envelope.profile_id ?? activeProfileId,
+            setActivity(Self.chatKey(envelope.profile_id, envelope.chat_id) ?? activeProfileId,
                         active: envelope.data.active, status: status)
         case "error":
             guard let envelope = try? decoder.decode(Envelope<ErrorData>.self, from: data) else { return }
@@ -3633,6 +4109,10 @@ public final class GatewayClient: ObservableObject {
         default:
             break
         }
+    }
+
+    private static func chatKey(_ profileId: String?, _ chatId: String?) -> String? {
+        profileId.map { ChatKey(profileId: $0, chatId: chatId).raw }
     }
 
     // MARK: - Background Receive Loop
@@ -3671,6 +4151,7 @@ public final class GatewayClient: ObservableObject {
         connectedVia = nil
         failPendingReplies()
         agentActivity = [:]
+        liveChats = liveChats.mapValues(Self.atRest)
         heartbeatTimer?.invalidate()
         webSocketTask = nil
         state = .disconnected
@@ -3803,7 +4284,7 @@ public final class GatewayClient: ObservableObject {
     /// A hands-free diagnostics line, written to the instance's log (docs/voice.md §3).
     func reportVoiceLog(_ line: String, profileId: String) {
         guard case .connected = state, let wsTask = webSocketTask, let instanceId = savedHost?.instanceId else { return }
-        let envelope = Envelope(type: "voice.log", instance_id: instanceId, profile_id: profileId,
+        let envelope = addressed("voice.log", for: profileId, instanceId: instanceId,
                                 data: VoiceLogData(line: String(line.prefix(300))))
         Task { [weak self] in try? await self?.send(envelope, on: wsTask) }
     }
@@ -3811,7 +4292,7 @@ public final class GatewayClient: ObservableObject {
     /// A hands-free turn's timing, written to the instance's log next to its own (docs/voice.md §3).
     func reportVoiceTiming(_ timing: VoiceTimingData, profileId: String) {
         guard case .connected = state, let wsTask = webSocketTask, let instanceId = savedHost?.instanceId else { return }
-        let envelope = Envelope(type: "voice.timing", instance_id: instanceId, profile_id: profileId, data: timing)
+        let envelope = addressed("voice.timing", for: profileId, instanceId: instanceId, data: timing)
         Task { [weak self] in try? await self?.send(envelope, on: wsTask) }
     }
 

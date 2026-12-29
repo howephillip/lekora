@@ -41,6 +41,8 @@ One persistent WebSocket between app and plugin. Messages are JSON envelopes.
 | `live.*` | 28 |
 | `status_updates.*` | 29 |
 | `keys.*` | 34 |
+| `hermes.*` | 35 |
+| `chat_id`, `chat.open`, `chat.updated` | 37 |
 
 A new family gets its section here before any code is written for it.
 
@@ -833,3 +835,37 @@ Errors:
   so a request sent again after a reconnect can't restart it twice.
 - Errors: `RESTART_UNAVAILABLE`, `INVALID_REQUEST` (no `boot`), `HERMES_STOPPING` (it is already shutting down),
   `RESTART_FAILED`.
+
+## 37. Several chats per agent (spec: `multiple-chats.md`)
+Each agent has its existing ("main") chat and any number of others, all live at once. Optional fields and new types only: an app and a plugin from before this work together as they did.
+
+### The chat in an envelope
+`chat_id` sits beside `profile_id`: `{…, "profile_id": "ted", "chat_id": "ted.c-3f0c…", …}`. **Absent: the main chat** (as before; `""` or the `profile_id` mean the same). Another chat's id is `<profile_id>.c-<uid>`, `uid` 8 to 32 lowercase hex characters; the app makes new ones (a UUID without dashes, lowercased). Never with a `group:` profile. The whole string is the chat's **key** (the main chat's key is the `profile_id`, a group's `group:<id>`); where `data` names a chat, it holds the key. A `chat_id` that isn't of that agent's form: `INVALID_REQUEST`. A well-formed one that doesn't exist, on anything but `chat.send`: `UNKNOWN_CHAT`.
+
+### `hello`, `hello.ack`
+- `hello` adds `multi_chat: true`: this app keeps several chats. **Without it the phone gets nothing of the other chats** (no messages, replay, drafts, typing, voice, cards, read markers, `chat.updated`, or keys in `status_updates`).
+- `hello.ack` adds `chats: [live chat]`: every offered agent's main chat and its 20 other chats with the newest messages. Present (also empty) only when the plugin keeps several chats; without it the app behaves as before and never sends a `chat_id`.
+- **Live chat:** `{profile_id, chat_id? (left out: the main chat), session_id?, title?, preview?, last_at? (Unix seconds), read, working, needs_you, project_id?}`. `read`: that chat's read marker (`hello.ack.read` stays for main chats and groups).
+- Replay: `"recent"` is the newest 50 messages of each chat listed (and each group); `"changes"` covers every chat. A `chat.message` with a `seq` the phone has under another chat **moves** it: the newest version's chat is where it is.
+
+### `chat_id` on messages
+| Carry it (absent: main) | Don't: per agent |
+|---|---|
+| `chat.send`, `chat.message`, `chat.received`, `chat.draft`, `chat.typing`, `chat.read`, `history.fetch`, `history.page`, `prompt.respond`, `delegation.stop`, `settings.*`, `model.picker`, `status_updates.*`, `voice.reply`, `voice.segment`, `voice.stream`, `call.state`, `voice.log`, `voice.timing`, `live.*` | `profile.*`, `commands.list`, `models.*`, `voice.settings.*`, `voice.direct.*`, `voice.call_model.*`, `voice.speak`, `agent.tools.*`, `artifact*`, `file.*`, `schedule*`, `kanban.*`, `skill*`, `mcp.*`, `keys.*`, `vault.*`, `chats.*`, `chat.history`, `chat.delete`, `chat.rename`, `analytics.get` |
+
+A reply carries its request's `chat_id`. A call belongs to the chat it was started in.
+
+### New chats
+There is no "new chat" request and no `/new`. The app makes an id and sends `chat.send` with it; the plugin makes the chat and its Hermes conversation before saving. `chat.send` adds `project_id?` (only with a chat's first message): the chat starts in that project.
+
+### `chat.open` (with `profile_id`)
+`{session_id}` → `chat.open.result` `{chat_id? (left out: the main chat), session_id, created}`: a past conversation as a live chat. When a chat is already on it, that one (`created: false`). Else a new chat is made and bound to it (never Hermes' `/resume`). Its saved messages move there, are sent again as `chat.message` with the `chat_id` and a new `rev`, and count as read. Errors: `UNKNOWN_CHAT`, `NEEDS_PERMISSION` (another app's conversation: as `chat.resume`, then `continuity.allow` and again), `CHAT_ACTIVE` (a turn is running in it), `RESUME_REFUSED`, `UNAVAILABLE`.
+
+### `chat.updated` (Host -> Client)
+A live chat as above (envelope `profile_id` and `chat_id` too), sent when a chat is made or anything in it but the messages changes. `removed: true`: it's gone (its conversation was deleted and nothing is left in it).
+
+### Changed elsewhere
+- A chat summary (§30) adds `chat_id?`: the key of the live chat on that conversation. `current` still means the main chat is on it.
+- One conversation is never on two chats. `chat.resume`, or a typed `/resume`, of a conversation another chat is on: refused (`RESUME_REFUSED`, "That chat is already open. Find it in All Chats.").
+- `chat.delete` of a conversation on another chat: no `/new`; the chat is removed (`chat.updated` `removed`) unless older messages are still in it.
+- `projects.assign` with `session_id: "current"` may carry `chat_id` in `data`: that chat's conversation.

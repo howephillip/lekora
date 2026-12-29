@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import Lekora
 
@@ -249,5 +250,376 @@ final class ChatHistoryTests: XCTestCase {
         let kept = timeline.cacheSnapshot(perProfile: 3)
         XCTAssertEqual(kept.entries.map(\.text), ["m3", "m4", "m5"])
         XCTAssertFalse(kept.completeProfiles.contains("default"), "older ones now load from the host")
+    }
+}
+
+/// Several live chats per agent (docs/multiple-chats.md, protocol.md §37): everything lands in the right one.
+@MainActor
+final class MultipleChatsTests: XCTestCase {
+    private var host: FakeHost!
+    private var cacheDir: URL!
+    private let other = "default.c-aaaaaaaaaaaaaaaa"
+
+    override func setUp() async throws {
+        host = try FakeHost()
+        host.multiChat = true
+        host.profiles = [
+            ["profile_id": "default", "name": "Home", "avatar": "sparkles"],
+            ["profile_id": "bruce", "name": "Bruce", "avatar": "sparkles"],
+        ]
+        host.history = [
+            (1, "user", "Plan my weekend", "default"),
+            (2, "assistant", "How about a hike?", "default"),
+            (3, "assistant", "The other chat speaking", other),
+            (4, "assistant", "Bruce here", "bruce"),
+        ]
+        host.readMarkers = ["default": 2, "bruce": 4]
+        try await host.start()
+        cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("lekora-cache-\(UUID().uuidString)")
+    }
+
+    override func tearDown() async throws {
+        host.stop()
+        host = nil
+        try? FileManager.default.removeItem(at: cacheDir)
+    }
+
+    private var cacheStore: ChatCacheStore { ChatCacheStore(directory: cacheDir) }
+
+    private func savedStore() throws -> InMemoryCredentialStore {
+        let store = InMemoryCredentialStore()
+        try SavedHost(instanceId: host.instanceId, instanceName: host.instanceName, deviceId: "dev_1",
+                      deviceToken: host.acceptedDeviceToken, endpoints: [host.endpoint],
+                      enabledProfileIds: ["default", "bruce"], activeProfileId: "default").save(to: store)
+        return store
+    }
+
+    private func client(_ store: InMemoryCredentialStore) -> GatewayClient {
+        GatewayClient(keychain: store, requireTLS: false, cacheStore: cacheStore)
+    }
+
+    private func connected(_ store: InMemoryCredentialStore) async -> GatewayClient {
+        let gateway = client(store)
+        await gateway.resumeSavedSession()
+        _ = await waitUntil { gateway.timeline.entries.count >= self.host.history.count }
+        return gateway
+    }
+
+    private func texts(_ gateway: GatewayClient, _ chat: String) -> [String] {
+        gateway.timeline.entries(for: chat).map(\.text)
+    }
+
+    private func sent(_ text: String) -> [String: Any]? {
+        host.received(type: "chat.send").last { ($0["data"] as? [String: Any])?["text"] as? String == text }
+    }
+
+    func testEachChatHasItsOwnMessagesUnreadAndReplies() async throws {
+        let gateway = await connected(try savedStore())
+        let hello = host.received(type: "hello").last?["data"] as? [String: Any]
+        XCTAssertEqual(hello?["multi_chat"] as? Bool, true)
+        XCTAssertTrue(gateway.hasMultipleChats)
+        XCTAssertEqual(Set(gateway.liveChats(of: "default").map(\.key)), ["default", other])
+        XCTAssertEqual(texts(gateway, "default"), ["Plan my weekend", "How about a hike?"])
+        XCTAssertEqual(texts(gateway, other), ["The other chat speaking"])
+        XCTAssertFalse(gateway.hasUnread("default"))
+        XCTAssertTrue(gateway.hasUnread(other))
+        XCTAssertTrue(gateway.agentHasUnread("default"))
+        XCTAssertEqual(gateway.otherAgentsWithUnread, 0, "the open agent's other chat isn't another agent")
+
+        gateway.setChatVisible(true)
+        gateway.showChat(other)
+        XCTAssertEqual(gateway.activeProfileId, other)
+        XCTAssertEqual(gateway.activeAgentId, "default")
+        XCTAssertEqual(gateway.activeProfile?.name, "Home")
+        XCTAssertEqual(gateway.agentName(other), "Home")
+        XCTAssertEqual(gateway.avatarPalettes[other], gateway.avatarPalettes["default"])
+        XCTAssertFalse(gateway.agentHasUnread("default"))
+        let read = await waitUntil { self.host.readMarkers[self.other] == 3 }
+        XCTAssertTrue(read, "read is per chat")
+        XCTAssertEqual(host.readMarkers["default"], 2)
+
+        await gateway.sendMessage("In the other one")
+        let answered = await waitUntil { self.texts(gateway, self.other).last == "default says: In the other one" }
+        XCTAssertTrue(answered)
+        XCTAssertEqual(texts(gateway, other).dropFirst().first, "In the other one")
+        XCTAssertEqual(texts(gateway, "default").count, 2, "the main chat got nothing")
+        XCTAssertEqual(sent("In the other one")?["profile_id"] as? String, "default")
+        XCTAssertEqual(sent("In the other one")?["chat_id"] as? String, other)
+        XCTAssertEqual(gateway.liveChats(of: "default").first?.key, other, "the one used last comes first")
+
+        gateway.showChat("default")
+        await gateway.sendMessage("In the main one")
+        XCTAssertNil(sent("In the main one")?["chat_id"])
+
+        let again = await gateway.comesBack()
+        XCTAssertTrue(again)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(texts(gateway, other).count, 3, "a reconnect keeps the other chat")
+    }
+
+    func testANewChatIsMadeByItsFirstMessageAndStartsInItsProject() async throws {
+        let gateway = await connected(try savedStore())
+        let key = try XCTUnwrap(gateway.newChat(with: "default", projectId: "p1"))
+        XCTAssertTrue(ChatKey(key).isExtra)
+        XCTAssertEqual(gateway.activeProfileId, key)
+        XCTAssertFalse(gateway.canLoadOlder(key))
+        XCTAssertEqual(gateway.newChat(with: "default", projectId: "p1"), key, "an empty one is used again")
+        await gateway.loadSettings(for: key)
+        await gateway.loadOlderMessages(key)
+        XCTAssertFalse(host.received.contains { $0["chat_id"] as? String == key }, "nothing is said before a message")
+
+        await gateway.sendMessage("First")
+        let answered = await waitUntil { self.texts(gateway, key).last == "default says: First" }
+        XCTAssertTrue(answered)
+        XCTAssertEqual(sent("First")?["chat_id"] as? String, key)
+        XCTAssertEqual(host.chatProjects[key], "p1")
+        await gateway.sendMessage("Second")
+        XCTAssertNil((sent("Second")?["data"] as? [String: Any])?["project_id"])
+        XCTAssertTrue(gateway.liveChats(of: "default").contains { $0.key == key })
+        XCTAssertNotEqual(gateway.newChat(with: "default"), key)
+    }
+
+    func testWhatWasWrittenOfflineGoesToItsOwnChatAfterARelaunch() async throws {
+        let store = try savedStore()
+        let first = await connected(store)
+        first.disconnect()
+        let key = try XCTUnwrap(first.newChat(with: "default", projectId: "p2"))
+        await first.sendMessage("Offline new one")
+        await first.sendMessage("Offline other one", to: other)
+        await first.sendMessage("Offline main one", to: "default")
+        first.drafts[key] = "half typed"
+        first.saveCacheNow()
+
+        let relaunched = client(store)
+        XCTAssertTrue(relaunched.hasMultipleChats, "known before connecting")
+        XCTAssertEqual(texts(relaunched, key), ["Offline new one"])
+        XCTAssertEqual(relaunched.drafts[key], "half typed")
+        XCTAssertTrue(relaunched.liveChats(of: "default").contains { $0.key == key })
+
+        await relaunched.resumeSavedSession()
+        let arrived = await waitUntil {
+            self.texts(relaunched, key).count == 2 && self.texts(relaunched, self.other).count == 3
+                && self.texts(relaunched, "default").count == 4
+        }
+        XCTAssertTrue(arrived)
+        XCTAssertEqual(sent("Offline new one")?["chat_id"] as? String, key)
+        XCTAssertEqual(sent("Offline other one")?["chat_id"] as? String, other)
+        XCTAssertNil(sent("Offline main one")?["chat_id"])
+        XCTAssertEqual(host.chatProjects, [key: "p2"])
+    }
+
+    func testACallSaysWhichChatItIsIn() async throws {
+        let gateway = await connected(try savedStore())
+        gateway.showChat(other)
+        gateway.callStarted(in: other)
+        let said = await waitUntil {
+            self.host.received(type: "call.state").contains {
+                $0["chat_id"] as? String == self.other && ($0["data"] as? [String: Any])?["on"] as? Bool == true
+            }
+        }
+        XCTAssertTrue(said, "or the chat's call sound never arrives")
+        gateway.reportVoiceTiming(VoiceTimingData(silence_wait: 1, recognize: 1, audio_received: 1, playing: 1, total: 4),
+                                  profileId: other)
+        let timed = await waitUntil { self.host.received(type: "voice.timing").last?["chat_id"] as? String == self.other }
+        XCTAssertTrue(timed)
+        gateway.callEnded(in: other)
+
+        // A new chat: the call is said once its first words have made it.
+        let key = try XCTUnwrap(gateway.newChat(with: "default"))
+        gateway.callStarted(in: key)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertFalse(host.received(type: "call.state").contains { $0["chat_id"] as? String == key })
+        await gateway.sendMessage("Hello on the call", handsFree: true, to: key)
+        let later = await waitUntil { self.host.received(type: "call.state").contains { $0["chat_id"] as? String == key } }
+        XCTAssertTrue(later)
+        gateway.callEnded(in: key)
+    }
+
+    func testTypingDraftsAndCardsStayInTheirChat() async throws {
+        let gateway = await connected(try savedStore())
+        host.push(type: "chat.typing", data: ["active": true], profile: other)
+        host.push(type: "chat.draft", data: ["draft_id": "d1", "text": "Thinking"], profile: other)
+        let drafted = await waitUntil { self.texts(gateway, self.other).last == "Thinking" }
+        XCTAssertTrue(drafted)
+        XCTAssertNotNil(gateway.agentActivity[other])
+        XCTAssertNil(gateway.agentActivity["default"])
+        XCTAssertTrue(gateway.isBusy(other))
+        XCTAssertFalse(gateway.isBusy("default"))
+        XCTAssertTrue(gateway.agentIsWorking("default"))
+        XCTAssertFalse(gateway.agentIsWorking("bruce"))
+        XCTAssertEqual(texts(gateway, "default").count, 2)
+
+        host.ask(profile: other, card: ["kind": "question", "id": "q_1", "status": "pending", "question": "Which day?"],
+                 role: "assistant", text: "Which day?")
+        let asked = await waitUntil { gateway.openPrompt(for: self.other) != nil }
+        XCTAssertTrue(asked)
+        XCTAssertNil(gateway.openPrompt(for: "default"))
+    }
+
+    func testTheInstanceMovesAMessageAndAChatCanBeRemoved() async throws {
+        let gateway = await connected(try savedStore())
+        host.pushMessage(["seq": 2, "role": "assistant", "text": "How about a hike?"], profile: other)
+        let moved = await waitUntil { self.texts(gateway, self.other).count == 2 }
+        XCTAssertTrue(moved)
+        XCTAssertEqual(texts(gateway, "default"), ["Plan my weekend"])
+
+        gateway.showChat(other)
+        host.push(type: "chat.updated", data: ["profile_id": "default", "chat_id": other, "removed": true],
+                  profile: other)
+        let gone = await waitUntil { gateway.activeProfileId == "default" }
+        XCTAssertTrue(gone)
+        XCTAssertEqual(texts(gateway, other), [])
+        XCTAssertEqual(gateway.liveChats(of: "default").map(\.key), ["default"])
+    }
+
+    func testOpeningAPastChatShowsItAsALiveOne() async throws {
+        host.otherAppSessions = ["s_old"]
+        host.continuityAllowed = false
+        let gateway = await connected(try savedStore())
+        let key = try await gateway.openChat("s_old", in: "default")
+        XCTAssertEqual(key, host.opensChat)
+        XCTAssertEqual(gateway.activeProfileId, "default", "the answer can be slow: the screen is left where it is")
+        XCTAssertEqual(gateway.currentChat[key], "s_old")
+        XCTAssertEqual(host.continuityAllowed, true)
+        gateway.showChat(key)
+        XCTAssertEqual(gateway.activeProfileId, key)
+        XCTAssertEqual(gateway.liveChatKey(onSession: "s_old", of: "default"), key, "where its documents' requests go")
+        XCTAssertNil(gateway.liveChatKey(onSession: "s_other", of: "default"))
+    }
+
+    func testANewChatWithOnlyADraftIsStillShown() async throws {
+        let gateway = await connected(try savedStore())
+        let key = try XCTUnwrap(gateway.newChat(with: "default", projectId: "p1"))
+        XCTAssertFalse(gateway.isDraftOnly(key))
+        var changes = 0
+        let watching = gateway.objectWillChange.sink { changes += 1 }
+        defer { watching.cancel() }
+        gateway.drafts[key] = "half typed"
+        XCTAssertGreaterThan(changes, 0, "its card appears")
+        XCTAssertTrue(gateway.isDraftOnly(key))
+        XCTAssertEqual(gateway.draftOnlyChats(of: "default"), [key])
+        XCTAssertEqual(gateway.draftOnlyChats(in: "p1"), [key])
+        XCTAssertEqual(gateway.draftOnlyChats(in: "p2"), [])
+        let card = HomeFeed.liveCard(key, of: AgentKey(instanceId: host.instanceId, profileId: "default"),
+                                     agentName: "Home", on: gateway)
+        XCTAssertEqual(card?.title, "Draft")
+        XCTAssertEqual(card?.preview, "half typed")
+        XCTAssertEqual(gateway.newestChat(of: "default"), key)
+        XCTAssertNotEqual(gateway.newChat(with: "default"), key, "what's written there stays its own")
+
+        await gateway.sendMessage("Now sent", to: key)
+        let answered = await waitUntil { self.texts(gateway, key).count == 2 }
+        XCTAssertTrue(answered)
+        XCTAssertFalse(gateway.isDraftOnly(key))
+    }
+
+    func testNewChatLeavesOneThatOnlyTheScreenKnowsIsInUse() async throws {
+        let gateway = await connected(try savedStore())
+        let first = try XCTUnwrap(gateway.newChat(with: "default"))
+        XCTAssertEqual(gateway.newChat(with: "default"), first)
+        let second = try XCTUnwrap(gateway.newChat(with: "default", leaving: first))
+        XCTAssertNotEqual(second, first, "a recording is on screen there")
+        gateway.showChat("default")
+        XCTAssertNotNil(gateway.newChat(with: "bruce", show: false))
+        XCTAssertEqual(gateway.activeProfileId, "default")
+    }
+
+    func testAGroupStartedFromAnExtraChatSaysWhichChat() async throws {
+        let gateway = await connected(try savedStore())
+        gateway.showChat(other)
+        _ = try await gateway.startGroup(from: other, with: ["bruce"])
+        let asked = host.received(type: "group.start").last?["data"] as? [String: Any]
+        XCTAssertEqual(asked?["from"] as? String, other)
+    }
+
+    func testAChatFollowsItsWordsOnlyToOneThePhoneDidNotKnow() async throws {
+        let gateway = await connected(try savedStore())
+        host.losesMessages = true  // so it's still waiting when the instance says where it saved it
+        gateway.showChat(other)
+        await gateway.sendMessage("Moved by the instance")
+        let first = try XCTUnwrap(gateway.outbox.first { $0.text == "Moved by the instance" })
+        host.pushMessage(["seq": 700, "role": "user", "text": first.text, "client_id": first.id, "rev": 700],
+                         profile: "default")
+        let arrived = await waitUntil { self.texts(gateway, "default").contains(first.text) }
+        XCTAssertTrue(arrived)
+        XCTAssertEqual(gateway.activeProfileId, other, "a chat it already has: the message goes alone")
+
+        let fresh = "default.c-bbbbbbbbbbbbbbbb"
+        await gateway.sendMessage("Saved in a new one")
+        let second = try XCTUnwrap(gateway.outbox.first { $0.text == "Saved in a new one" })
+        gateway.drafts[other] = "still typing"
+        host.pushMessage(["seq": 701, "role": "user", "text": second.text, "client_id": second.id, "rev": 701],
+                         profile: fresh)
+        let followed = await waitUntil { gateway.activeProfileId == fresh }
+        XCTAssertTrue(followed)
+        XCTAssertEqual(gateway.drafts[fresh], "still typing")
+        XCTAssertNil(gateway.drafts[other])
+        XCTAssertTrue(gateway.takeFollow(from: other, to: fresh), "the screen keeps what's written there")
+        XCTAssertFalse(gateway.takeFollow(from: other, to: fresh), "once")
+    }
+
+    func testAnotherAppsWordsGoWithTheirConversation() {
+        var timeline = ChatTimeline()
+        timeline.applyIncoming(seq: -5, profileId: "default", role: "user", text: "From Telegram", session: "s_1",
+                               moves: false)
+        timeline.applyIncoming(seq: -5, profileId: "bruce", role: "user", text: "Bruce's own", session: "s_2",
+                               moves: false)
+        XCTAssertEqual(timeline.entries(for: "default").map(\.text), ["From Telegram"])
+        XCTAssertEqual(timeline.entries(for: "bruce").map(\.text), ["Bruce's own"], "two agents can share a number")
+        timeline.applyIncoming(seq: -5, profileId: other, role: "user", text: "From Telegram", session: "s_1",
+                               moves: false)
+        XCTAssertEqual(timeline.entries(for: other).map(\.text), ["From Telegram"])
+        XCTAssertEqual(timeline.entries(for: "default"), [])
+        XCTAssertEqual(timeline.entries(for: "bruce").count, 1)
+    }
+
+    func testANewChatShowsOnlyWhatTheAgentsChatsShare() {
+        let main = ChatSettingsData(yolo: true, approvals: "manual", title: "The main one")
+        XCTAssertTrue(main.runsWithoutAsking)
+        XCTAssertFalse(main.agentsOnly.runsWithoutAsking)
+        XCTAssertNil(main.agentsOnly.title)
+        XCTAssertEqual(main.agentsOnly.approvals, "manual")
+    }
+
+    func testAnOlderPluginIsAsBefore() async throws {
+        host.multiChat = false
+        host.history.remove(at: 2)
+        let gateway = await connected(try savedStore())
+        XCTAssertFalse(gateway.hasMultipleChats)
+        XCTAssertNil(gateway.newChat(with: "default"))
+        XCTAssertEqual(gateway.liveChats(of: "default"), [])
+        gateway.showChat(other)
+        XCTAssertEqual(gateway.activeProfileId, "default", "one chat per agent")
+        await gateway.sendMessage("Hello", to: other)
+        let answered = await waitUntil { self.texts(gateway, "default").last == "default says: Hello" }
+        XCTAssertTrue(answered)
+        XCTAssertTrue(host.received.allSatisfy { $0["chat_id"] == nil })
+    }
+
+    func testGoingBackToAnOlderPluginPutsEverythingInTheMainChat() async throws {
+        let store = try savedStore()
+        let first = await connected(store)
+        first.showChat(other)
+        first.disconnect()
+        await first.sendMessage("Waiting for the other chat")
+        first.saveCacheNow()
+
+        host.multiChat = false
+        host.history[2] = (3, "assistant", "The other chat speaking", "default")
+        let relaunched = client(store)
+        await relaunched.resumeSavedSession()
+        XCTAssertFalse(relaunched.hasMultipleChats)
+        XCTAssertEqual(relaunched.activeProfileId, "default")
+        XCTAssertEqual(texts(relaunched, other), [])
+        XCTAssertTrue(texts(relaunched, "default").contains("The other chat speaking"))
+        let mine = try XCTUnwrap(relaunched.timeline.entries.first { $0.text == "Waiting for the other chat" })
+        XCTAssertEqual(mine.profileId, "default")
+        guard case .failed = mine.status else { return XCTFail("the user decides where it goes: \(mine.status)") }
+        XCTAssertNil(sent("Waiting for the other chat"))
+
+        await relaunched.sendAgain(mine.id)
+        let answered = await waitUntil { self.texts(relaunched, "default").last == "default says: Waiting for the other chat" }
+        XCTAssertTrue(answered)
+        XCTAssertNil(sent("Waiting for the other chat")?["chat_id"])
     }
 }

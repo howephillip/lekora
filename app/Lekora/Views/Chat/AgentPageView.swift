@@ -11,7 +11,10 @@ struct AgentPageView: View {
     /// With several instances: which one it's on.
     let instanceName: String?
     let zoom: Namespace.ID
+    /// Its newest chat.
     let continueChat: () -> Void
+    /// One of its live chats, by key.
+    let showChat: (String) -> Void
     let newChat: () -> Void
     /// A chat from another app (or an earlier Lekora one) to read; the card it zooms out of.
     let read: (ChatSessionInfo, String) -> Void
@@ -27,6 +30,8 @@ struct AgentPageView: View {
     @State private var continues = 0
     @State private var deleted = 0
     @State private var titleShown = false
+    /// A chat that takes a moment to open doesn't push itself once this page is left.
+    @State private var onScreen = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -97,6 +102,8 @@ struct AgentPageView: View {
         .onChange(of: gateway.deletedChats) { _, _ in
             chats?.removeAll { gateway.isDeleted($0) }
         }
+        .onAppear { onScreen = true }
+        .onDisappear { onScreen = false }
         .task { await gateway.loadSettings(for: profileId) }
         .task(id: searchText) {
             if chats != nil { try? await Task.sleep(nanoseconds: 300_000_000) }  // a moment after typing stops
@@ -111,7 +118,7 @@ struct AgentPageView: View {
     private var header: some View {
         VStack(spacing: LK.Spacing.sm) {
             LKAgentAvatar(id: profileId, palette: gateway.avatarPalettes[profileId], size: 96,
-                          working: gateway.agentActivity[profileId] != nil)
+                          working: gateway.agentWorking(profileId))
             Text(profile.name)
                 .font(LK.Typography.largeTitle)
                 .multilineTextAlignment(.center)
@@ -159,7 +166,7 @@ struct AgentPageView: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.lkPressable)
-        .accessibilityHint("Opens \(profile.name)'s current chat")
+        .accessibilityHint("Opens \(profile.name)'s \(gateway.hasMultipleChats ? "newest" : "current") chat")
     }
 
     private var newChatButton: some View {
@@ -191,12 +198,13 @@ struct AgentPageView: View {
         var items = (chats ?? []).filter { !gateway.isDeleted($0) }.map { chat in
             HomeFeedItem(key: key, client: gateway, chat: chat,
                          card: HomeFeed.card(chat, agentName: profile.name, on: gateway,
-                                             highlighting: searchText.isEmpty ? nil : searchText))
+                                             highlighting: searchText.isEmpty ? nil : searchText),
+                         live: gateway.liveKey(for: chat))
         }
-        // The Lekora chat from this phone, before Hermes lists it.
-        if searchText.isEmpty, chats != nil, !items.contains(where: { $0.card.current }),
-           let lekora = HomeFeed.lekoraCard(key, agentName: profile.name, on: gateway) {
-            items.append(HomeFeedItem(key: key, client: gateway, chat: nil, card: lekora))
+        // What's on this phone before Hermes lists it.
+        if searchText.isEmpty, chats != nil {
+            items += HomeFeed.unlisted(key, client: gateway, agentName: profile.name, beside: items,
+                                       since: more ? items.compactMap(\.card.date).min() : nil)
         }
         return LKHomeFeed.newestFirst(items, date: \.card.date)
     }
@@ -252,8 +260,8 @@ struct AgentPageView: View {
         .buttonStyle(.lkPressable)
         .matchedTransitionSource(id: zoomId, in: zoom)
         .contextMenu {
-            if item.card.current {
-                Button("Continue", systemImage: "arrow.right.circle") { continueChat() }
+            if item.chat.map({ gateway.hasMultipleChats ? gateway.opensAtOnce($0) : $0.current }) ?? true {
+                Button("Continue", systemImage: "arrow.right.circle") { open(item, zoomId: zoomId) }
             } else {
                 Button("Read", systemImage: "text.bubble") { open(item, zoomId: zoomId) }
             }
@@ -270,11 +278,36 @@ struct AgentPageView: View {
     }
 
     private func open(_ item: HomeFeedItem, zoomId: String) {
-        if let chat = item.chat, !chat.current {
-            read(chat, zoomId)
-        } else {
+        guard gateway.hasMultipleChats else {
+            if let chat = item.chat, !chat.current {
+                read(chat, zoomId)
+            } else {
+                continues += 1
+                continueChat()
+            }
+            return
+        }
+        guard let chat = item.chat else {
             continues += 1
-            continueChat()
+            if let live = item.live { showChat(live) } else { continueChat() }
+            return
+        }
+        if let live = gateway.liveKey(for: chat) {
+            continues += 1
+            showChat(live)
+        } else if gateway.opensAtOnce(chat) {
+            continues += 1
+            let tap = continues
+            Task {
+                do {
+                    let opened = try await gateway.openChat(chat.session_id, in: profileId)
+                    if onScreen, tap == continues { showChat(opened) }
+                } catch {
+                    if onScreen, tap == continues { read(chat, zoomId) }  // e.g. it's replying elsewhere: read it
+                }
+            }
+        } else {
+            read(chat, zoomId)
         }
     }
 
