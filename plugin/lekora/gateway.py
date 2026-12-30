@@ -203,6 +203,8 @@ MCP_REQUESTS = ("mcp.all", "mcp.catalog", "mcp.registry.search", "mcp.add", "mcp
                 "mcp.test", "mcp.signin.start", "mcp.signin.finish", "mcp.signin.cancel")
 VAULT_REQUESTS = ("vault.list", "vault.reveal", "vault.save", "vault.remove", "vault.check.dismiss")
 KEYS_REQUESTS = ("keys.list", "keys.check", "keys.set", "keys.share", "keys.remove")
+SETUP_REQUESTS = ("setup.status", "setup.providers", "setup.key", "setup.sign_in.start", "setup.sign_in.status",
+                  "setup.sign_in.cancel", "setup.address", "setup.models", "setup.choose", "setup.test")
 RESTART_REQUESTS = ("hermes.restart", "hermes.restart.status")
 PROJECT_REQUESTS = ("projects.list", "projects.get", "projects.create", "projects.update", "projects.delete",
                     "projects.assign", "projects.task", "projects.files.add", "projects.files.remove")
@@ -248,6 +250,7 @@ class Gateway:
         self.vault: Optional[Any] = None        # each agent's saved logins (docs/vault.md)
         self.vault_checks: Optional[Any] = None  # looks up each saved login's sign-in page (vault_checks.py)
         self.keys: Optional[Any] = None         # each agent's API keys (docs/keys.md)
+        self.setup: Optional[Any] = None        # the setup wizard's checks (docs/setup-wizard.md)
         self.restart: Optional[Any] = None      # restarting Hermes from the app (docs/restart.md)
         self.call_model: Optional[Any] = None   # an agent's call model (docs/voice.md §3)
         self.backup_models: Optional[Any] = None   # an agent's backup models (docs/backup-models.md)
@@ -919,6 +922,9 @@ class Gateway:
             self._spawn(self._keys_check(conn, msg_id, data))
         elif type_ in KEYS_REQUESTS:
             await self._keys_request(conn, msg_id, type_, data)
+        elif type_ in SETUP_REQUESTS:
+            # Asks providers and agents' models: in the background, so this phone's other messages keep flowing.
+            self._spawn(self._setup_request(conn, msg_id, type_, data))
         elif type_ in RESTART_REQUESTS:
             self._restart_request(conn, msg_id, type_, data)
         elif type_ == "analytics.get":
@@ -1067,6 +1073,8 @@ class Gateway:
             ack["vault"] = True  # this Hermes has a credential vault (docs/vault.md)
         if self.keys is not None:
             ack["keys"] = True   # this Hermes has a key writer Lekora can use (docs/keys.md)
+        if self.setup is not None:
+            ack["setup"] = True  # it can choose and test each agent's AI model (docs/setup-wizard.md)
         if private is not None:
             ack["private"] = private  # private projects (docs/private.md); absent: not offered
         if self.restart is not None:
@@ -2130,6 +2138,28 @@ class Gateway:
             log.error("Lekora: keys.check failed: %s", _what_failed(exc))
             reply = self._envelope("error", {"code": "KEYS_FAILED", "reason": "Couldn't check that name",
                                              "recoverable": True}, msg_id=msg_id)
+        with contextlib.suppress(ConnectionClosed):
+            await self._send(conn, reply)
+
+    async def _setup_request(self, conn: _Conn, msg_id: Optional[str], type_: str, data: dict) -> None:
+        """``setup.key`` carries a key and ``setup.address`` may: nothing of ``data`` is logged, stored or put in
+        an error."""
+        from .setup_check import SetupProblem
+        changed = False
+        try:
+            if self.setup is None:
+                raise SetupProblem("SETUP_UNAVAILABLE", "Setting up a model isn't available on this Hermes instance")
+            result, changed = await asyncio.to_thread(self.setup.handle, type_, data)
+            reply = self._envelope(type_ + ".result", result, msg_id=msg_id)
+        except SetupProblem as exc:
+            reply = self._envelope("error", {"code": exc.code, "reason": exc.reason, "recoverable": True},
+                                   msg_id=msg_id)
+        except Exception as exc:  # no traceback and none of its words: they could quote a key
+            log.error("Lekora: %s failed: %s", type_, _what_failed(exc))
+            reply = self._envelope("error", {"code": "SETUP_FAILED", "reason": "Hermes couldn't do that. Try again.",
+                                             "recoverable": True}, msg_id=msg_id)
+        if changed:  # told first, so a phone that drops here doesn't leave the others behind
+            self._tell_phones(self._envelope("keys.changed", {}), but=conn)
         with contextlib.suppress(ConnectionClosed):
             await self._send(conn, reply)
 

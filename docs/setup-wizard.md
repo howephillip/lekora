@@ -49,7 +49,7 @@ If the connection drops, the page stays, says so, and carries on when it's back.
 - **Every agent is equal.** Choosing sets the model for every agent that has none; when all have one, for the agents that shared the changed model.
 - **Reads** go through Hermes: `provider_catalog`, credential status, `provider_model_ids`, its recommended default.
 - **Key check:** Hermes' own check of a key with the provider (the one its dashboard uses), where it has one. The key then goes through Keys (`keys.set`): same writer, same backup.
-- **Sign-in:** Hermes' own device-code sign-ins (Nous, ChatGPT, xAI, MiniMax). Tokens go in Hermes' own store and are never sent to the phone.
+- **Sign-in:** Hermes' own device-code sign-ins (Nous, ChatGPT, xAI, MiniMax). Tokens go in Hermes' own store and are never sent to the phone. One sign-in, kept with Default, serves every agent. Signing in to Nous can make Hermes itself move Default from Nous' free welcome model to a recommended one, so Default's settings are backed up first.
 - **Saving the model** changes only `model` in each agent's `config.yaml`, checked by Hermes' `switch_model` and written by Hermes' config writer, after a backup to `<Hermes>/lekora-backups/config/<agent>/` (the original kept forever plus the 10 newest).
 - **Test:** one short message through Hermes' own model client with that agent's settings, no tools, no chat, nothing saved. 60 seconds at most, and no switch to another provider if it fails.
 - **Never** a key, token or address with a password in a log, an error or a reply.

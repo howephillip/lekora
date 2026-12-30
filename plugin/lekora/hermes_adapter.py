@@ -395,6 +395,15 @@ class LekoraAdapter(BasePlatformAdapter):
             logger.info("Lekora: this Hermes has no key writer Lekora can use; the Keys screen is unavailable")
             return None
 
+    def _hermes_setup(self):
+        """The setup wizard's checks (docs/setup-wizard.md); None on a Hermes without what they need."""
+        try:
+            from .hermes_setup import HermesSetup
+            return HermesSetup()
+        except Exception:
+            logger.info("Lekora: the setup wizard can't choose AI models on this Hermes")
+            return None
+
     def _hermes_vault(self):
         """Hermes' credential vault (docs/vault.md); None on a Hermes without it."""
         try:
@@ -1163,6 +1172,7 @@ class LekoraAdapter(BasePlatformAdapter):
             hermes_mcp=self._hermes_mcp(),
             hermes_vault=self._hermes_vault(),
             hermes_keys=self._hermes_keys(), key_llm=_key_name_llm,
+            hermes_setup=self._hermes_setup(),
             hermes_restart=self._hermes_restart(),
             hermes_private=self._hermes_private(),
             sign_in_pages=self._sign_in_pages(),

@@ -165,6 +165,7 @@ class LekoraService:
         hermes_vault: Optional[Any] = None,
         hermes_keys: Optional[Any] = None,
         key_llm: Optional[Callable[[str, str], Any]] = None,
+        hermes_setup: Optional[Any] = None,
         sign_in_pages: Optional[Any] = None,
         hermes_live: Optional[Any] = None,
         skills_scan: Optional[Callable[[str], Optional[dict]]] = None,
@@ -195,6 +196,7 @@ class LekoraService:
         self._hermes_vault = hermes_vault  # Hermes' credential vault, per agent (docs/vault.md)
         self._hermes_keys = hermes_keys  # Hermes' own key writer, per agent (docs/keys.md)
         self._key_llm = key_llm          # the model, asked what a key's name means
+        self._hermes_setup = hermes_setup  # each agent's AI model: chosen and tested (docs/setup-wizard.md)
         self._sign_in_pages = sign_in_pages  # looks for a website's sign-in page (login_page.Checker)
         # Helpers (docs/delegation.md): Hermes' running-helper list and its Stop, from the adapter.
         self._hermes_helpers = hermes_helpers
@@ -426,6 +428,15 @@ class LekoraService:
                                           if p["profile_id"] == pid), pid))
             # Each agent's terminal may use the keys of your own that it has (docs/keys.md).
             self._commands_watch = asyncio.create_task(self.gateway.keys.keep_commands())
+        if self._hermes_setup is not None:
+            from .setup_check import Setup
+            gateway_for_setup = self.gateway
+            self.gateway.setup = Setup(
+                profiles=lambda: gateway_for_setup._profiles(),
+                home_of=lambda pid: _profiles.profile_home(pid, skills_root),
+                backend=self._hermes_setup, backup=RoutingConfig(skills_root / "lekora-backups" / "config").backup,
+                keys=lambda: gateway_for_setup.keys, models=lambda: gateway_for_setup.models,
+                live=self._hermes_live, versions=(self._hermes_version or "", __version__))
         if self._hermes_vault is not None:
             from .vault import Vault
             gateway_for_vault = self.gateway
