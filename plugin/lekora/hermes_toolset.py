@@ -24,17 +24,17 @@ def give_usual_tools(platform: str, label: str, own: list[str]) -> bool:
     """``own``: the names of Lekora's tools."""
     try:
         try:
-            from tools.toolsets import PLATFORMS, TOOLSETS, _HERMES_CORE_TOOLS, _get_platform_tools, resolve_toolset
+            from tools.toolsets import PLATFORMS, TOOLSETS, _HERMES_CORE_TOOLS, _platform_default_toolset, resolve_toolset
         except ImportError:                                    # before Hermes 1.1
-            from hermes_cli.tools_config import PLATFORMS, _get_platform_tools
+            from hermes_cli.tools_config import PLATFORMS, _platform_default_toolset
             from toolsets import TOOLSETS, _HERMES_CORE_TOOLS, resolve_toolset
         TOOLSETS[OWN_TOOLS] = {"description": f"{label}'s own tools", "tools": list(own), "includes": []}
         TOOLSETS[DEFAULT] = {"description": f"Hermes' usual tools and {label}'s own",
                              "tools": [*_HERMES_CORE_TOOLS, *own], "includes": []}
         PLATFORMS[platform] = {"label": label, "default_toolset": DEFAULT}
-        # Looked at as Hermes will, so a change in Hermes shows in its log and not as an agent without tools.
-        given = {tool for name in _get_platform_tools({}, platform) for tool in resolve_toolset(name)}
-        if {"terminal", "read_file", *own} <= given:
+        # A change in Hermes should show in its log, not as an agent without tools. (Not asked the way a chat
+        # does: that reads an agent's keys, and Lekora starts before any agent is chosen.)
+        if {"terminal", "read_file", *own} <= set(resolve_toolset(_platform_default_toolset(platform))):
             return True
         log.warning("Lekora: agents whose tools were never chosen don't get Hermes' usual ones here; "
                     "choose them in Chat Settings > Tools")

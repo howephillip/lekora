@@ -24,7 +24,7 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 ## Testing a brand-new Hermes with no keys (your request, 2026-12-30; results: `docs/fresh-install.md`)
 Seven testers tried Lekora on a clean Hermes 1.1.2 on this Mac. A new user can't get it working yet; the list and what's fixed are in the results. **Don't update Hermes on your server yet.**
 
-**Fixed, waiting for your phone check:**
+**Fixed, on your server and phone since 2026-12-30, waiting for your phone check** (the server's log may say it "couldn't set the usual tools": a false alarm, gone with the next update):
 - Diane and Ted, and any agent whose tools were never chosen, have the usual tools in Lekora. Agents with a saved list keep exactly that list.
 - Approvals shows what Hermes really does. Yours were on Smart while Lekora said Ask Me.
 - Photos in private chats no longer carry where and when they were taken.
