@@ -20,9 +20,10 @@ targets:
     info:
       path: Lekora/Info.plist
       properties:
+        CFBundleDisplayName: $(LEKORA_NAME)
         CFBundleURLTypes:
           - CFBundleURLName: app.lekora.pair
-            CFBundleURLSchemes: [lekora-pair]
+            CFBundleURLSchemes: ["lekora-pair$(LEKORA_EDITION)"]
         UIBackgroundModes: [audio]
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
@@ -32,19 +33,22 @@ targets:
         NSCameraUsageDescription: Lekora uses the camera to scan the pairing QR code on your Hermes computer, and to take photos you send to your agents.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-        LKPrivateKeyGroup: $(AppIdentifierPrefix)lekora.private-keys
+        LKPrivateKeyGroup: $(AppIdentifierPrefix)lekora.private-keys$(LEKORA_EDITION)
     entitlements:
       path: Lekora/Lekora.entitlements
       properties:
         # The app's own group first, so everything else in the Keychain stays where it has always been.
         keychain-access-groups:
           - $(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)
-          - $(AppIdentifierPrefix)lekora.private-keys
+          - $(AppIdentifierPrefix)lekora.private-keys$(LEKORA_EDITION)
     settings:
       base:
         PRODUCT_NAME: Lekora
-        PRODUCT_BUNDLE_IDENTIFIER: app.lekora.Lekora
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # Empty, except when Lekora Testing is built (docs/testing-app.md).
+        LEKORA_EDITION: ""
+        LEKORA_NAME: Lekora
+        PRODUCT_BUNDLE_IDENTIFIER: app.lekora.Lekora$(LEKORA_EDITION)
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon$(LEKORA_EDITION)
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait"

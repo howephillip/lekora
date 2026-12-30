@@ -4,6 +4,8 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>CFBundleDisplayName</key>
+	<string>$(LEKORA_NAME)</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -23,14 +25,14 @@
 			<string>app.lekora.pair</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>lekora-pair</string>
+				<string>lekora-pair$(LEKORA_EDITION)</string>
 			</array>
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>LKPrivateKeyGroup</key>
-	<string>$(AppIdentifierPrefix)lekora.private-keys</string>
+	<string>$(AppIdentifierPrefix)lekora.private-keys$(LEKORA_EDITION)</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

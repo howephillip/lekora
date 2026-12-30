@@ -7,13 +7,19 @@
 #
 #   tools/refresh_phone.sh          build, check, install
 #   tools/refresh_phone.sh --check  everything but installing
+#   tools/refresh_phone.sh --testing  Lekora Testing instead, a second app beside it (docs/testing-app.md)
 #
 # The iPhone is the paired one that's reachable; with several, set LEKORA_PHONE to its UDID.
 set -eu
 set -o pipefail
-BUNDLE=app.lekora.Lekora
+BUNDLE=app.lekora.Lekora NAME=Lekora
 REPO=${0:A:h:h}
 WORK=${LEKORA_REFRESH_DIR:-$HOME/Library/Caches/lekora-refresh}
+edition=()
+if [[ "${1:-}" == --testing ]]; then
+  shift; BUNDLE=app.lekora.LekoraTesting NAME="Lekora Testing"; WORK+=-testing
+  edition=(LEKORA_EDITION=Testing "LEKORA_NAME=$NAME")
+fi
 PROFILES="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
 APP=$WORK/build/Build/Products/Debug-iphoneos/Lekora.app
 mkdir -p $WORK
@@ -64,11 +70,14 @@ put_back() { for p in $aside/*.mobileprovision(N); do mv "$p" "$PROFILES"/; done
 # Optimised: without it, reading a large 3D model takes many times longer (docs/file-viewer.md).
 rm -rf $APP  # a new profile isn't signed into an app folder that's already there
 if ! xcodebuild build -project $WORK/src/app/Lekora.xcodeproj -scheme Lekora -destination "id=$LEKORA_PHONE" \
-    -derivedDataPath $WORK/build -allowProvisioningUpdates SWIFT_OPTIMIZATION_LEVEL=-O > $WORK/build.log 2>&1; then
+    -derivedDataPath $WORK/build -allowProvisioningUpdates SWIFT_OPTIMIZATION_LEVEL=-O $edition > $WORK/build.log 2>&1; then
   put_back
   grep -E 'error:' $WORK/build.log | sort -u | head -5 || true
-  fail "Lekora didn't build (log: $WORK/build.log)"
+  fail "$NAME didn't build (log: $WORK/build.log)"
 fi
+
+# Only the app that was asked for: never one edition over the other.
+[[ "$(plutil -extract CFBundleIdentifier raw $APP/Info.plist)" == $BUNDLE ]] || { put_back; fail "this isn't $NAME" }
 
 # 4. Only a properly signed copy with days to go is installed
 codesign --verify --deep --strict $APP 2>/dev/null || { put_back; fail "the new copy isn't signed properly" }
@@ -81,4 +90,4 @@ if [[ "${1:-}" == --check ]]; then say "CHECKED: ready to install, would open un
 xcrun devicectl device install app --device $LEKORA_PHONE $APP > $WORK/install.log 2>&1 \
   || { tail -5 $WORK/install.log; fail "it didn't install (is the iPhone unlocked and near this Mac?)" }
 print $until > $WORK/opens-until
-say "DONE: Lekora ($(git -C $REPO rev-parse --short main)) is on the iPhone and opens until $(date -r $until '+%A, %B %-d at %-I:%M %p')"
+say "DONE: $NAME ($(git -C $REPO rev-parse --short main)) is on the iPhone and opens until $(date -r $until '+%A, %B %-d at %-I:%M %p')"

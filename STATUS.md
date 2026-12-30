@@ -43,9 +43,11 @@ A new person can now go from an empty Hermes to a chat. **Waiting for your phone
 
 **Not tried:** a real provider key, or finishing a real sign-in (Nous' does start and gives its code).
 
-**To see it on your phone:** it only shows for a newly paired Hermes. Yours is already set up, so the app opens as before.
+**To see it on your phone:** use Lekora Testing (below). Your real Lekora is already set up, so it opens as before.
 
-**Next:** the simpler Settings (mockups made, waiting for your look), and a separate Lekora Testing app on your phone with its own clean Hermes.
+**Lekora Testing (your request, 2026-12-30; spec: `docs/testing-app.md`):** a second app with an orange TESTING icon, to go through setup as a new user. It shares nothing with your real Lekora. Its clean Hermes is on this Mac: `tools/testing_hermes.sh` opens it, `tools/testing_hermes.sh new` wipes it. Scan the code from inside Lekora Testing; a tapped link opens the real Lekora. **Waiting for your phone check.**
+
+**Next:** the simpler Settings (mockups made, waiting for your look).
 
 **Feature list, not started:** temporary chats (your idea, 2026-12-30); choosing a voice from a list instead of pasting its ID.
 
