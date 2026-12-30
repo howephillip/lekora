@@ -127,6 +127,10 @@ def test_search_goes_through_every_task(boards):
 
 
 def test_due_date_model_and_thinking(boards):
+    import inspect
+    from hermes_cli import kanban_db
+    if "due_at" not in inspect.signature(kanban_db.create_task).parameters:
+        pytest.skip("this Hermes has no due dates")
     made = make(boards, "x", due_at=1_800_000_000, model="demo/fast", provider="openrouter", effort="high",
                 goal=True, max_minutes=30)
     assert made["due_at"] == 1_800_000_000 and made["model"] == "demo/fast"
