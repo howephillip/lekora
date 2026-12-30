@@ -47,6 +47,7 @@
 		79BFDCAE870C5AD61A964A3C /* RouteProberTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7B15F6543F52B84ACE021C2 /* RouteProberTests.swift */; };
 		LKPROJ000000000000000002 /* ProjectsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKPROJ000000000000000003 /* ProjectsTests.swift */; };
 		LKPROJ000000000000000008 /* KeysTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKPROJ000000000000000009 /* KeysTests.swift */; };
+		LKPROJ5E7UB0000006189113 /* SetupWizardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKPROJ5E7UP0000006189113 /* SetupWizardTests.swift */; };
 		LKSECUR00000000000000002 /* AppLockTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKSECUR00000000000000003 /* AppLockTests.swift */; };
 		LKPRIVA00000000000000002 /* PrivateClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKPRIVA00000000000000003 /* PrivateClientTests.swift */; };
 		LKPRIVA00000000000000008 /* PrivateCallTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKPRIVA00000000000000009 /* PrivateCallTests.swift */; };
@@ -59,6 +60,13 @@
 		7C5B76CBB81E02B33C7258F1 /* KanbanBoard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F4320D1D080E13AD40487E6 /* KanbanBoard.swift */; };
 		81CE4A4DF2691A77386D4538 /* AttachmentPicking.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38A76BD582961EF84C909245 /* AttachmentPicking.swift */; };
 		85721F1A389C4C7C54E14060 /* SetupWizardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC7604CB5DE0481A3398ADD8 /* SetupWizardView.swift */; };
+		LKPROJ5E7UB0000006189063 /* SetupWords.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKPROJ5E7UP0000006189063 /* SetupWords.swift */; };
+		LKPROJ5E7UB0000006189062 /* SetupPieces.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKPROJ5E7UP0000006189062 /* SetupPieces.swift */; };
+		LKPROJ5E7UB0000006189061 /* SetupPagesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKPROJ5E7UP0000006189061 /* SetupPagesView.swift */; };
+		LKPROJ5E7UB0000006189060 /* SetupModelPages.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKPROJ5E7UP0000006189060 /* SetupModelPages.swift */; };
+		LKPROJ5E7UB0000006189059 /* SetupModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKPROJ5E7UP0000006189059 /* SetupModel.swift */; };
+		LKPROJ5E7UB0000006189058 /* SetupFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKPROJ5E7UP0000006189058 /* SetupFlow.swift */; };
+		LKPROJ5E7UB0000006189057 /* SetupData.swift in Sources */ = {isa = PBXBuildFile; fileRef = LKPROJ5E7UP0000006189057 /* SetupData.swift */; };
 		8596F78448E574833D28668C /* ScheduleEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E64FCD14D0DD0841FF3CA3BF /* ScheduleEditorView.swift */; };
 		85A267F71EFB96D452AE123D /* HostsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F81AE5FED6A36A665705C55D /* HostsModel.swift */; };
 		85A48211426289A7ADE8D689 /* LKCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1419813F14C562B1CFE0A201 /* LKCommands.swift */; };
@@ -223,6 +231,13 @@
 		CD269D7330B378210012AFBC /* SkillsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkillsTests.swift; sourceTree = "<group>"; };
 		D4796A331F35A27B4CBEA112 /* CodeEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeEditorView.swift; sourceTree = "<group>"; };
 		DC7604CB5DE0481A3398ADD8 /* SetupWizardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetupWizardView.swift; sourceTree = "<group>"; };
+		LKPROJ5E7UP0000006189063 /* SetupWords.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetupWords.swift; sourceTree = "<group>"; };
+		LKPROJ5E7UP0000006189062 /* SetupPieces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetupPieces.swift; sourceTree = "<group>"; };
+		LKPROJ5E7UP0000006189061 /* SetupPagesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetupPagesView.swift; sourceTree = "<group>"; };
+		LKPROJ5E7UP0000006189060 /* SetupModelPages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetupModelPages.swift; sourceTree = "<group>"; };
+		LKPROJ5E7UP0000006189059 /* SetupModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetupModel.swift; sourceTree = "<group>"; };
+		LKPROJ5E7UP0000006189058 /* SetupFlow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetupFlow.swift; sourceTree = "<group>"; };
+		LKPROJ5E7UP0000006189057 /* SetupData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetupData.swift; sourceTree = "<group>"; };
 		DD6AA398351F711D345961F7 /* LKAgents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LKAgents.swift; sourceTree = "<group>"; };
 		DF0E885CE9A25F39DDC4B3BB /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRScannerView.swift; sourceTree = "<group>"; };
 		DF6A4DDC5B67E0BB7B5000DC /* HandsFree.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandsFree.swift; sourceTree = "<group>"; };
@@ -235,6 +250,7 @@
 		F7B15F6543F52B84ACE021C2 /* RouteProberTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouteProberTests.swift; sourceTree = "<group>"; };
 		LKPROJ000000000000000003 /* ProjectsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectsTests.swift; sourceTree = "<group>"; };
 		LKPROJ000000000000000009 /* KeysTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeysTests.swift; sourceTree = "<group>"; };
+		LKPROJ5E7UP0000006189113 /* SetupWizardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetupWizardTests.swift; sourceTree = "<group>"; };
 		LKSECUR00000000000000003 /* AppLockTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLockTests.swift; sourceTree = "<group>"; };
 		LKPRIVA00000000000000003 /* PrivateClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivateClientTests.swift; sourceTree = "<group>"; };
 		LKPRIVA00000000000000009 /* PrivateCallTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivateCallTests.swift; sourceTree = "<group>"; };
@@ -334,6 +350,13 @@
 				DF0E885CE9A25F39DDC4B3BB /* QRScannerView.swift */,
 				00F0CED43AE9F169638D5D29 /* ReconnectingView.swift */,
 				DC7604CB5DE0481A3398ADD8 /* SetupWizardView.swift */,
+				LKPROJ5E7UP0000006189063 /* SetupWords.swift */,
+				LKPROJ5E7UP0000006189062 /* SetupPieces.swift */,
+				LKPROJ5E7UP0000006189061 /* SetupPagesView.swift */,
+				LKPROJ5E7UP0000006189060 /* SetupModelPages.swift */,
+				LKPROJ5E7UP0000006189059 /* SetupModel.swift */,
+				LKPROJ5E7UP0000006189058 /* SetupFlow.swift */,
+				LKPROJ5E7UP0000006189057 /* SetupData.swift */,
 				2ABD387BEEB7005FD9DD1FC7 /* YourNameView.swift */,
 			);
 			path = Setup;
@@ -453,6 +476,7 @@
 				F7B15F6543F52B84ACE021C2 /* RouteProberTests.swift */,
 				LKPROJ000000000000000003 /* ProjectsTests.swift */,
 				LKPROJ000000000000000009 /* KeysTests.swift */,
+				LKPROJ5E7UP0000006189113 /* SetupWizardTests.swift */,
 				LKSECUR00000000000000003 /* AppLockTests.swift */,
 				LKPRIVA00000000000000003 /* PrivateClientTests.swift */,
 				LKPRIVA00000000000000009 /* PrivateCallTests.swift */,
@@ -715,6 +739,13 @@
 				06F8DC1E150B959E2BB92E88 /* SchedulesView.swift in Sources */,
 				B0A2D91ECE5100000000003A /* SchedulePieces.swift in Sources */,
 				85721F1A389C4C7C54E14060 /* SetupWizardView.swift in Sources */,
+				LKPROJ5E7UB0000006189063 /* SetupWords.swift in Sources */,
+				LKPROJ5E7UB0000006189062 /* SetupPieces.swift in Sources */,
+				LKPROJ5E7UB0000006189061 /* SetupPagesView.swift in Sources */,
+				LKPROJ5E7UB0000006189060 /* SetupModelPages.swift in Sources */,
+				LKPROJ5E7UB0000006189059 /* SetupModel.swift in Sources */,
+				LKPROJ5E7UB0000006189058 /* SetupFlow.swift in Sources */,
+				LKPROJ5E7UB0000006189057 /* SetupData.swift in Sources */,
 				CBE1C46ACC7C7FB69C679527 /* SideMenuView.swift in Sources */,
 				C4C0DA3A74408845A5C0A11F /* SoundCues.swift in Sources */,
 				BF8102799562EC1D113FF040 /* TaskDetailView.swift in Sources */,
@@ -761,6 +792,7 @@
 				79BFDCAE870C5AD61A964A3C /* RouteProberTests.swift in Sources */,
 				LKPROJ000000000000000002 /* ProjectsTests.swift in Sources */,
 				LKPROJ000000000000000008 /* KeysTests.swift in Sources */,
+				LKPROJ5E7UB0000006189113 /* SetupWizardTests.swift in Sources */,
 				LKSECUR00000000000000002 /* AppLockTests.swift in Sources */,
 				LKPRIVA00000000000000002 /* PrivateClientTests.swift in Sources */,
 				LKPRIVA00000000000000008 /* PrivateCallTests.swift in Sources */,

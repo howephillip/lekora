@@ -21,16 +21,31 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 
 **Weekly phone refresh (2026-12-25):** Lekora stops opening on your phone 7 days after it was signed. It's now signed again and installed by itself every Monday and Thursday at 8 PM (Claude's Scheduled list, "Refresh Lekora on my iPhone"; it runs `tools/refresh_phone.sh`, which builds what's on `main`). The Mac has to be awake with the Claude app open, and the iPhone near it. Twice a week, so one missed run doesn't lock you out. If it ever says there's no account while Xcode shows you signed in: quit Xcode, open it again, then sign out and back in (Xcode › Settings › Apple Accounts). That fixed it on 2026-12-27.
 
-## Testing a brand-new Hermes with no keys (your request, 2026-12-30; results: `docs/fresh-install.md`)
-Seven testers tried Lekora on a clean Hermes 1.1.2 on this Mac. A new user can't get it working yet; the list and what's fixed are in the results. **Don't update Hermes on your server yet.**
+## Setting up from nothing (your request, 2026-12-30; specs: `docs/setup-wizard.md`, `docs/install.md`)
+A new person can now go from an empty Hermes to a chat. **Waiting for your phone check.**
 
-**Fixed, on your server and phone since 2026-12-30, waiting for your phone check** (the server's log may say it "couldn't set the usual tools": a false alarm, gone with the next update):
-- Diane and Ted, and any agent whose tools were never chosen, have the usual tools in Lekora. Agents with a saved list keep exactly that list.
-- Approvals shows what Hermes really does. Yours were on Smart while Lekora said Ask Me.
-- Photos in private chats no longer carry where and when they were taken.
-- Phones can connect to Hermes on a Mac.
+**On the Hermes computer: one line, about 20 seconds.** It adds Lekora, backs up the settings, turns it on, starts Hermes and shows the code. Before, that line could hang, and a new Hermes refused Lekora or asked about a false alarm.
 
-**Next:** fit Lekora to Hermes 1.1.2 (patches written and tested), the install command, the first-message dead end, then the simpler Settings (mockups made, waiting for your look), and a separate Lekora Testing app on your phone with its own clean Hermes.
+**In the app: a step-by-step wizard.**
+- How to connect: Tailscale (recommended, with links), only on your Wi-Fi, or your own address.
+- After pairing it checks everything before the app opens: connection, versions, agents, and whether there's an AI model.
+- No model: pick a provider (about 50), add a key or sign in, pick a model, and it sends one short test message.
+- A model is there already: it says which one and asks you to confirm.
+- Last page: what works now, and what each extra key would add.
+
+**What it writes to Hermes:** only the agent's `model` setting, after a backup (AGENTS.md, rule 8). Keys go through Keys, sign-ins through Hermes' own sign-in.
+
+**Lekora works with Hermes 1.1.2 and still with your 0.22.5.** What was broken on 1.1.2 is in `docs/fresh-install.md`.
+
+**Also fixed:** results of scheduled jobs from agents other than Default on Hermes 1.x; the "home channel" notice in new chats; a Fish key saved in Keys works for live calls.
+
+**Fixed earlier today, also waiting for your phone check:** Diane and Ted have the usual tools; Approvals shows what Hermes really does; photos in private chats don't carry their location; phones can connect to Hermes on a Mac.
+
+**Not tried:** a real provider key, or finishing a real sign-in (Nous' does start and gives its code).
+
+**To see it on your phone:** it only shows for a newly paired Hermes. Yours is already set up, so the app opens as before.
+
+**Next:** the simpler Settings (mockups made, waiting for your look), and a separate Lekora Testing app on your phone with its own clean Hermes.
 
 **Feature list, not started:** temporary chats (your idea, 2026-12-30); choosing a voice from a list instead of pasting its ID.
 

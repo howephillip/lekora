@@ -58,6 +58,20 @@ public final class GatewayClient: ObservableObject {
     @Published public private(set) var hasKeys = false
     /// Counts `keys.changed`.
     @Published private(set) var keysChanges = 0
+    /// The plugin can check and set up the AI model (`hello.ack.setup`, docs/setup-wizard.md).
+    @Published public private(set) var hasSetup = false
+    /// What `setup.status` last said of each agent, for the card in a chat whose agent has no model.
+    @Published var setupAgents: [String: SetupAgent] = [:]
+    /// `keysChanges` when that was asked.
+    var setupAgentsAsOf = 0
+    /// Setup's pages after pairing: where they are and what they know, kept here so a dropped connection doesn't
+    /// lose it. (Never a key: that lives only in its field.)
+    private(set) lazy var setupPages = SetupModel(gateway: self)
+    /// The address typed in setup's My Own Setup, for the next pairing.
+    var ownAddress: SetupOwnAddress?
+    /// The code last tried, however it came (scanned, pasted, a tapped link), so Try Again can use it when
+    /// nothing answered. Only in memory, and gone once it paired.
+    private(set) var triedCode: String?
     /// The plugin keeps private projects (`hello.ack.private`, docs/private.md): only then is there a way in.
     @Published public private(set) var hasPrivate = false
     /// This run of Hermes, when it can be restarted from the app (`hello.ack`, docs/restart.md); else nil.
@@ -113,6 +127,17 @@ public final class GatewayClient: ObservableObject {
     }
     /// Set while setup is asking; cleared once Continue has gone through.
     @Published public var setupDraft: SetupDraft?
+
+    /// Setup's pages after pairing aren't done yet (docs/setup-wizard.md).
+    public var isSettingUp: Bool { savedHost?.isSettingUp == true }
+
+    /// They're done, or this plugin has none of them.
+    func finishSetup() {
+        guard var host = savedHost, host.isSettingUp else { return }
+        host.setupDone = true
+        try? host.saveSetupDone(to: keychain)
+        savedHost = host
+    }
 
     /// True when connected but no usable agent has been chosen yet: show "Choose Agents".
     public var needsProfileChoice: Bool {
@@ -2000,6 +2025,7 @@ public final class GatewayClient: ObservableObject {
             break
         }
 
+        triedCode = payload
         Task {
             await self.pairAndConnect(
                 pairingToken: link.token,
@@ -2023,6 +2049,10 @@ public final class GatewayClient: ObservableObject {
         }
         cacheStore?.delete(instanceId: instanceId)
         resetSessionData()
+        // Your own address: typed in setup just now, or kept from this instance's pairing before.
+        let own = ownAddress?.endpoint(like: candidateEndpoints)
+            ?? SavedHost.load(instanceId: instanceId, from: keychain)?.ownEndpoint
+        let candidateEndpoints = SavedHost.orderedEndpoints(preferred: nil, [own].compactMap { $0 }, candidateEndpoints)
         state = .probing
         do {
             if requireTLS, certPin == nil {
@@ -2058,11 +2088,15 @@ public final class GatewayClient: ObservableObject {
                 deviceId: response.device_id,
                 deviceToken: response.device_token,
                 endpoints: usable(SavedHost.orderedEndpoints(
-                    preferred: probeResult.winningURL, response.endpoints, candidateEndpoints)),
-                certPin: certPin
+                    preferred: own.flatMap(URL.init(string:)), [probeResult.winningURL.absoluteString], response.endpoints,
+                    candidateEndpoints)),
+                certPin: certPin,
+                setupDone: false,
+                ownEndpoint: own
             )
             try host.save(to: keychain)
             savedHost = host
+            triedCode = nil
             onPaired?(self)
             restoreUnsent(for: host)  // the same instance paired again: what was waiting still goes
 
@@ -2194,6 +2228,9 @@ public final class GatewayClient: ObservableObject {
             fillsInTimes = ack.message_times == true
             hasVault = ack.vault == true
             hasKeys = ack.keys == true
+            hasSetup = ack.setup == true
+            setupAgentsAsOf = -1  // Hermes may have changed meanwhile: asked again when a chat opens
+            if !hasSetup { finishSetup() }  // an older plugin: straight to choosing agents
             hasPrivate = ack.private != nil
             restartArrived(ack)
             agentActivity = [:]
@@ -2377,6 +2414,9 @@ public final class GatewayClient: ObservableObject {
         hasPrivate = false
         privateStore?.connectionLost()
         hasKeys = false
+        hasSetup = false
+        setupAgents = [:]
+        setupPages = SetupModel(gateway: self)
         hermesBoot = nil
         endRestart()
         restartWanted = false
@@ -4390,7 +4430,8 @@ public final class GatewayClient: ObservableObject {
     /// home address or turning on Tailscale never needs pairing again (docs/tailscale.md).
     private func applyEndpoints(_ current: [String]?) {
         guard var host = savedHost, let current, !current.isEmpty else { return }
-        let updated = SavedHost.orderedEndpoints(preferred: activeURL, current)
+        let own = host.ownEndpoint.map { [$0] } ?? []  // it only knows its own addresses, not yours
+        let updated = SavedHost.orderedEndpoints(preferred: nil, own, activeURL.map { [$0.absoluteString] } ?? [], current)
         guard updated != host.endpoints else { return }
         host.endpoints = updated
         try? host.saveEndpoints(to: keychain)

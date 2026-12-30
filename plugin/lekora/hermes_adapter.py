@@ -513,6 +513,12 @@ class LekoraAdapter(BasePlatformAdapter):
         except Exception as exc:  # never block startup over a cosmetic notice
             logger.debug("Lekora: could not set the gateway's home channel: %s", exc)
 
+    async def handle_message(self, event) -> None:
+        """Hermes 1.x reads its settings again whenever they change (choosing a model is enough) and
+        drops what was only in memory, so the home channel goes back before every message."""
+        self._set_home_channel_for_hermes()
+        await super().handle_message(event)
+
     def _commands_for(self, profile_id: str) -> list[dict]:
         """The slash commands this agent can use, from Hermes' own lists (in its profile)."""
         from .hermes_commands import list_commands

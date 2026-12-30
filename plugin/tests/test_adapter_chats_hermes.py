@@ -408,6 +408,14 @@ async def test_no_home_channel_notice_in_a_new_chat(world):
             assert "home channel" not in world.replies(chat).lower(), world.replies(chat)
 
 
+async def test_no_home_channel_notice_after_hermes_reads_its_settings_again(world):
+    """Hermes 1.x does that when a model is chosen in the setup wizard, just before the first message."""
+    world.runner.config.platforms[Platform(PLATFORM_NAME)].home_channel = None
+    chat = chats(AGENTS[0], 1)[0]
+    await world.say(chat, "hello")
+    assert "home channel" not in world.replies(chat).lower(), world.replies(chat)
+
+
 async def test_a_command_from_the_phone_reaches_its_chat_and_the_name_follows_every_chat(world):
     main, a, b = chats()
     for chat in (main, a, b):

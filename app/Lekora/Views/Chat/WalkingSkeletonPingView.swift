@@ -162,6 +162,8 @@ public struct WalkingSkeletonPingView: View {
 
     /// Whose chat this is: the chat on screen is one of the agent's (docs/multiple-chats.md).
     private var agentId: String { gateway.activeAgentId }
+    /// Set Up a Model is open for this agent.
+    @State private var settingUpModel: SetupAgent?
 
     /// From another conversation than the one going on now. The instance says which conversation
     /// each message is in; a saved message it hasn't told this phone about yet is kept out (dates
@@ -267,6 +269,7 @@ public struct WalkingSkeletonPingView: View {
 
     public var body: some View {
         messageList
+            .modifier(SetsUpModel(gateway: gateway, agent: group == nil ? agentId : nil, settingUp: $settingUpModel))
             // Scrolled up into older messages: a small button back to the newest one.
             .overlay(alignment: .bottomTrailing) {
                 if !isAtBottom {
@@ -1305,6 +1308,7 @@ public struct WalkingSkeletonPingView: View {
                     LKTypingIndicator(status: statusText, since: activity?.since)
                         .transition(reduceMotion ? .opacity : .scale(scale: 0.85, anchor: .leading).combined(with: .opacity))
                 }
+                noModelCard
             }
             // Only a new last message animates: older pages loading above, and a reply growing
             // as it streams, don't.
@@ -1483,6 +1487,16 @@ public struct WalkingSkeletonPingView: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, LK.Spacing.xs)
         .accessibilityValue(news > 0 ? "New messages in another chat" : working ? "Working in another chat" : "")
+    }
+
+    /// This agent can't answer yet, and how to fix that.
+    @ViewBuilder
+    private var noModelCard: some View {
+        if group == nil, let agent = gateway.setupAgents[agentId], agent.readiness != .ready {
+            SetupNoModelCard(agent: agent) { settingUpModel = agent }
+                .disabled(!isConnected)
+                .padding(.vertical, LK.Spacing.md)
+        }
     }
 
     private var emptyState: some View {

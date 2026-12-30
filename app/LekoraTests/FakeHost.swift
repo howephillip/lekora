@@ -132,6 +132,54 @@ final class FakeHost: @unchecked Sendable {
     /// The error `hermes.restart` answers with.
     var restartRefusal: String?
 
+    /// Setup (docs/setup-wizard.md, protocol.md §38). `hasSetup`: `hello.ack` says `setup: true`.
+    var hasSetup = false
+    var setupAgents: [[String: String]] = []
+    var setupExtras: [[String: Any]] = []
+    var setupProviders: [[String: Any]] = []
+    var setupModels: [[String: Any]] = [["id": "maker/one", "name": "One", "recommended": false],
+                                        ["id": "maker/two", "name": "Two", "recommended": true]]
+    /// Refuses the next setup request of this type with (code, reason).
+    var setupRefusals: [String: (code: String, reason: String)] = [:]
+    var setupKeyAnswer: [String: Any] = ["checked": true, "failed": [String](), "restart": [String]()]
+    var setupSignInPage = "https://example.com/device"
+    /// What `setup.sign_in.status` says, one after another; the last one stays.
+    var setupSignInStates = ["waiting"]
+    /// Agents `setup.choose` can't save for, with the reason.
+    var setupChooseFails: [[String: String]] = []
+    /// What `setup.test` answers, one after another; the last one stays.
+    var setupTests: [[String: Any]] = [["ok": true, "seconds": 2.1]]
+
+    private func answerSetup(_ type: String, _ data: [String: Any], id: String?, on connection: NWConnection) {
+        if let refusal = setupRefusals.removeValue(forKey: type) {
+            send(error: refusal.code, reason: refusal.reason, id: id, on: connection, close: false)
+            return
+        }
+        var reply: [String: Any] = [:]
+        switch type {
+        case "setup.status": reply = ["hermes": "1.1.0", "plugin": "1.4.0", "agents": setupAgents, "extras": setupExtras]
+        case "setup.providers": reply = ["providers": setupProviders]
+        case "setup.key": reply = setupKeyAnswer
+        case "setup.sign_in.start": reply = ["session": "s1", "code": "ABCD-1234", "url": setupSignInPage, "expires_in": 900]
+        case "setup.sign_in.status":
+            reply = ["state": setupSignInStates.count > 1 ? setupSignInStates.removeFirst() : setupSignInStates[0]]
+        case "setup.address": reply = ["address": "http://localhost:11434/v1", "models": setupModels]
+        case "setup.models": reply = ["models": setupModels]
+        case "setup.choose":
+            let chosen = Set(data["agents"] as? [String] ?? []).subtracting(setupChooseFails.compactMap { $0["profile_id"] })
+            for index in setupAgents.indices where chosen.contains(setupAgents[index]["profile_id"] ?? "") {
+                setupAgents[index]["state"] = "ready"
+                setupAgents[index]["provider"] = data["provider"] as? String
+                setupAgents[index]["provider_name"] = "Maker"
+                setupAgents[index]["model"] = data["model"] as? String
+            }
+            reply = ["agents": setupAgents.filter { chosen.contains($0["profile_id"] ?? "") }, "failed": setupChooseFails]
+        case "setup.test": reply = setupTests.count > 1 ? setupTests.removeFirst() : setupTests[0]
+        default: break
+        }
+        send(type: type + ".result", id: id, data: reply, on: connection)
+    }
+
     /// Keys (docs/keys.md, protocol.md §34). `hasKeys`: `hello.ack` says `keys: true`.
     var hasKeys = false
     /// The names Hermes lists, set or not.
@@ -1502,6 +1550,10 @@ final class FakeHost: @unchecked Sendable {
         let id = message["id"] as? String
         let data = message["data"] as? [String: Any] ?? [:]
 
+        if let type = message["type"] as? String, type.hasPrefix("setup."), hasSetup {
+            answerSetup(type, data, id: id, on: connection)
+            return
+        }
         switch message["type"] as? String {
         case "pair.request":
             guard data["pairing_token"] as? String == validPairingToken else {
@@ -1552,6 +1604,7 @@ final class FakeHost: @unchecked Sendable {
             if let agentsChanging { ack["profile_op_running"] = agentsChanging }
             if hasVault { ack["vault"] = true }
             if hasKeys { ack["keys"] = true }
+            if hasSetup { ack["setup"] = true }
             if hasPrivate { ack["private"] = ["pin_set": true, "rev": 0, "can_reset": false] }
             if let restartBoot {
                 ack["restart"] = true

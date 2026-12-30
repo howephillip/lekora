@@ -28,6 +28,15 @@ public struct SavedHost: Equatable {
     public var enabledProfileIds: [String]?
     /// The agent the chat screen last showed.
     public var activeProfileId: String?
+    /// The setup pages after pairing (docs/setup-wizard.md): false from pairing until they're done. nil: paired
+    /// before they existed, so done.
+    public var setupDone: Bool?
+    /// The address typed in setup's My Own Setup. The instance doesn't know it, so it's kept when the instance
+    /// sends its own addresses.
+    public var ownEndpoint: String?
+
+    /// Setup still has pages to show for this instance.
+    public var isSettingUp: Bool { setupDone == false }
 
     private enum Key {
         static let instanceId = "instance_id"
@@ -38,7 +47,10 @@ public struct SavedHost: Equatable {
         static let enabledProfiles = "enabled_profiles"
         static let activeProfile = "active_profile"
         static let certPin = "cert_pin"
-        static let all = [instanceId, instanceName, deviceId, deviceToken, endpoints, enabledProfiles, activeProfile, certPin]
+        static let setupDone = "setup_done"
+        static let ownEndpoint = "own_endpoint"
+        static let all = [instanceId, instanceName, deviceId, deviceToken, endpoints, enabledProfiles, activeProfile, certPin,
+                          setupDone, ownEndpoint]
         /// The paired computers' instance ids, newline-separated, oldest first.
         static let hosts = "hosts"
 
@@ -46,7 +58,8 @@ public struct SavedHost: Equatable {
     }
 
     public init(instanceId: String, instanceName: String, deviceId: String, deviceToken: String, endpoints: [String],
-                certPin: String? = nil, enabledProfileIds: [String]? = nil, activeProfileId: String? = nil) {
+                certPin: String? = nil, enabledProfileIds: [String]? = nil, activeProfileId: String? = nil,
+                setupDone: Bool? = nil, ownEndpoint: String? = nil) {
         self.certPin = certPin
         self.instanceId = instanceId
         self.instanceName = instanceName
@@ -55,6 +68,8 @@ public struct SavedHost: Equatable {
         self.endpoints = endpoints
         self.enabledProfileIds = enabledProfileIds
         self.activeProfileId = activeProfileId
+        self.setupDone = setupDone
+        self.ownEndpoint = ownEndpoint
     }
 
     // MARK: - Every paired computer
@@ -89,6 +104,12 @@ public struct SavedHost: Equatable {
         } else {
             try store.delete(key: key(Key.certPin))
         }
+        if let ownEndpoint {
+            try store.save(key: key(Key.ownEndpoint), value: ownEndpoint)
+        } else {
+            try store.delete(key: key(Key.ownEndpoint))
+        }
+        try saveSetupDone(to: store)
         try saveProfileChoice(to: store)
         var ids = Self.pairedIds(in: store)
         if !ids.contains(instanceId) {
@@ -109,6 +130,16 @@ public struct SavedHost: Equatable {
             try store.save(key: key(Key.activeProfile), value: activeProfileId)
         } else {
             try store.delete(key: key(Key.activeProfile))
+        }
+    }
+
+    /// Persists just whether setup's pages are done.
+    public func saveSetupDone(to store: CredentialStore) throws {
+        let key = Key.of(instanceId, Key.setupDone)
+        if let setupDone {
+            try store.save(key: key, value: setupDone ? "true" : "false")
+        } else {
+            try store.delete(key: key)
         }
     }
 
@@ -167,7 +198,9 @@ public struct SavedHost: Equatable {
             endpoints: endpoints,
             certPin: value(Key.certPin),
             enabledProfileIds: value(Key.enabledProfiles).map { $0.split(separator: "\n").map(String.init) },
-            activeProfileId: value(Key.activeProfile)
+            activeProfileId: value(Key.activeProfile),
+            setupDone: value(Key.setupDone).map { $0 != "false" },
+            ownEndpoint: value(Key.ownEndpoint)
         )
     }
 
@@ -222,6 +255,10 @@ public enum LKRoute: Equatable {
 
     /// True when this phone has a Tailscale address right now (Tailscale is on and connected).
     public static func phoneOnTailscale() -> Bool {
+        #if targetEnvironment(simulator)
+        // A simulator uses the Mac's network: this shows how it looks without Tailscale.
+        if ProcessInfo.processInfo.environment["LEKORA_NO_TAILSCALE"] == "1" { return false }
+        #endif
         var list: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&list) == 0, let first = list else { return false }
         defer { freeifaddrs(list) }

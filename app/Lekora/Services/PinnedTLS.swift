@@ -98,7 +98,7 @@ public struct PairingLink: Equatable {
             case .incomplete:
                 return "The pairing link is incomplete. Run the pair command on your Hermes instance again and use the new link."
             case .notEncrypted:
-                return "This pairing code comes from an older Lekora on your Hermes instance that doesn't encrypt the connection. Update the plugin there (hermes plugins install howephillip/lekora#plugin/lekora --enable, then hermes gateway restart) and make a new code."
+                return "This pairing code comes from an older Lekora on your Hermes instance that doesn't encrypt the connection. Update the plugin there (hermes plugins update lekora-platform, then hermes gateway restart) and make a new code."
             }
         }
     }

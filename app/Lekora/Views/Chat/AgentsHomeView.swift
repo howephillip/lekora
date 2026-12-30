@@ -410,11 +410,14 @@ public struct AgentsHomeView: View {
             .sheet(isPresented: $editingName) {
                 YourNameView(hosts: hosts)
             }
-            // A computer just paired (e.g. from a link) whose agents haven't been chosen yet.
+            // A computer just paired (e.g. from a link) whose setup isn't done, or whose agents haven't been
+            // chosen yet. One that can't be reached waits: the others can be used meanwhile.
             // "Add Hermes Instance" shows this itself.
-            .sheet(item: Binding(get: { showingComputers ? nil : hosts.clients.first { $0.needsProfileChoice } },
+            .sheet(item: Binding(get: { showingComputers ? nil : hosts.clients.first {
+                $0.needsProfileChoice || ($0.isSettingUp && ($0.isOnline || $0.setupPages.status != nil && !$0.lastTryFailed))
+            } },
                                  set: { _ in })) { client in
-                ChooseProfilesView(gateway: client, mode: .setup)
+                SetupInstanceSheet(gateway: client)
                     .interactiveDismissDisabled()
             }
     }

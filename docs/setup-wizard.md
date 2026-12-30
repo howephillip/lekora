@@ -33,14 +33,14 @@ Pairing is step 5; the last step has these pages. They come before the app opens
    - Sign In: shows a code, **Copy Code and Open** opens the provider's page in Safari, and the page moves on by itself once it's done.
    - Address (Ollama, LM Studio or any OpenAI-style server without a key): e.g. `http://localhost:11434/v1`. "Localhost means the computer Hermes runs on."
 9. **Model.** The provider's recommended one first, then the rest with search. **Use This Model** saves it and sends one short test message: "Your agent answered in 2.1 s", or why not in plain words with what to do.
-10. **What You Can Do.** "Works now" (ticked) and "Add later": each with what happens without it.
+10. **What You Can Do.** "Works now" (ticked: chats with files, photos, projects and scheduled jobs; voice memos, spoken replies and calls) and "Add later": each with what happens without it.
     - More voices (ElevenLabs, Fish Audio, OpenAI). Without: "Replies are spoken with a free voice. It takes a little longer to start."
     - Live voice calls (OpenAI, Fish Audio). Without: "Calls still work, a bit slower: you talk, it thinks, it answers."
     - Pictures (an image service). Without: "Agents can't make pictures. They can still look at yours."
     - **Add a Key** opens Keys' own editor for that service. **Continue** always works.
 11. **Your name and agents** (`ChooseProfilesView`, unchanged; skipped as today with one agent). Then the app.
 
-**Finish Without a Model:** a quiet button on Provider. It asks once: "Your agents can't reply until you add one. You can do it later in Settings > Keys." An agent without a model then shows a card in its chat, **Set Up a Model**, that opens the same pages 7 to 9.
+**Finish Without a Model:** a quiet button on Provider. It asks once: "Your agents can't reply until you add one. You can do it any time from a chat." An agent without a model then shows a card in its chat, **Set Up a Model**, that opens the same pages 7 to 9.
 
 If the connection drops, the page stays, says so, and carries on when it's back. Closing the app in the middle resumes at Checking. Nothing already done is asked for again.
 

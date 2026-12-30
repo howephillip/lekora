@@ -113,7 +113,7 @@ private struct AsksBeforePairing: ViewModifier {
     #endif
 }
 
-/// No computer yet: the setup wizard. One computer: as before (its agents, or choosing
+/// No computer yet: the setup wizard, and its pages after pairing until they're done. One computer: as before (its agents, or choosing
 /// agents, or reconnecting). Several: the agents list, which copes with any of them
 /// being offline (docs/multiple-instances.md).
 public struct ContentView: View {
@@ -153,7 +153,9 @@ public struct ContentView: View {
 
     public var body: some View {
         Group {
-            if showsAgents {
+            if !hosts.hasSeveral, let gateway = hosts.clients.first, gateway.isSettingUp {
+                SetupPagesView(gateway: gateway)
+            } else if showsAgents {
                 AgentsHomeView(hosts: hosts)
             } else if let gateway = hosts.clients.first, showsSetup(gateway) {
                 ChooseProfilesView(gateway: gateway, mode: .setup)

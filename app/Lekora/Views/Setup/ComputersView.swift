@@ -498,7 +498,9 @@ private struct AddComputerSteps: View {
 
     var body: some View {
         Group {
-            if case .connected = gateway.state {
+            if gateway.isSettingUp {
+                SetupPagesView(gateway: gateway, adding: true)
+            } else if case .connected = gateway.state {
                 if gateway.needsProfileChoice {
                     ChooseProfilesView(gateway: gateway, mode: .setup)
                 } else {
