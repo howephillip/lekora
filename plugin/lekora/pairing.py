@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import re
+import shutil
 import socket
 from dataclasses import dataclass
 from datetime import datetime
@@ -79,10 +81,13 @@ def is_tailscale(endpoint: str) -> bool:
         return False
 
 
-def format_pairing_output(invite: Invite, show_qr: bool = True) -> str:
+def format_pairing_output(invite: Invite, show_qr: bool = True, window_lines: Optional[int] = None) -> str:
     parts = []
     if show_qr:
-        parts += ["Scan this with the Lekora app:", "", render_ansi(make_qr(invite.uri)), ""]
+        square = render_ansi(make_qr(invite.uri))
+        parts += ["Scan this with the Lekora app:", "", square, ""]
+        if window_lines is not None and square.count("\n") + 4 > window_lines:
+            parts += ["Can't see the whole square? Make this window taller, or use the link.", ""]
     parts += [
         "Or, on your phone, tap this link (or copy it into Lekora > Paste Code):",
         "",
@@ -99,6 +104,14 @@ def format_pairing_output(invite: Invite, show_qr: bool = True) -> str:
     return "\n".join(parts)
 
 
+def bad_host(host: str) -> Optional[str]:
+    """What's wrong with a ``--host``, or None. A name or address only: the port is Lekora's own."""
+    if re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?|[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*", host):
+        return None
+    return (f"{host!r} isn't a name or address Lekora can use. Give only the name or IP, without https:// or a "
+            "port, for example: --host my-server.example.com")
+
+
 def _gateway_listening(port: int) -> bool:
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=1):
@@ -113,8 +126,22 @@ def run_pair(
     extra_hosts: Iterable[str] = (),
     show_qr: bool = True,
     listening: Callable[[int], bool] = _gateway_listening,
+    get_ready: Optional[Callable[[Callable[[], bool]], None]] = None,
+    window_lines: Optional[int] = None,
 ) -> int:
-    """Returns a process exit code."""
+    """Returns a process exit code. ``get_ready``: switches Lekora on and starts it when it isn't answering."""
+    for problem in filter(None, map(bad_host, extra_hosts)):
+        print(problem, file=out)
+        return 2
+    if get_ready is not None:
+        def answering() -> bool:
+            port = store.get_persisted_port()
+            return bool(port) and listening(port) and load_identity(tls_dir_for(store.path)) is not None
+        try:
+            get_ready(answering)
+        except RuntimeError as exc:
+            print(str(exc), file=out)
+            return 1
     # Never hand out a code for a port nothing listens on: the phone could not connect.
     port = store.get_persisted_port()
     if port and not listening(port):
@@ -127,7 +154,7 @@ def run_pair(
     except (NoPortYet, RuntimeError) as exc:
         print(str(exc), file=out)
         return 1
-    print(format_pairing_output(invite, show_qr), file=out)
+    print(format_pairing_output(invite, show_qr, window_lines), file=out)
     return 0
 
 
@@ -184,7 +211,7 @@ def run_devices(store: Store, out: TextIO, revoke: Iterable[str] = ()) -> int:
 
 def setup_cli(parser) -> None:
     sub = parser.add_subparsers(dest="lekora_command")
-    pair = sub.add_parser("pair", help="Create a one-time code to pair the Lekora iPhone app")
+    pair = sub.add_parser("pair", help="Pair an iPhone: starts Lekora if it isn't running, then shows a one-time code")
     pair.add_argument("--no-qr", action="store_true", help="Show only the link and code")
     pair.add_argument("--host", action="append", default=[],
                       help="Extra host name or IP to advertise (repeatable)")
@@ -208,6 +235,11 @@ def handle_cli(args) -> int:
     try:
         if command == "devices":
             return run_devices(store, sys.stdout, args.revoke)
-        return run_pair(store, sys.stdout, args.host, show_qr=not args.no_qr)
+        from . import first_start
+        from .profiles import hermes_root
+        hermes = first_start.Hermes(hermes_root())
+        return run_pair(store, sys.stdout, args.host, show_qr=not args.no_qr,
+                        get_ready=lambda answering: first_start.get_ready(hermes, answering, sys.stdout),
+                        window_lines=shutil.get_terminal_size().lines if sys.stdout.isatty() else None)
     finally:
         store.close()

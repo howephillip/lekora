@@ -98,9 +98,12 @@ _SHARED = frozenset("""
     webflow.io godaddysites.com square.site notion.site hs-sites.com myshopify.com
     atlassian.net zendesk.com freshdesk.com sharepoint.com my.salesforce.com force.com my.site.com service-now.com
     slack.com zoom.us bamboohr.com okta.com oktapreview.com auth0.com onelogin.com
-    ngrok.io ngrok-free.app trycloudflare.com duckdns.org no-ip.org ddns.net hopto.org dyndns.org ts.net
+    trycloudflare.com duckdns.org no-ip.org ddns.net hopto.org dyndns.org ts.net
 """.split())
 _SHARED_WITHIN = (".amazonaws.com", ".windows.net", ".googleapis.com")  # s3.eu-west-1.amazonaws.com and the like
+# A name a machine made up ("a1b2c3d4e5", "3f2a-203-0-113-5", "calm-otter-river-nine"): how tunnels and previews are
+# named, on far more sites than any list holds. Its owner is never taken to be the owner of the site above it.
+_MADE_UP = re.compile(r"^(?=.*\d)(?=.*[a-z])[a-z0-9]{10,}$|^[a-z0-9]+(-[a-z0-9]+){3,}$|^(?=.*\d)[a-z0-9]+-[a-z0-9-]*\d[a-z0-9-]*$")
 _COUNTRY_SECOND_LEVEL = re.compile(r"^(co|com|org|net|gov|edu|ac|or|ne)\.[a-z]{2}$")
 
 
@@ -174,7 +177,9 @@ def relation(typed_host: str, host: str) -> str:
         return "same"
     ownable = ("." in base and not _is_ip(base) and base not in _SHARED and not base.endswith(_SHARED_WITHIN)
                and not _COUNTRY_SECOND_LEVEL.match(base))
-    return "subdomain" if ownable and other.endswith("." + base) else "other"
+    if not ownable or not other.endswith("." + base):
+        return "other"
+    return "other" if any(_MADE_UP.match(label) for label in other[:-len(base) - 1].split(".")) else "subdomain"
 
 
 def classify(entered: Entered, url: str) -> Optional[tuple[str, str]]:

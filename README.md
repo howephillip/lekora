@@ -101,7 +101,7 @@ Switch models and set backups for when one fails. Choose who hosts your OpenRout
 
 You'll need:
 
-- Hermes 0.22 or newer (below 1.0)
+- Hermes 0.22 or newer
 - A Mac with Xcode 27
 - An iPhone on iOS 26 or newer
 - The phone and the Hermes machine on the same Wi-Fi, or both on Tailscale
@@ -111,14 +111,10 @@ You'll need:
 On the machine that runs Hermes:
 
 ```bash
-cp ~/.hermes/config.yaml ~/.hermes/config.yaml.pre-lekora && \
-hermes plugins install howephillip/lekora#plugin/lekora --enable && \
-hermes config set platforms.lekora.enabled true && \
-hermes gateway restart && \
-hermes lekora pair
+hermes plugins install howephillip/lekora#plugin/lekora --enable && hermes lekora pair
 ```
 
-This backs up your config, turns the plugin on and prints a QR code. It works on Linux, macOS, Windows (WSL) and a Raspberry Pi.
+This adds the plugin, turns it on, starts Hermes if it isn't running and prints a QR code. Your old config is saved in `~/.hermes/lekora-backups`. It works on Linux, macOS, Windows (WSL) and a Raspberry Pi.
 
 ### 2. Build the app
 

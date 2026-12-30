@@ -156,6 +156,10 @@ def test_the_typed_sites_own_page_beats_one_elsewhere():
     ("github.io", "evil.github.io"),        # anyone can have one
     ("co.uk", "evil.co.uk"),
     ("myshopify.com", "evil.myshopify.com"),
+    ("tunnels.example", "a1b2c3d4e5f6.tunnels.example"),               # a name a machine made up
+    ("tunnels.example", "3f2a-203-0-113-5.tunnels.example"),
+    ("tunnels.example", "calm-otter-river-nine.tunnels.example"),
+    ("tunnels.example", "login.a1b2c3d4e5f6.tunnels.example"),
 ])
 def test_a_subdomain_anyone_can_have_is_not_the_same_owner(typed, shown):
     assert lp.relation(typed, shown) == "other"
@@ -165,6 +169,9 @@ def test_a_subdomain_anyone_can_have_is_not_the_same_owner(typed, shown):
     ("google.com", "accounts.google.com", "subdomain"),
     ("www.google.com", "accounts.google.com", "subdomain"),
     ("www.google.com", "google.com", "same"),
+    ("example.com", "sign-in.example.com", "subdomain"),
+    ("example.com", "login2.example.com", "subdomain"),
+    ("example.com", "my-account-login.example.com", "subdomain"),
     ("google.com", "google.com.evil.net", "other"),
     ("google.com", "notgoogle.com", "other"),
     ("bücher.example", "xn--bcher-kva.example", "same"),

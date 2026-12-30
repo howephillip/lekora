@@ -388,6 +388,26 @@ async def test_a_scheduled_result_goes_back_to_the_chat_that_asked(world):
     world.only("named-owl", a, [main, b])
 
 
+async def test_another_agents_scheduled_result_arrives_through_its_idle_copy(world):
+    """Hermes gives each agent a copy of Lekora of its own; only Default's has the phones."""
+    from cron.scheduler_delivery import _deliver_result
+    idle = LekoraAdapter(PlatformConfig(enabled=True, extra=dict(world.adapter.config.extra)))
+    assert idle._service is None
+    job = {"id": "j1", "name": "daily", "deliver": "lekora:researcher", "origin": None}
+    adapters = {Platform(PLATFORM_NAME): idle}
+    problem = await asyncio.to_thread(_deliver_result, job, "quiet-heron", adapters, asyncio.get_running_loop())
+    assert problem is None, problem
+    await world.replied("researcher", "quiet-heron")
+    world.only("quiet-heron", "researcher", ["default"])
+
+
+async def test_no_home_channel_notice_in_a_new_chat(world):
+    for agent in AGENTS:
+        for chat in chats(agent, 1):
+            await world.say(chat, "hello")
+            assert "home channel" not in world.replies(chat).lower(), world.replies(chat)
+
+
 async def test_a_command_from_the_phone_reaches_its_chat_and_the_name_follows_every_chat(world):
     main, a, b = chats()
     for chat in (main, a, b):

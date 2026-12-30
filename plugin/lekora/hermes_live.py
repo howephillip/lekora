@@ -2,7 +2,7 @@
 
 - ``gpt_setup``: GPT-Live's session for an agent, from Hermes' own settings (``voice.gpt_live``, its OpenAI
   key chain) inside that agent's profile, set for a WebSocket (24 kHz 16-bit audio).
-- ``fish_key``: the Fish Audio key Hermes already uses (``FISH_AUDIO``).
+- ``fish_key``: the Fish Audio key Hermes already uses (any of the names it goes by).
 - ``connect`` / ``http``: a WebSocket client and JSON requests, for OpenAI and Fish.
 """
 
@@ -14,6 +14,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from .direct_voice import KEY_NAMES
 from .live_calls import LiveError
 
 HISTORY_MESSAGES = 20
@@ -61,7 +62,8 @@ class HermesLive:
             from gateway.run import _profile_runtime_scope
             from hermes_cli.config import get_env_value
             with _profile_runtime_scope(Path(self._home_of(profile_id)), hydrate_secrets=True):
-                return (get_env_value("FISH_AUDIO") or "").strip() or None
+                # Every name it goes by: Keys saves it as FISH_API_KEY, older setups call it FISH_AUDIO.
+                return next(filter(None, ((get_env_value(n) or "").strip() for n in KEY_NAMES["fish"])), None)
         except Exception:
             return None
 

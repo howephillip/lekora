@@ -5,19 +5,23 @@ Run this **on the machine that runs Hermes** (not on your phone). Needs Hermes 0
 ## One command
 
 ```bash
-cp ~/.hermes/config.yaml ~/.hermes/config.yaml.pre-lekora && \
-hermes plugins install howephillip/lekora#plugin/lekora --enable && \
-hermes config set platforms.lekora.enabled true && \
-hermes gateway restart && \
-hermes lekora pair
+hermes plugins install howephillip/lekora#plugin/lekora --enable && hermes lekora pair
 ```
 
-What each step does:
-1. Backs up your Hermes config.
-2. Installs and enables the plugin from this repo (Hermes' own installer).
-3. Turns on the `lekora` messaging platform. This and step 2 are the only two config changes (`plugins.enabled` gains `lekora-platform`; `platforms.lekora.enabled: true` is added).
-4. Restarts the Hermes gateway so Lekora starts listening. If agents are busy, Hermes names the live work and asks before interrupting it.
-5. Prints the pairing QR code, a `lekora-pair://` link and the code. It works once and expires in 30 minutes.
+It takes about 20 seconds on a new Hermes:
+1. Installs and enables the plugin from this repo (Hermes' own installer).
+2. `hermes lekora pair` backs up your Hermes config, then turns on the `lekora` messaging platform. This and step 1 are the only two config changes (`plugins.enabled` gains `lekora-platform`; `platforms.lekora.enabled: true` is added).
+3. It starts Hermes if it isn't running. A running Hermes 1.x picks Lekora up by itself; an older one has to restart once, and you're asked first.
+4. It prints the pairing QR code, a `lekora-pair://` link and the code. It works once and expires in 30 minutes.
+
+Run `hermes lekora pair` again whenever you want a new code. When Lekora is already running it only prints the code.
+
+If Hermes isn't set up as a background service, it won't be back after the computer restarts. `hermes gateway install` fixes that.
+
+## Update
+```bash
+hermes plugins update lekora-platform && hermes gateway restart
+```
 
 ## Pairing the phone
 - The phone and the Hermes machine must be able to reach each other: same Wi-Fi, or both on Tailscale. Lekora advertises every route it finds (LAN and Tailscale) and the app uses whichever answers first.
@@ -36,7 +40,7 @@ What each step does:
 ## Where things live
 - Data: `~/.hermes/lekora.db` (override with `LEKORA_DB_PATH`). Safe to keep across re-installs.
 - The port is chosen once and saved in that database, so restarts keep the same address.
-- Extra address to advertise (a domain you own): `hermes lekora pair --host my.domain.example`.
+- Extra address to advertise (a domain you own): `hermes lekora pair --host my.domain.example`. Only the name or IP: no `https://`, no port. Or type it in the app: Get Started > My Own Setup.
 
 ## Undo
 ```bash
@@ -44,4 +48,4 @@ hermes config set platforms.lekora.enabled false
 hermes plugins disable lekora-platform   # or: hermes plugins remove lekora-platform
 hermes gateway restart
 ```
-Your config backup is `~/.hermes/config.yaml.pre-lekora`. Pairing data stays in `lekora.db` unless you delete it.
+The config from before Lekora is `~/.hermes/lekora-backups/config/default/config.yaml.original`. Pairing data stays in `lekora.db` unless you delete it.

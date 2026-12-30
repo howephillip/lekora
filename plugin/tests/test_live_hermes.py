@@ -34,3 +34,13 @@ def test_without_a_key_the_reason_is_said(live, tmp_path):
     with pytest.raises(LiveError) as problem:
         live.gpt_setup("default", [])
     assert problem.value.code == "NO_KEY"
+
+
+@pytest.mark.parametrize("name", ["FISH_API_KEY", "FISH_AUDIO_API_KEY", "FISH_AUDIO"])
+def test_a_fish_key_works_under_any_of_its_names(live, tmp_path, monkeypatch, name):
+    for other in ("FISH_API_KEY", "FISH_AUDIO_API_KEY", "FISH_AUDIO"):
+        monkeypatch.delenv(other, raising=False)
+    (tmp_path / ".env").write_text("")
+    assert live.fish_key("default") is None
+    (tmp_path / ".env").write_text(f"{name}=fish-test-not-real\n")
+    assert live.fish_key("default") == "fish-test-not-real"

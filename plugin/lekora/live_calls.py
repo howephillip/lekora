@@ -228,7 +228,7 @@ class LiveCalls:
             engine = "agent"
         fish = bool(self._fish_key and self._fish_key(profile_id))
         listed.append({"id": "fish-live", "name": ENGINE_NAMES["fish-live"], "available": fish,
-                       **({} if fish else {"reason": "Needs a Fish Audio API key on the Hermes instance (FISH_AUDIO)"})})
+                       **({} if fish else {"reason": "Needs a Fish Audio API key on your Hermes instance"})})
         return {"engine": engine if engine in ENGINES else "agent", "engines": listed}
 
     def _gpt_status(self, profile_id: str) -> dict:

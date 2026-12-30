@@ -494,6 +494,16 @@ class LekoraAdapter(BasePlatformAdapter):
         except Exception as exc:  # never block startup over a cosmetic notice
             logger.debug("Lekora: could not set in-memory home channel: %s", exc)
 
+    def _set_home_channel_for_hermes(self) -> None:
+        """The same on the gateway's own settings: Hermes 1.x hands each copy its own, and looks at those."""
+        try:
+            platforms = getattr(getattr(self.gateway_runner, "config", None), "platforms", None) or {}
+            mine = platforms.get(Platform(PLATFORM_NAME))
+            if mine is not None:
+                self._set_in_memory_home_channel(mine)
+        except Exception as exc:  # never block startup over a cosmetic notice
+            logger.debug("Lekora: could not set the gateway's home channel: %s", exc)
+
     def _commands_for(self, profile_id: str) -> list[dict]:
         """The slash commands this agent can use, from Hermes' own lists (in its profile)."""
         from .hermes_commands import list_commands
@@ -1175,6 +1185,7 @@ class LekoraAdapter(BasePlatformAdapter):
             self._set_fatal_error("start_failed", str(exc), retryable=True)
             return False
         hermes_streaming.install(self.gateway_runner)  # streaming on for Lekora only, in memory
+        self._set_home_channel_for_hermes()
         global _ACTIVE
         _ACTIVE = (self, asyncio.get_running_loop())  # for the lekora_send_file tool
         self._mark_connected()
@@ -1211,6 +1222,9 @@ class LekoraAdapter(BasePlatformAdapter):
     async def _send_local_file(self, chat_id: str, path: str, caption: Optional[str] = None,
                                file_name: Optional[str] = None) -> SendResult:
         if self._service is None:
+            running = self._running_copy()
+            if running is not None:
+                return await running._send_local_file(chat_id, path, caption, file_name)
             return SendResult(success=False, error="Lekora is not running")
         safe = self.validate_media_delivery_path(path)
         if safe is None:
@@ -1260,9 +1274,18 @@ class LekoraAdapter(BasePlatformAdapter):
         return (await self._service.agent_file(chat_id, Path(path), caption, name))[1]
 
     # -- agent -> phone ------------------------------------------------------
+    def _running_copy(self) -> Optional["LekoraAdapter"]:
+        """The copy that has the phones, for one that stays idle (see ``connect``): Hermes hands the result of an
+        agent's scheduled job to that agent's own copy."""
+        other = _ACTIVE[0] if _ACTIVE is not None else None
+        return other if other is not None and other is not self and other._service is not None else None
+
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,
                    metadata: Optional[dict[str, Any]] = None):
         if self._service is None:
+            running = self._running_copy()
+            if running is not None:
+                return await running.send(chat_id, content, reply_to, metadata)
             return SendResult(success=False, error="Lekora is not running")
         if self._service.prompts.silent_reply(reply_to, content):
             # Hermes' answer to the Model button's /model (e.g. "the agent is running"): the
