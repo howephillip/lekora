@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-29_
 
-README rewritten around real situations (2026-12-11): eight scenarios (morning brief and cron jobs, safe automation, planning with groups and artifacts, delegation and the Board, voice, cost and OpenRouter, skills and MCP, offline/Tailscale) with 59 screenshots from `tools/demo_host.py` (a fake Hermes with made-up agents; it now also fakes cron jobs, helpers, groups, skills, MCP and analytics).
+README rewritten in plain words (2026-12-29), with 29 dark-mode screenshots of the current app. They come from `tools/readme_demo.py`, a made-up household on top of `tools/demo_host.py`, so no real chats appear.
 
 Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance runs the latest plugin; real-Hermes tests pass there (20) on its updated Hermes (0.22.5 plus 13 local changes, mostly the Board, from 2026-12-21); scheduled jobs still reach your Lekora chats. App icon: two rounds of concepts (`docs/designs/icon/`, uncommitted) didn't land; parked at your call.
 

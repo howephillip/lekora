@@ -409,7 +409,7 @@ class Demo:
     def resolvers(self):
         demo = self
 
-        def approve(session_key, choice, reason):
+        def approve(session_key, choice, reason, request_id=None):
             pid = demo.asking
             if choice == "deny":
                 demo.follow_up(pid, "Understood, I left your Downloads folder as it is. Tell me if you'd like me to try a smaller clean-up instead.")
@@ -828,6 +828,10 @@ async def seed_demo_projects(svc, demo, tmp):
                                    ["Saturday", "Sunday", "Skip kayaking"], "demo-project-q")
 
 
+INSTANCE_NAME = "Demo Hermes"
+GROUP = ("Weekend trip", ["scout", "juniper", "atlas"])
+
+
 async def main():
     keep = os.environ.get("DEMO_DATA")
     tmp = Path(keep) if keep else Path(tempfile.mkdtemp(prefix="lekora-demo-"))
@@ -837,7 +841,7 @@ async def main():
     (tmp / "hermes").mkdir(parents=True, exist_ok=True)
     (tmp / "hermes" / "config.yaml").touch()  # Default's settings file (its contents live in _demo_configs)
     cfg = LekoraConfig(db_path=str(tmp / "lekora.db"), listen_host="127.0.0.1",
-                       instance_name="Demo Hermes", extra_hosts=["127.0.0.1"], profiles=PROFILES,
+                       instance_name=INSTANCE_NAME, extra_hosts=["127.0.0.1"], profiles=PROFILES,
                        hermes_root=str(tmp / "hermes"))
     restart = DemoRestart()
     svc = LekoraService(demo, cfg, hermes_version="0.22.5", hermes_restart=restart,
@@ -867,7 +871,7 @@ async def main():
     svc.gateway.models.routing = RoutingConfig(tmp / "backups", read=lambda path: saved.get(str(path), {}),
                                                write=lambda path, data: saved.__setitem__(str(path), data))
     if not svc.store.list_groups():  # a group chat to try (docs/group-chats.md)
-        await svc.gateway.groups.create("Weekend trip", ["scout", "juniper", "atlas"])
+        await svc.gateway.groups.create(*GROUP)
     if not svc.store.fetch_events_since(0):  # a fresh store: seed the opening conversations
         for pid, msgs in SEED.items():
             for role, text in msgs:
@@ -882,4 +886,5 @@ async def main():
     print(out.getvalue(), flush=True)
     await asyncio.Event().wait()
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())
