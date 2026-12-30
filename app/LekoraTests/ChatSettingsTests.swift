@@ -164,7 +164,7 @@ final class ChatSettingsTests: XCTestCase {
         let gateway = try await connected(host)
         XCTAssertEqual(gateway.statusUpdates(for: "assistant"), "minimal", "the default, also with older plugins")
 
-        host.sendNotice("✔ [default] @ashlyn Kanban t_bc26c19f done — Audit howeitsdone.com", group: "board")
+        host.sendNotice("✔ [default] @ashlyn Kanban t_bc26c19f done — Audit example.com", group: "board")
         host.sendNotice("👁️ Hindsight — recalled 166 memories", group: "memory")
         let shown = { gateway.visibleEntries(for: "assistant").map(\.text) }
         await eventually { gateway.timeline.entries(for: "assistant").count == 4 }

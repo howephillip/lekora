@@ -123,8 +123,8 @@ final class RouteProberTests: XCTestCase {
 
     /// Tailscale polish (docs/tailscale.md): which kind of route each address is.
     func testRoutesAreNamed() {
-        XCTAssertEqual(LKRoute.of("wss://100.88.44.108:40225"), .tailscale)
-        XCTAssertEqual(LKRoute.of("wss://howeitsdone.tail203404.ts.net:40225"), .tailscale)
+        XCTAssertEqual(LKRoute.of("wss://100.88.1.2:40225"), .tailscale)
+        XCTAssertEqual(LKRoute.of("wss://hermes.tail1234.ts.net:40225"), .tailscale)
         XCTAssertEqual(LKRoute.of("wss://192.168.8.121:40225"), .home)
         XCTAssertEqual(LKRoute.of("wss://10.0.0.5:1"), .home)
         XCTAssertEqual(LKRoute.of("wss://hermes.local:1"), .home)

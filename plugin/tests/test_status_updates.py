@@ -13,8 +13,8 @@ BOARD, MEMORY, BUSY, LIFECYCLE, BACKGROUND, PROGRESS, IMPORTANT = (
     notices.BOARD, notices.MEMORY, notices.BUSY, notices.LIFECYCLE, notices.BACKGROUND, notices.PROGRESS,
     notices.IMPORTANT)
 
-KANBAN_DONE = ("✔ [default] @ashlyn Kanban t_bc26c19f done — Audit howeitsdone.com — confirm site is current and "
-               "healthy\nRead-only audit of howeitsdone.com is done. The site is up to date.")
+KANBAN_DONE = ("✔ [default] @ashlyn Kanban t_bc26c19f done — Audit example.com — confirm site is current and "
+               "healthy\nRead-only audit of example.com is done. The site is up to date.")
 KANBAN_TRIAGE = ("🛑 [default] @ashlyn Kanban t_b9ae9bfe routed to TRIAGE — needs a human decision (blocked 2x for "
                  "the same cause): Blocked on three decisions: (1) clear the cache")
 

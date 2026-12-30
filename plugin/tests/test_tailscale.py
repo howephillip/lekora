@@ -23,7 +23,7 @@ async def test_every_connection_carries_the_current_addresses(gw, store):
 
 
 def test_tailscale_addresses_are_recognised():
-    assert is_tailscale("wss://100.88.44.108:40225") and is_tailscale("wss://howeitsdone.tail203404.ts.net:40225")
+    assert is_tailscale("wss://100.88.1.2:40225") and is_tailscale("wss://hermes.tail1234.ts.net:40225")
     assert not is_tailscale("wss://192.168.8.121:40225") and not is_tailscale("wss://my.domain.example:40225")
 
 

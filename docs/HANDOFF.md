@@ -62,8 +62,7 @@ GPT-Live needs an OpenAI key, and the owner said they won't use it: don't ask fo
 All approved exceptions are in AGENTS.md (added 2026-12-24, at the owner's OK).
 
 ## The owner's Hermes instance
-- **Host:** `howeitsdone`, reached over Tailscale at `100.88.44.108`, Linux x86_64. The old Pi is retired.
-- **SSH:** `ssh -o BatchMode=yes phillip@100.88.44.108` (Tailscale SSH, no password).
+- **Host and SSH:** kept out of this public repo. Ask the owner.
 - **Hermes:** `~/.hermes/`. Its Python is `~/.hermes/hermes-agent/.venv/bin/python` (Hermes 0.22.x); its source is `~/.hermes/hermes-agent/`. The `hermes` CLI is on `PATH` once `~/.local/bin` is added.
 - **Lekora's store:** `~/.hermes/lekora.db`. Backups go in `~/.hermes/lekora-backups/` (`db/`, `config/<agent>/`, `chats/<agent>/`).
 - **Real-Hermes tests:**
