@@ -22,19 +22,25 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 **Weekly phone refresh (2026-12-25):** Lekora stops opening on your phone 7 days after it was signed. It's now signed again and installed by itself every Monday and Thursday at 8 PM (Claude's Scheduled list, "Refresh Lekora on my iPhone"; it runs `tools/refresh_phone.sh`, which builds what's on `main`). The Mac has to be awake with the Claude app open, and the iPhone near it. Twice a week, so one missed run doesn't lock you out. If it ever says there's no account while Xcode shows you signed in: quit Xcode, open it again, then sign out and back in (Xcode › Settings › Apple Accounts). That fixed it on 2026-12-27.
 
 ## Waiting for your phone check: private projects (your request, 2026-12-28; spec: `docs/private.md`)
-Your first try found problems; they're fixed and tested here, and **on your Hermes and your phone** (2026-12-29).
+Your two rounds of feedback are fixed and tested here (2026-12-29).
 
-**Changed after your feedback (2026-12-29):**
-- Switch to another app and back: it asks for your private PIN, then puts you where you were (it used to drop you on the main chat page).
-- Project pages match normal ones: **Chats, Jobs and Files** are all tabs, with the same **Add** menu, including **New Text File**, which you can edit later. Files sent in the project's chats show under Files.
+**Changed after your second try:**
+- A **voice memo** stays a voice note, with no transcript under it, and still plays after you leave. The recording is kept encrypted with the chat on your Hermes computer; agents get only the words. Memos sent before this stay as text.
+- **3D files open** in Private like in normal chats, **STEP and IGES** too (see below).
+- The private projects screen uses **normal project cards**, each with its own emoji, saying what's working or waiting for you. Under them, **Now** lists only chats that are working or need you. No lock icons or Lock button (Back locks); **Change Private PIN** is under **…**.
+- **Swipe from the left edge** on any first page, Private's included, and the menu follows your thumb. Picking a page from Private locks it. In chats and project pages the same swipe is still Back.
+
+**Changed after your first try:**
+- Switch to another app and back: it asks for your private PIN, then puts you where you were.
+- Project pages match normal ones: **Chats, Jobs and Files** are tabs with the same **Add** menu, including **New Text File**.
 - Chats have the normal message box, voice memo, voice replies (speaker button) and call.
-- Agents can **make and send files** there, such as a calculator you open and use. You approved telling them so (`AGENTS.md`, rule 7).
+- Agents can **make and send files** there. You approved telling them so (`AGENTS.md`, rule 7).
 
 **Different from normal chats:**
-- Voice is the iPhone's own: no agent voice, Personality Voice or live voice, and you can't talk over a reply (tap **Skip**). A voice memo sends only its words; the recording stays on that iPhone until Private locks.
+- Voice is the iPhone's own: no agent voice, Personality Voice or live voice, and you can't talk over a reply (tap **Skip**). A voice memo sends the agent only its words.
 - Agents **can't run code**: they can write an app but not test it. They make text files only (no Word, PDF, Excel or pictures). No commands, the computer's files, other agents, Board or Hermes cron; no slash command except `/stop`.
 - Pages and apps they make run with no internet. Diagrams and React components show as their code.
-- Jobs are Lekora's own, projects have no emoji, and a project can't be changed between private and ordinary.
+- Jobs are Lekora's own, and a project can't be changed between private and ordinary.
 
 **How it works and what it protects:**
 - **The way in:** in the side menu, **press and hold Projects** (about a second and a half), then tap **Private**. Nothing on screen says it's there.
@@ -44,15 +50,16 @@ Your first try found problems; they're fixed and tested here, and **on your Herm
 - **Know before you use it:** if no iPhone of yours has the key any more, what's private is gone. If you forget the PIN, pairing again with a new code lets you start over, which **erases everything private**. After Hermes restarts, private jobs wait until you open Private. Calls cost money on your Fish Audio account (`docs/private-calls.md`). Replies read aloud play even with the ringer on silent.
 - **Known issue, not fixed:** on a Hermes that runs on a Mac, if Lekora starts listening again without Hermes itself restarting, phones are refused until Hermes is restarted fully.
 
-**Checked (2026-12-29):** plugin tests 2124 pass (129 skipped); app tests 1023, one older Vault test failed once on a busy Mac and passed on rerun; the private tests pass with real Hermes on this Mac and on a copy of your server's; Hermes' security check says safe. In the simulator, against the real plugin with a stand-in AI model: a text file typed, saved and edited; an agent made a calculator that opened and worked with no internet; leaving Lekora and coming back asked for the PIN and returned to the same chat.
-**Not tried:** these fixes on a phone (so your voice, a real reply read aloud, a call), or a real AI model, so whether your agents now readily make files is for your check.
+**STEP and IGES files, everywhere** (your yes, 2026-12-29): a free reader (occt-import-js 0.0.23, LGPL) is inside the app. It runs on your phone with no internet, up to 30 MB, and not with the iPhone's Lockdown Mode on. Your private agents still can't convert files.
+
+**Checked (2026-12-29):** plugin tests 2129 pass (129 skipped); app tests 1041 pass; Hermes' security check says safe; the private checks against your server's Hermes code pass (one failed only when run in a certain order, and passes alone). On this Mac's own Hermes, one end-to-end test can't run (its certificate check refuses the test connection), as before this update. In the simulator with a stand-in AI: the swipe menu on Home and Private, the new project card, and a STEP file opened with colors and size. The voice memo was not tried on screen.
+**Not tried:** these fixes on a phone (the swipe, a memo in your voice, a large STEP file).
 
 **To check on your phone, once installed:**
-1. Open a private chat, switch to another app, switch back: PIN, then the same chat.
-2. In a project: Files, Add, New Text File. Save it, open it again, change it.
-3. Ask an agent for a calculator, open it and use it.
-4. Record a voice memo, turn on voice replies, make a call.
-5. Look at Home, All Chats and search: nothing private shows. Ordinary chats still work as before.
+1. Record a voice memo in a private chat, leave the chat, come back: it's still a voice note with no transcript.
+2. Open your STEP file in the private project.
+3. Look at the private projects screen: do the cards tell you what you want at a glance?
+4. Drag from the left edge on Home and on Private, then back again.
 
 ## Waiting for your phone check: voice replies are per chat (your report, 2026-12-28)
 - **What was wrong:** turning voice on in one chat also made the agent's other chats answer out loud.
@@ -150,7 +157,7 @@ Your first try found problems; they're fixed and tested here, and **on your Herm
 - **3D models:** turn, zoom, move; see it from any side; See Inside cuts it open; Measure between two points; its real size, details, color, and See It in Your Room (AR).
 - **Also:** the rows show a small picture of the model and what the file is, and ‹ 1 of 2 › goes to the task's other files.
 - **You checked (2026-12-27):** the water bottle opens and looks fine. Not mentioned: AR. To try any time: open the water bottle on its Board task; turn and pinch it; See Inside; Measure; See It in Your Room (that one can't be tried without a phone).
-- **Known limits:** STEP and other CAD files can't be shown (ask for an STL or 3MF copy). Colors picked only inside Bambu Studio or OrcaSlicer show as gray.
+- **Known limits:** STEP and IGES open since 2026-12-29; other CAD files can't be shown (ask for an STL or 3MF copy). Colors picked only inside Bambu Studio or OrcaSlicer show as gray.
 - **On Hermes, with the next plugin update (not urgent):** very long file names in a chat keep their ending, so they open. The Board already did.
 - **Checked:** by three reviewers and a tester who didn't write it (a small file that could use up the phone's memory was the worst find; fixed), and in the simulator with 17 kinds of files.
 - **Phone builds are now optimized** (also the Monday and Thursday refresh), so big models open quickly.
