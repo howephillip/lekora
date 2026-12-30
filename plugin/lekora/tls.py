@@ -45,8 +45,13 @@ class TLSIdentity:
     fingerprint: str
 
     def server_context(self) -> ssl.SSLContext:
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.minimum_version = ssl.TLSVersion.TLSv1_2  # also what iOS requires
+        # Hermes puts truststore in ssl.SSLContext's place, for its own calls out. On a Mac that also
+        # checks the phone's certificate (it has none) and drops every connection without a word, so
+        # this takes Python's own class, the last one in line that comes from ssl.
+        plain = [c for c in ssl.SSLContext.__mro__ if c.__module__ == "ssl"][-1]
+        ctx = plain(ssl.PROTOCOL_TLS_SERVER)
+        # As ``ctx.minimum_version = …``, which goes round in circles while the class is replaced.
+        super(plain, plain).minimum_version.__set__(ctx, ssl.TLSVersion.TLSv1_2)  # also what iOS requires
         ctx.load_cert_chain(str(self.cert_path), str(self.key_path))
         return ctx
 

@@ -32,3 +32,8 @@ That brief attributes `platform_toolsets.api_server` / `known_builtin_toolsets.a
 
 ## Fix (owner, 2026-11-13): tools for every agent
 Tools couldn't be turned on for any agent but the default one. Hermes' `hermes -p <agent> tools …` command only knows the "lekora" platform in profiles where the Lekora plugin is switched on, which is only the default profile (it answered "Unknown platform 'lekora'"). The plugin now saves with Hermes' own tools code instead (the same save that command makes: `platform_toolsets.lekora` in that agent's `config.yaml`, after the same backup), which works for every agent (rule 5). Checked on the owner's Pi against a copy of Carl's settings.
+
+## Fix (2026-12-30): agents whose tools were never chosen
+An agent with no saved list for Lekora had no web, files, terminal or memory in Lekora, on every Hermes version. Hermes gives such an agent the set named after the app (`hermes-lekora`), and makes it up from its usual tools only while no set has that name. Lekora's own tools are registered under that name, so that's all it found. `plugin/lekora/hermes_toolset.py` now names another default: Hermes' usual tools plus Lekora's. It's in memory only; no file is written.
+
+Lekora's tools can't simply move to a set called `lekora`: saved lists contain `hermes-lekora`, which Hermes would then read as "every usual tool", switching on what the user turned off. Test: `tests/test_toolset_hermes.py`, on real Hermes 0.22.5 and 1.1.2.

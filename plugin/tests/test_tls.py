@@ -105,3 +105,24 @@ async def test_pair_response_advertises_wss(tmp_path):
         assert all(e.startswith("wss://") for e in svc.endpoints())
     finally:
         await svc.stop()
+
+
+async def test_phones_connect_when_hermes_replaced_the_ssl_class(tmp_path, monkeypatch):
+    """Hermes injects truststore; on a Mac its class refused every phone (found 2026-12-30)."""
+    import ssl
+
+    class SSLContext(ssl.SSLContext):  # truststore's, as far as a server sees it
+        def wrap_bio(self, *args, **kwargs):
+            raise ssl.SSLCertVerificationError("certificate is not standards compliant")
+
+    client_ssl = pinned_client_ssl()  # before: the phone isn't part of this Hermes
+    monkeypatch.setattr(ssl, "SSLContext", SSLContext)
+    context = tls.ensure_identity(tmp_path / "t").server_context()
+    assert type(context).__module__ == "ssl" and context.minimum_version == ssl.TLSVersion.TLSv1_2
+    svc = service(tmp_path)
+    port = await svc.start()
+    try:
+        async with connect(f"wss://127.0.0.1:{port}", ssl=client_ssl):
+            pass
+    finally:
+        await svc.stop()

@@ -1535,6 +1535,8 @@ def register(ctx) -> None:
     schema = project_files_tool.SCHEMA
     _register_tool(ctx, name=schema["name"], toolset=TOOLSET, schema=schema, handler=_project_files_handler,
                    check_fn=check, description=schema["description"], emoji="📁")
+    from .hermes_toolset import give_usual_tools
+    give_usual_tools(PLATFORM_NAME, "Lekora", [TOOL_NAME, *(s["name"] for s in ARTIFACT_SCHEMAS), schema["name"]])
     # Delegation shown as a live tree in the chat (docs/delegation.md): watching only.
     from . import hermes_delegation
     hermes_delegation.register(ctx, _helpers_target)

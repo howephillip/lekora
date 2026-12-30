@@ -121,3 +121,6 @@ sees no Private at all; one with private projects can still read them, and is to
 `plugin/tests/test_private_*.py`. `test_private_wiring.py` is the connected plugin with a stand-in model;
 `test_private_wiring_hermes.py`, `test_private_files_hermes.py`, `test_private_room*.py` use real Hermes in a throwaway home
 (`LEKORA_TEST_ALONE=1`), with no network and nothing paid for.
+
+## Photos (2026-12-30)
+A photo added in Private leaves its details behind on the phone: where and when it was taken, and the camera. Only which way up it is goes along. The picture isn't changed, except a kind that can't be copied without its details, which is drawn anew as a JPEG. If they can't be removed, the photo isn't added. Videos and ordinary chats are not covered. Code: `PrivatePicked.withoutDetails`.

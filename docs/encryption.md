@@ -39,3 +39,6 @@ The lock is only as good as the link: someone else's link carries their own fing
   - never falls back to a plain address
   - certificate mismatch told apart from an offline host
 - Also checked once with the real app against the real plugin: right pin pairs, chats and reconnects; wrong pin is refused before anything is sent and gets the mismatch message.
+
+## Hermes on a Mac (2026-12-30)
+Hermes swaps Python's TLS class for `truststore`'s, for its own calls out. On a Mac that class also checks the visitor's certificate, and phones have none, so every connection dropped without a word. `tls.py` uses Python's own class, whatever `ssl.SSLContext` has become.

@@ -82,6 +82,8 @@ def fake_hermes(monkeypatch, tmp_path):
         "gateway.display_config": {"resolve_display_setting": lambda cfg, platform, setting, fallback=None: True},
         "agent.fast_mode": {"service_tier_word": lambda tier: {"priority": "fast", None: "normal"}.get(tier, tier)},
         "tools.approval": {"is_session_yolo_enabled": lambda key: key in yolo_sessions},
+        "tools.approval_context": {"_normalize_approval_mode": lambda mode: "off" if mode is False else str(mode)},
+        "hermes_cli.config_defaults": {"DEFAULT_CONFIG": {"approvals": {"mode": "smart"}}},
         "hermes_cli.personality": {"active_personality_name": lambda cfg: cfg["display"]["personality"],
                                    "available_personalities": lambda cfg: {"pirate": "Talk like a pirate", "kind": "Be kind"},
                                    "describe_personality": lambda prompt, width=50: prompt[:width]},
@@ -169,3 +171,14 @@ def test_defaults_and_a_broken_part(fake_hermes, tmp_path, monkeypatch):
     assert got["reasoning"] == {"effort": "medium", "this_chat": False}
     assert got["fast"] is None, "unknown, the rest still read"
     assert got["yolo"] is False and got["usage"] is None and got["title"] is None
+
+
+@pytest.mark.parametrize("cfg,shown", [
+    ({}, "smart"),                                      # never chosen: Hermes' own default, not "Ask Me"
+    ({"approvals": {"timeout": 60}}, "smart"),
+    ({"approvals": {"mode": "manual"}}, "manual"),
+    ({"approvals": {"mode": False}}, "off"),            # a bare ``mode: off`` in the file
+])
+def test_the_approval_mode_shown_is_the_one_hermes_uses(fake_hermes, cfg, shown):
+    from lekora.hermes_settings import _approvals
+    assert _approvals(cfg) == shown

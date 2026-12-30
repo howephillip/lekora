@@ -1,5 +1,7 @@
 import XCTest
 import UIKit
+import ImageIO
+import UniformTypeIdentifiers
 @testable import Lekora
 
 /// The phone's side of Private (docs/private-chats-wire.md), against a stand-in instance.
@@ -574,6 +576,40 @@ final class PrivateClientTests: XCTestCase {
         let files = try XCTUnwrap(client.projectFiles[projectId])
         XCTAssertEqual(files.map(\.isFromChat), [true, false])
         XCTAssertEqual(files.map(\.isEditableText), [false, true])
+    }
+
+    /// A photo in Private never says where or when it was taken, or on what; it keeps the right way up.
+    func testPrivatePhotosLoseTheirLocation() throws {
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 20), format: format).image { context in
+            UIColor.red.setFill(); context.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
+        }
+        for type in [UTType.jpeg, .png, .heic, .tiff] {
+            let photo = NSMutableData()
+            let writer = try XCTUnwrap(CGImageDestinationCreateWithData(photo, type.identifier as CFString, 1, nil), type.identifier)
+            let facts: [CFString: Any] = [
+                kCGImagePropertyOrientation: 6,
+                kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 12.5, kCGImagePropertyGPSLatitudeRef: "N",
+                                                kCGImagePropertyGPSLongitude: 45.5, kCGImagePropertyGPSLongitudeRef: "E"],
+                kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFModel: "Test Camera"],
+                kCGImagePropertyExifDictionary: [kCGImagePropertyExifDateTimeOriginal: "2020:01:02 03:04:05"]]
+            CGImageDestinationAddImage(writer, try XCTUnwrap(image.cgImage), facts as CFDictionary)
+            XCTAssertTrue(CGImageDestinationFinalize(writer))
+            XCTAssertTrue(PrivatePicked.hasDetails(photo as Data), "\(type) starts with details")
+
+            let picked = try PrivatePicked.make(photo as Data, name: "Photo.\(type.preferredFilenameExtension ?? "")", type: type)
+            XCTAssertFalse(PrivatePicked.hasDetails(picked.data), "\(type) still has details")
+            for word in ["Test Camera", "2020:01:02", "2020-01-02"] {
+                XCTAssertNil(picked.data.range(of: Data(word.utf8)), "\(type) still says \(word)")
+            }
+            let shown = try XCTUnwrap(UIImage(data: picked.data))
+            let before = try XCTUnwrap(UIImage(data: photo as Data))
+            if type == .jpeg { XCTAssertEqual(before.size, CGSize(width: 20, height: 40)) }   // turned, as phones save them
+            XCTAssertEqual(shown.size, before.size, "\(type) is as it was")
+            XCTAssertEqual(UTType(filenameExtension: (picked.name as NSString).pathExtension)?.preferredMIMEType, picked.mime)
+        }
+        let words = Data("hello".utf8)
+        XCTAssertEqual(try PrivatePicked.make(words, name: "a.txt", type: .plainText).data, words)
     }
 
     func testFilesGoUpOneByOneAndAFailureStaysUntilLocked() async throws {

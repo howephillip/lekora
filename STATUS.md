@@ -1,6 +1,6 @@
 # STATUS
 
-_Last updated: 2026-12-29_
+_Last updated: 2026-12-30_
 
 README rewritten in plain words (2026-12-29), with 29 dark-mode screenshots of the current app. They come from `tools/readme_demo.py`, a made-up household on top of `tools/demo_host.py`, so no real chats appear.
 
@@ -20,6 +20,19 @@ Health check (2026-12-22): plugin 502 tests pass; the app builds; your instance 
 > **Handoff checked (2026-12-24, new session):** plugin 596 pass, app 306 pass; your instance is up and its plugin files match `main` exactly. Real-Hermes tests: 45 pass. The five approved exceptions that were missing from AGENTS.md (short replies; call model; skills switch; MCP servers; continuing chats) are now in it, at your OK.
 
 **Weekly phone refresh (2026-12-25):** Lekora stops opening on your phone 7 days after it was signed. It's now signed again and installed by itself every Monday and Thursday at 8 PM (Claude's Scheduled list, "Refresh Lekora on my iPhone"; it runs `tools/refresh_phone.sh`, which builds what's on `main`). The Mac has to be awake with the Claude app open, and the iPhone near it. Twice a week, so one missed run doesn't lock you out. If it ever says there's no account while Xcode shows you signed in: quit Xcode, open it again, then sign out and back in (Xcode › Settings › Apple Accounts). That fixed it on 2026-12-27.
+
+## Testing a brand-new Hermes with no keys (your request, 2026-12-30; results: `docs/fresh-install.md`)
+Seven testers tried Lekora on a clean Hermes 1.1.2 on this Mac. A new user can't get it working yet; the list and what's fixed are in the results. **Don't update Hermes on your server yet.**
+
+**Fixed, waiting for your phone check:**
+- Diane and Ted, and any agent whose tools were never chosen, have the usual tools in Lekora. Agents with a saved list keep exactly that list.
+- Approvals shows what Hermes really does. Yours were on Smart while Lekora said Ask Me.
+- Photos in private chats no longer carry where and when they were taken.
+- Phones can connect to Hermes on a Mac.
+
+**Next:** fit Lekora to Hermes 1.1.2 (patches written and tested), the install command, the first-message dead end, then the simpler Settings (mockups made, waiting for your look), and a separate Lekora Testing app on your phone with its own clean Hermes.
+
+**Feature list, not started:** temporary chats (your idea, 2026-12-30); choosing a voice from a list instead of pasting its ID.
 
 ## Waiting for your phone check: private projects (your request, 2026-12-28; spec: `docs/private.md`)
 Your two rounds of feedback are fixed and tested here (2026-12-29).

@@ -49,7 +49,7 @@ def read_settings(runner: Any, source: Any, profile_home: Path) -> dict:
         "fast": _try("fast mode", lambda: _fast(runner, key)),
         "yolo": _try("auto-approve", lambda: _yolo(runner, key)),
         "personality": _try("personality", lambda: _personality(cfg)),
-        "approvals": _try("approval mode", lambda: str((cfg.get("approvals") or {}).get("mode") or "manual")),
+        "approvals": _try("approval mode", lambda: _approvals(cfg)),
         "title": db.get("title"),
         "usage": usage,
     }
@@ -58,6 +58,18 @@ def read_settings(runner: Any, source: Any, profile_home: Path) -> dict:
 def _profile_config(profile_home: Path) -> dict:
     from hermes_cli.config_effective import load_user_config_effective
     return load_user_config_effective(Path(profile_home) / "config.yaml") or {}
+
+
+def _approvals(cfg: dict) -> str:
+    """The mode Hermes really uses. An agent that never chose one gets Hermes' own default, which is "smart"
+    in newer versions: saying "manual" would promise a question that never comes."""
+    from tools.approval_context import _normalize_approval_mode
+    block = cfg.get("approvals")
+    mode = block.get("mode") if isinstance(block, dict) else None
+    if mode is None:
+        from hermes_cli.config_defaults import DEFAULT_CONFIG
+        mode = DEFAULT_CONFIG["approvals"]["mode"]
+    return _normalize_approval_mode(mode)      # a bare ``off`` in the file is read as False
 
 
 def _model(runner: Any, key: str, cfg: dict) -> Optional[dict]:
