@@ -51,6 +51,9 @@ def _environment(folder: Path) -> dict[str, str]:
 
 def _sandbox_arguments() -> tuple:
     with contextlib.suppress(ImportError):
+        from browser.launcher import CHROMIUM_SANDBOX_BYPASS_ARGS, needs_chromium_sandbox_bypass
+        return tuple(CHROMIUM_SANDBOX_BYPASS_ARGS) if needs_chromium_sandbox_bypass() else ()
+    with contextlib.suppress(ImportError):  # before Hermes 1.0
         from tools.browser_tool_session import CHROMIUM_SANDBOX_BYPASS_ARGS, _needs_chromium_sandbox_bypass
         if _needs_chromium_sandbox_bypass():
             return tuple(CHROMIUM_SANDBOX_BYPASS_ARGS)
@@ -62,8 +65,8 @@ def open_browser(typed_host: str, blocked: Callable[[str], bool] = lambda url: F
     """``typed_host``: the only host that may be on this computer's own network."""
     program = _program()
     try:
-        from tools.browser_tool import _socket_safe_tmpdir  # Chromium's sockets need a short path
-        root: Optional[str] = _socket_safe_tmpdir()
+        from hermes_constants import socket_safe_tmpdir  # Chromium's sockets need a short path
+        root: Optional[str] = socket_safe_tmpdir()
     except ImportError:
         root = None
     folder = Path(tempfile.mkdtemp(prefix="lk-find-", dir=root))

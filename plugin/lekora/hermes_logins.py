@@ -92,7 +92,10 @@ def _waiting_for_the_user() -> tuple[Any, Callable[[], None]]:
     """(while waiting, now and then): Hermes' own way of not counting the wait against the tool's time limit, and
     of telling its inactivity watchdog the agent isn't stuck."""
     try:
-        from tools.approval_human_wait import activity_heartbeat, human_wait_window
+        try:
+            from approval.human_wait import activity_heartbeat, human_wait_window
+        except ImportError:  # before Hermes 1.0
+            from tools.approval_human_wait import activity_heartbeat, human_wait_window
         return human_wait_window(), activity_heartbeat("waiting for a login in Lekora")
     except ImportError:
         return contextlib.nullcontext(), lambda: None
@@ -100,10 +103,32 @@ def _waiting_for_the_user() -> tuple[Any, Callable[[], None]]:
 
 def _keep_open_every() -> float:
     try:
-        from tools import browser_tool
-        return min(KEEP_OPEN_EVERY, browser_tool.BROWSER_SESSION_INACTIVITY_TIMEOUT / 3)
+        try:
+            from browser.session import _get_session_inactivity_timeout as idle_limit
+        except ImportError:  # before Hermes 1.0
+            from tools import browser_tool
+            return min(KEEP_OPEN_EVERY, browser_tool.BROWSER_SESSION_INACTIVITY_TIMEOUT / 3)
+        return min(KEEP_OPEN_EVERY, idle_limit() / 3)
     except Exception:
         return KEEP_OPEN_EVERY
+
+
+def _touch_browsers() -> bool:
+    """Hermes 1.x drives the browser itself, so there is one idle clock, its own: this agent's open browsers are
+    marked as just used. False on an older Hermes."""
+    try:
+        from browser import session
+        from browser.session_lifecycle import session_has_expired, update_session_activity
+        from hermes_constants import hermes_home_key
+    except ImportError:
+        return False
+    mine = hermes_home_key()
+    with session._cleanup_lock:
+        open_now = dict(session._active_sessions)
+    for key, info in open_now.items():
+        if info.get("home_key") == mine and not session_has_expired(info):
+            update_session_activity(key)
+    return True
 
 
 def _keep_browser_open() -> None:
@@ -112,6 +137,8 @@ def _keep_browser_open() -> None:
     has open is asked for its address (changes nothing on the page). Called on the tool's thread, so it runs under
     this agent's Hermes home. Never starts a browser: only ones already open and in good shape are asked."""
     try:
+        if _touch_browsers():
+            return
         from hermes_constants import hermes_home_key
         from tools import browser_tool
         from tools.browser_tool_lifecycle import _session_has_expired

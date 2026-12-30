@@ -34,12 +34,12 @@ def env(store, type_, data, profile_id=None):
     return json.dumps(e)
 
 
-@pytest.mark.parametrize("v", ["0.22.0", "0.22.5", "0.30.1", "v0.23", "0.99.9"])
+@pytest.mark.parametrize("v", ["0.22.0", "0.22.5", "0.30.1", "v0.23", "1.0.0", "1.1.2", "2.3"])
 def test_supported_versions(v):
     check_hermes_version(v)
 
 
-@pytest.mark.parametrize("v", ["0.21.9", "1.0.0", "2.3", "0.0.0", "banana", "", None])
+@pytest.mark.parametrize("v", ["0.21.9", "0.0.0", "banana", "", None])
 def test_unsupported_versions_give_plain_message(v):
     with pytest.raises(UnsupportedHermesVersion) as e:
         check_hermes_version(v)

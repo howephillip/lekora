@@ -313,8 +313,9 @@ async def test_an_added_file_goes_to_another_agent_and_is_named_and_read(world):
     turn = await say("researcher", "what do you make of these?", files=[plan["file_id"], photo["file_id"]])
     assert "what do you make of these?" in turn.message
     assert "Cedar, 2x4 studs at 16 inches." in turn.message, turn.message
-    cached = [p for p in world.home.rglob("*site*") if p.is_file()]
-    assert cached and any(p.read_bytes() == blob for p in cached), "Hermes has its own copy of the file"
+    # Hermes' own copy of the file. Hermes 1.x gives the agent a short name for it.
+    cached = [p for p in world.home.rglob("*.bin") if p.is_file() and p.read_bytes() == blob]
+    assert cached, "Hermes has its own copy of the file"
     assert any(str(p) in turn.message for p in cached), turn.message
 
     # What the model is told names the added files, in the system prompt only.
@@ -402,3 +403,22 @@ async def test_a_document_is_read_by_the_other_agent_and_refused_outside_the_pro
     refused = command_answer(turn.results[0])
     assert refused["success"] is False and "isn't in a project" in refused["error"], refused
     assert "Two tins" not in turn.results[0]
+
+
+async def test_every_agents_reply_streams(world, monkeypatch):
+    """Hermes 1.x reads each agent's own streaming settings, which it loads after Lekora has started."""
+    loaders = pytest.importorskip("gateway.run_config_loaders")
+    if not hasattr(loaders, "streaming_config_for_source"):
+        pytest.skip("this Hermes has one streaming setting for every agent")
+    world.adapter.gateway_runner._profile_configs = {"researcher": GatewayConfig()}
+    seen, real = {}, loaders.streaming_config_for_source
+
+    def watched(runner, source):
+        config = real(runner, source)
+        seen[source.chat_id] = config.enabled_for(hermes_streaming.STREAMING_MARK)
+        return config
+    monkeypatch.setattr(loaders, "streaming_config_for_source", watched)
+    for agent in AGENTS:
+        await world.phone.say(agent, "hello")
+    assert seen == {agent: True for agent in AGENTS}
+    assert world.adapter.gateway_runner._profile_configs["researcher"].streaming.enabled_for(None) is False

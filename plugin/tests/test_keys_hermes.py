@@ -1,6 +1,7 @@
 """Keys against Hermes' own key writer and its own per-turn credential scope (docs/keys.md). Runs only where
 Hermes is installed, alone, in a throwaway Hermes home; every key here is made up and the network is shut."""
 
+import importlib.util
 import json
 import logging
 import os
@@ -308,6 +309,10 @@ def test_default_after_a_replace_and_a_remove(hermes):
     assert hermes.turn("default") is None and row(keys.list())["agents"] == []
 
 
+# Hermes 1.x gives an agent's commands that agent's own keys by itself.
+GIVES_OWN = importlib.util.find_spec("terminal_backends") is not None
+
+
 def command_is_given(hermes, pid, name):
     """What a terminal command run by this agent finds in its environment."""
     with _profile_runtime_scope(hermes.home(pid)):
@@ -365,7 +370,7 @@ def test_your_own_keys_are_back_after_a_new_chat(hermes, caplog):
     keys.set(own, OLD, ["default"])
     keys.set(own, NEW, ["scout"])
     _reset_process_scoped_tool_state()  # what /new and /reset (and Lekora's New Chat) do
-    assert command_is_given(hermes, "default", own) is None
+    assert command_is_given(hermes, "default", own) == (OLD if GIVES_OWN else None)
     keys.let_commands_use_own()  # the next look, a second later
     assert command_is_given(hermes, "default", own) == OLD
     assert command_is_given(hermes, "scout", own) == NEW
@@ -375,11 +380,12 @@ def test_your_own_keys_are_back_after_a_new_chat(hermes, caplog):
         keys.let_commands_use_own()  # added by hand: no save from the app needed
         assert command_is_given(hermes, "scout", by_hand) == OTHER
         for name in ("TERMINAL_SSH_KEY", "OPENAI_API_KEY"):
-            assert command_is_given(hermes, "scout", name) is None
+            by_hermes = OTHER if GIVES_OWN and name == "TERMINAL_SSH_KEY" else None  # Hermes 1.x, by itself
+            assert command_is_given(hermes, "scout", name) == by_hermes
         caplog.clear()
         for _ in range(3):
             keys.let_commands_use_own()
-    assert not [r for r in caplog.records if r.name == "tools.env_passthrough"]  # quiet every second
+    assert not [r for r in caplog.records if r.name.endswith(".env_passthrough")]  # quiet every second
 
 
 def test_your_own_keys_are_registered_when_lekora_starts(hermes):
@@ -387,7 +393,8 @@ def test_your_own_keys_are_registered_when_lekora_starts(hermes):
     os.environ.pop(own, None)
     hermes.write("scout", env={own: OLD, NAME: OTHER})
     hermes.boot()
-    assert command_is_given(hermes, "scout", own) is None  # Hermes by itself
+    assert command_is_given(hermes, "scout", own) == (OLD if GIVES_OWN else None)  # Hermes by itself
+    assert command_is_given(hermes, "default", own) is None  # another agent's: never
     hermes.keys().let_commands_use_own()
     assert command_is_given(hermes, "scout", own) == OLD
     assert command_is_given(hermes, "scout", NAME) is None  # a model key stays held back
@@ -507,4 +514,4 @@ def test_no_key_reaches_a_reply_or_lekora_s_log_over_broken_files(hermes, name, 
     assert NEW not in caplog.text
     # The one thing that quotes a key: Hermes' own warning about a settings file it can't parse, which it
     # prints on every reply by that agent too.
-    assert {r.name for r in caplog.records if OLD in r.getMessage()} <= {"tools.terminal_scope"}
+    assert {r.name for r in caplog.records if OLD in r.getMessage()} <= {"tools.terminal_scope", "terminal_backends.terminal_scope"}

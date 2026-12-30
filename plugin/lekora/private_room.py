@@ -79,6 +79,7 @@ class Seam:
     params: tuple                   # parameters it must still have
     instead: Callable               # (args, kwargs) -> what happens in a private context
     if_present: bool = False        # a module only some versions of Hermes have: fine if it isn't there
+    newer: bool = False             # a function Hermes 1.0 added: fine if it isn't there (_check_behaviour looks)
 
 
 def _nothing(value: Any) -> Callable:
@@ -185,6 +186,11 @@ _SEAMS = (
     Seam("hermes_cli.plugins", "PluginManager", "ainvoke_hook", ("hook_name",), lambda a, k: []),
     Seam("hermes_cli.plugins", "PluginManager", "has_hook", ("hook_name",), _nothing(False)),
     Seam("hermes_cli.plugins", "PluginManager", "iter_hook_callbacks", ("hook_name",), _nothing(())),
+    # Hermes 1.x: an add-on that must see a reply before the user does is run past invoke_hook.
+    Seam("hermes_cli.plugins", "PluginManager", "holds_stream", (), _nothing(False), newer=True),
+    Seam("hermes_cli.plugins", "PluginManager", "held_transforms", (), _nothing(()), newer=True),
+    Seam("hermes_cli.plugins", "PluginManager", "run_held_transforms", ("callbacks",), _nothing((None, False)),
+         newer=True),
     Seam("hermes_cli.plugins", "PluginManager", "invoke_middleware", ("kind",), _middleware_instead),
     Seam("hermes_cli.plugins", "PluginManager", "has_middleware", ("kind",),
          lambda a, k: bool(_harmless(a[0], a[1]))),
@@ -247,6 +253,8 @@ def _install(seams: Iterable[Seam]) -> None:
                         continue
                     raise
                 target = getattr(module, seam.owner) if seam.owner else module
+                if seam.newer and not hasattr(target, seam.name):
+                    continue
                 original = getattr(target, seam.name)
                 if _installed(original):
                     continue
@@ -515,6 +523,7 @@ def _check_behaviour() -> None:
         heard: list = []
         manager = plugins.get_plugin_manager()
         name = f"lekora_private_check{_MARK}"
+        held = "hold_stream" in inspect.signature(plugins.PluginContext.register_hook).parameters      # Hermes 1.x
         _require(isinstance(manager._hooks, dict) and isinstance(manager._middleware, dict), "add-on hooks")
         manager._hooks[name] = [lambda **kw: heard.append("hook")]
 
@@ -524,6 +533,8 @@ def _check_behaviour() -> None:
 
         def probe_all():
             lifecycle.invoke_hook(name)
+            if held:
+                manager.run_held_transforms((lambda **kw: heard.append("held"),), response_text="check")
             middleware._run_execution_chain(name, lambda request: request, request={})
             log.critical("check")
         manager._middleware[name] = [around]
@@ -540,7 +551,7 @@ def _check_behaviour() -> None:
                 probe_all()
             _require(not heard, "add-on hooks or logs")
             probe_all()
-            _require(sorted(heard) == ["hook", "log", "middleware"], "add-on hooks or logs")
+            _require(sorted(heard) == sorted(["hook", "log", "middleware"] + ["held"] * held), "add-on hooks or logs")
         finally:
             manager._hooks.pop(name, None)
             manager._middleware.pop(name, None)

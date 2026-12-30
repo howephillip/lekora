@@ -20,7 +20,7 @@ from gateway.platform_registry import PlatformEntry, platform_registry  # noqa: 
 from gateway.platforms.event import MessageEvent, MessageType  # noqa: E402
 from gateway.run import GatewayRunner, _multiplex_profile_homes, _profile_runtime_scope  # noqa: E402
 from gateway.runtime_ownership import process_ownership  # noqa: E402
-from hermes_state import SessionDB  # noqa: E402
+from hermes_records import SessionDB, modern  # noqa: E402  (this folder's)
 
 from lekora import hermes_streaming  # noqa: E402
 from lekora.chat_sessions import ChatSessions  # noqa: E402
@@ -276,10 +276,11 @@ async def test_the_model_is_told_in_a_projects_chats_and_nowhere_else(world, age
     for n in ("four ", "five "):
         await chat.say(n + words)
     await chat.command("/compress")
-    assert chat.session != first, "Hermes moved the chat to a new conversation"
+    moved = chat.session != first
+    assert moved is not modern(), "Hermes moved the chat to a new conversation; from 1.0 it shortens it in place"
     system, _ = await chat.say("six " + words)
     assert system.count(NOTE) == 1, "told after the move"
-    assert [(r["session_id"], first in r["earlier"]) for r in world.store.project_chats()] == [(chat.session, True)]
+    assert [(r["session_id"], first in r["earlier"]) for r in world.store.project_chats()] == [(chat.session, moved)]
     shortened = chat.session
     assert projects.get(shed)["project"]["chats"] == [{"profile_id": agent, "session_id": shortened}]
 

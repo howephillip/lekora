@@ -27,8 +27,7 @@ from gateway.run import GatewayRunner, _multiplex_profile_homes  # noqa: E402
 from gateway.runtime_ownership import process_ownership  # noqa: E402
 from gateway.session_authorities import authority_for_home  # noqa: E402
 from gateway.session_controls import AuthorityConnection  # noqa: E402
-from hermes_state import SessionDB  # noqa: E402
-from hermes_state_runtime import list_session_admissions  # noqa: E402
+from hermes_records import SessionDB, admissions, modern, records_of  # noqa: E402  (this folder's)
 
 from lekora.hermes_adapter import PLATFORM_NAME, LekoraAdapter  # noqa: E402
 from lekora.hermes_lanes import HermesLanes  # noqa: E402
@@ -260,10 +259,10 @@ class World:
         return Desktop(self, agent)
 
     def row(self, session_id, agent="default"):
-        return self.authority(agent).db.get_session(session_id)
+        return records_of(self.authority(agent)).get_session(session_id)
 
     def waiting(self, session_id, agent="default"):
-        return [r["status"] for r in list_session_admissions(self.authority(agent).db, session_id=session_id)]
+        return [r["status"] for r in admissions(records_of(self.authority(agent)), session_id)]
 
 
 class Desktop:
@@ -397,7 +396,8 @@ async def test_after_a_restart_the_desktop_app_opens_a_moved_chat_once_claimed(w
     await desk.connection.close()
     opened = await world.chats.open("default", sid)
     await world.restart()
-    assert "refused" in await world.desktop().call("session.resume", session_id=sid)
+    # From 1.0 Hermes opens it by itself.
+    assert ("refused" in await world.desktop().call("session.resume", session_id=sid)) is not modern()
 
     assert await world.lanes.claim(opened.key) is True
     desk = world.desktop()
@@ -422,7 +422,7 @@ async def test_a_new_chat_leaves_no_empty_conversation_behind_when_one_is_opened
     desk = world.desktop()
     sid = await desk.new("tidy", "words")
     await world.chats.open("default", sid)
-    empty = world.authority().db._read_all("SELECT id FROM sessions WHERE message_count = 0", ())
+    empty = records_of(world.authority())._read_all("SELECT id FROM sessions WHERE message_count = 0", ())
     assert list(empty) == []
 
 
@@ -469,7 +469,7 @@ async def test_a_conversation_that_is_working_is_not_moved(world):
     live = world.authority().sessions[sid]
     await until(lambda: live.task is None or live.task.done())
 
-    db = world.authority().db  # a terminal running a turn in it holds Hermes' turn lease
+    db = records_of(world.authority())  # a terminal running a turn in it holds Hermes' turn lease
     assert db.try_acquire_session_turn_lease(sid, f"pid={os.getppid()}:turn=terminal", ttl_seconds=60)
     with pytest.raises(LiveChatError):
         await world.lanes.bind(chat, sid)
@@ -548,6 +548,10 @@ async def stick(world, name):
     await desk.connection.close()
     await world.send("default", f"/resume {sid} --all", claim=False)
     assert world.lanes.current("default") == sid
+    if modern():  # fixed in Hermes 1.x
+        for text in ("first try", "second try"):
+            assert (await world.send("default", text, claim=False))[-1] == text
+        return sid
     assert await world.send("default", "first try", claim=False) is None, "Hermes' bug"
     assert any(PAUSED in text for text in world.got("default"))
     assert await world.send("default", "second try", claim=False) is None
@@ -591,9 +595,12 @@ async def test_a_message_queued_by_another_app_does_not_block_the_chat(world):
     world.runner.session_store.switch_session(theirs, sid)
     world.runner._evict_cached_agent(theirs)
     await world.from_telegram("taking it back")
-    assert world.waiting(sid) == ["queued"] and any(PAUSED in text for text in world.telegrams)
-
-    assert await world.send(chat, "still mine") == ["mine", "still mine"]
+    if modern():  # Hermes lets the conversation move: nothing is queued for good
+        assert world.waiting(sid) == [] and world.history()[-1] == "taking it back"
+        assert (await world.send(chat, "still mine"))[-1] == "still mine"
+    else:
+        assert world.waiting(sid) == ["queued"] and any(PAUSED in text for text in world.telegrams)
+        assert await world.send(chat, "still mine") == ["mine", "still mine"]
     assert world.waiting(sid) == []
     assert world.runner.session_store.lookup_by_session_key(theirs) is None
 

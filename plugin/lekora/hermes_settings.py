@@ -146,9 +146,10 @@ def _session_row(runner: Any, key: str, profile_home: Path) -> Optional[dict]:
     session_id = getattr(entry, "session_id", None)
     if not session_id:
         return None
-    from gateway.run import _gateway_session_db_inner, _profile_runtime_scope
+    from gateway.run import _profile_runtime_scope
+    from .hermes_store import records_of
     with _profile_runtime_scope(Path(profile_home), hydrate_secrets=False):
-        db = _gateway_session_db_inner(runner)
+        db = records_of(runner)
         row = db.get_session(session_id) if db is not None else None
     if not row:
         return None

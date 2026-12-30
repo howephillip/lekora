@@ -42,10 +42,13 @@ def read_usage(home: Path, since: float) -> dict:
     path = Path(home) / "state.db"
     if not path.is_file():
         return {}
-    from hermes_state import SessionDB
-    db = SessionDB(db_path=path, read_only=True)
+    from .hermes_store import open_records
+    db = open_records(Path(home))
     try:
-        out: dict[str, list] = {"main": _rows(db, MAIN_SQL, (since,))}
+        try:
+            out: dict[str, list] = {"main": _rows(db, MAIN_SQL, (since,))}
+        except AttributeError:  # Hermes no longer lets the query through: its public reads
+            return db.usage(since)
         for name, sql in (("background", BACKGROUND_SQL), ("models", MODELS_SQL)):
             try:
                 out[name] = _rows(db, sql, (since,))
@@ -81,7 +84,10 @@ def _snapshot(snapshot: Any) -> Optional[dict]:
 
 def _fetch(provider: str) -> Optional[dict]:
     if provider == "nous":
-        from agent.account_usage import _fetch_portal_account, _nous_logged_in, build_nous_credits_snapshot
+        try:
+            from agent.account_usage_nous import _fetch_portal_account, _nous_logged_in, build_nous_credits_snapshot
+        except ImportError:  # before Hermes 1.0
+            from agent.account_usage import _fetch_portal_account, _nous_logged_in, build_nous_credits_snapshot
         return _snapshot(build_nous_credits_snapshot(_fetch_portal_account(10.0))) if _nous_logged_in() else None
     from agent.account_usage import fetch_account_usage
     return _snapshot(fetch_account_usage(provider, read_only=True))

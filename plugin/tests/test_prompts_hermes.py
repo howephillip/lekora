@@ -14,26 +14,30 @@ import pytest
 # its own, started with a throwaway HERMES_HOME (docs/HANDOFF.md).
 if os.environ.get("LEKORA_TEST_ALONE") != "1":
     pytest.skip("needs a process of its own (LEKORA_TEST_ALONE=1 and a throwaway HERMES_HOME)", allow_module_level=True)
-pytest.importorskip("tools.approval_gateway_wait")
+try:
+    from approval.gateway_wait import _await_gateway_decision
+except ImportError:  # before Hermes 1.0
+    _await_gateway_decision = pytest.importorskip("tools.approval_gateway_wait")._await_gateway_decision
 os.environ["HERMES_DISABLE_LAZY_INSTALLS"] = "1"
 
 from gateway import run_turn_runner  # noqa: E402
+from gateway.platforms import base_exec_approval  # noqa: E402
 from gateway.platforms.base_exec_approval import ea_default_reason_text  # noqa: E402
 from gateway.run import _redact_approval_command  # noqa: E402
 from tools import approval  # noqa: E402
-from tools.approval_gateway_wait import _await_gateway_decision  # noqa: E402
 
 from lekora.hermes_adapter import LekoraAdapter, _approvals_have_ids, _hermes_resolvers  # noqa: E402
 from lekora.prompts import Prompts  # noqa: E402
 
 SESSION = "lekora-test-session"
+NAMES_ITS_REQUEST = hasattr(base_exec_approval, "with_approval_kind")  # Hermes 1.x
 
 
 class Phone:
     """The gateway side Prompts writes to."""
 
     def __init__(self):
-        self.cards, self.chats = [], []
+        self.cards, self.chats, self.texts = [], [], []
         self.store = SimpleNamespace(
             events_for_chat=lambda chat: [SimpleNamespace(payload={"card": c})
                                           for c, asked_in in zip(self.cards, self.chats) if asked_in == chat],
@@ -41,6 +45,7 @@ class Phone:
 
     async def publish_card(self, chat_id, role, text, card):
         self.cards.append(card)
+        self.texts.append(text)
         self.chats.append(chat_id)
         return len(self.cards) - 1
 
@@ -60,14 +65,21 @@ def world(tmp_path, monkeypatch):
     adapter._service = SimpleNamespace(prompts=prompts)
     decided, threads = {}, []
 
-    async def ask(command, description="recursive delete"):
+    async def ask(command, description="recursive delete", kind=None):
         """An agent's thread asks as Hermes does, and blocks until it's answered."""
         loop, shown = asyncio.get_running_loop(), asyncio.Event()
 
         def notify(data):  # what TurnRunner._render_approval_sync hands the adapter
-            sent = asyncio.run_coroutine_threadsafe(adapter.send_exec_approval(
-                chat_id="bruce", command=_redact_approval_command(data["command"]), session_key=SESSION,
-                description=data.get("description") or ea_default_reason_text(), smart_denied=data.get("smart_denied", False)), loop).result(10)
+            words, more = _redact_approval_command(data["command"]), {}
+            if NAMES_ITS_REQUEST:
+                more = {"request_id": data.get("request_id")}
+                words = data["description"] if kind else words
+            sending = adapter.send_exec_approval(
+                chat_id="bruce", command=words, session_key=SESSION, **more,
+                description=data.get("description") or ea_default_reason_text(), smart_denied=data.get("smart_denied", False))
+            if kind:
+                sending = base_exec_approval.with_approval_kind(kind, sending)
+            sent = asyncio.run_coroutine_threadsafe(sending, loop).result(10)
             assert sent.success, sent.error
             loop.call_soon_threadsafe(shown.set)
 
@@ -100,7 +112,8 @@ def test_hermes_still_has_what_lekora_uses():
     assert _approvals_have_ids()
     asks = inspect.getsource(run_turn_runner)
     assert "_redact_approval_command(approval_data.get(\"command\", \"\"))" in asks, "how the card's command is made"
-    assert "approval_data.get(\"description\") or ea_default_reason_text()" in asks
+    assert "approval_data.get(\"description\") or ea_default_reason_text()" in asks \
+        or "_redact_approval_command(approval_data.get(\"description\")) or ea_default_reason_text()" in asks  # 1.x
 
 
 async def test_the_newer_one_allowed_first_then_the_older_denied(world):
@@ -111,6 +124,18 @@ async def test_the_newer_one_allowed_first_then_the_older_denied(world):
     assert "rm -rf ./a" not in world.decided and world.phone.card("rm -rf ./a")["status"] == "pending"
     assert await world.respond("rm -rf ./a", "deny") == "denied"
     assert await world.decision("rm -rf ./a") == "deny"
+
+
+async def test_a_card_whose_words_hermes_changed_still_finds_its_request(world):
+    """Hermes 1.x adds why it asks, and shows a schedule's own words instead of a command: it says which one it is."""
+    if not NAMES_ITS_REQUEST:
+        pytest.skip("this Hermes doesn't say which request a card is about")
+    await world.ask("rm -rf ./a")
+    await world.ask("<cronjob_manage> daily", description="Every day at 9: tidy up", kind="schedule")
+    card = world.phone.cards[-1]
+    assert card["command"] == "Every day at 9: tidy up" and world.phone.texts[-1].startswith("Wants to schedule: ")
+    assert await world.respond(card["command"], "once") == "allowed_once"  # the older one still waits
+    assert await world.decision("<cronjob_manage> daily") == "once" and "rm -rf ./a" not in world.decided
 
 
 async def test_one_that_is_gone_never_answers_the_other(world):

@@ -8,6 +8,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lekora.store import Store  # noqa: E402
 
+try:  # Hermes 1.x keeps some old module names importable, once its own start has turned that on
+    from hermes_agent.compat import install
+    install()
+except ImportError:
+    pass
+
 
 class FakeClock:
     def __init__(self) -> None:

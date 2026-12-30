@@ -56,10 +56,16 @@ def _problem(reason: str) -> bool:
 
 
 def install(runner: Any) -> bool:
-    """Wrap the running gateway's streaming config. Safe to call repeatedly."""
+    """Wrap the running gateway's streaming config, and those Hermes 1.x keeps for each other agent (loaded after
+    Lekora starts, and again when they change). Safe to call repeatedly: it's called before every message."""
     config = getattr(runner, "config", None)
     if config is None:
         return _problem("the Hermes gateway is not available to the plugin")
+    others = getattr(runner, "_profile_configs", None)
+    return all([_wrap(each) for each in (config, *(others.values() if isinstance(others, dict) else ()))])
+
+
+def _wrap(config: Any) -> bool:
     current = getattr(config, "streaming", None)
     if current is None:
         try:

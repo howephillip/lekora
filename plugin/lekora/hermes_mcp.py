@@ -65,7 +65,10 @@ class HermesMcp:
         return set()  # servers other plugins provide aren't in the agent's config, so aren't listed
 
     def catalog(self) -> list[dict]:
-        from hermes_cli.mcp_catalog import list_catalog
+        try:
+            from hermes_cli.mcp_catalog import list_catalog
+        except ImportError:  # Hermes 1.x has no list of its own any more
+            return []
         out = []
         for e in list_catalog():
             auth = e.auth
@@ -92,7 +95,10 @@ class HermesMcp:
     # ---- changing -----------------------------------------------------------
 
     def install_catalog(self, profile_id: str, name: str, values: dict[str, str]) -> None:
-        from hermes_cli.mcp_catalog import get_entry, install_entry
+        try:
+            from hermes_cli.mcp_catalog import get_entry, install_entry
+        except ImportError:  # Hermes 1.x has no list of its own any more
+            raise McpError("UNKNOWN_SERVER", "Hermes' catalog doesn't have that server") from None
         entry = get_entry(name)
         if entry is None:
             raise McpError("UNKNOWN_SERVER", "Hermes' catalog doesn't have that server")
@@ -154,14 +160,18 @@ class HermesMcp:
     def start_sign_in(self, profile_id: str, name: str, redirect_uri: str) -> _Flow:
         from hermes_cli.mcp_config import _get_mcp_servers
         from tools.connectors.mcp_oauth import run_worker
-        from tools.mcp_dashboard_oauth import DashboardOAuthFlow
+        try:
+            from tools.mcp.auth.flows import DashboardOAuthFlow
+        except ImportError:  # before Hermes 1.0
+            from tools.mcp_dashboard_oauth import DashboardOAuthFlow
         home = str(self._home_of(profile_id))
         with self._in(profile_id):
             config = dict((_get_mcp_servers() or {}).get(name) or {})
         if not config:
             raise McpError("UNKNOWN_SERVER", "That server isn't there any more")
-        flow = DashboardOAuthFlow(flow_id=secrets.token_urlsafe(12), server_name=name, profile=profile_id,
-                                  hermes_home=home, redirect_uri=redirect_uri, reconnect_live=True)
+        known = {"profile": profile_id} if "profile" in DashboardOAuthFlow.__dataclass_fields__ else {}  # until 1.0
+        flow = DashboardOAuthFlow(flow_id=secrets.token_urlsafe(12), server_name=name, hermes_home=home,
+                                  redirect_uri=redirect_uri, reconnect_live=True, **known)
         threading.Thread(target=run_worker, args=(home, name, config, True), kwargs={"flow": flow},
                          name=f"lekora-mcp-signin-{name}", daemon=True).start()
         return _Flow(flow)

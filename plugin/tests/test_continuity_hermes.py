@@ -54,7 +54,7 @@ def lekora_platform():
 
 def seed(home):
     """Conversations as Hermes itself writes them."""
-    from hermes_state import SessionDB
+    from hermes_records import SessionDB
     db = SessionDB(db_path=home / "state.db")
     now = time.time()
     db.create_session("s_desk", source="desktop")
@@ -161,7 +161,7 @@ def test_the_admin_setting_is_read_back_by_hermes_as_admin(tmp_path, monkeypatch
 
 
 def test_hermes_resume_check_allows_a_desktop_chat_once_admin(tmp_path, monkeypatch):
-    from hermes_state import AsyncSessionDB, SessionDB
+    from hermes_records import SessionDB, modern
     from gateway.config import load_gateway_config
     from gateway.slash_commands_session import GatewaySessionCommandsMixin
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -179,7 +179,12 @@ def test_hermes_resume_check_allows_a_desktop_chat_once_admin(tmp_path, monkeypa
         r = Runner()
         r.config = load_gateway_config()
         r.session_store = Store()
-        r._session_db = AsyncSessionDB(SessionDB(db_path=tmp_path / "state.db"))
+        db = SessionDB(db_path=tmp_path / "state.db")
+        if modern():
+            r.persistence = db._store
+        else:
+            from hermes_state import AsyncSessionDB
+            r._session_db = AsyncSessionDB(db)
         return r
 
     async def allowed(r, target):
@@ -237,7 +242,7 @@ def test_chat_sessions_over_hermes_records(tmp_path, monkeypatch):
 
 def test_a_continued_chat_keeps_its_history_over_hermes_records(tmp_path, monkeypatch):
     """Continue Here (owner, 2026-12-24): Hermes' own switch makes the conversation Lekora's."""
-    from hermes_state import SessionDB
+    from hermes_records import SessionDB
     from lekora.store import Store
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     seed(tmp_path)
@@ -263,7 +268,7 @@ def test_a_continued_chat_keeps_its_history_over_hermes_records(tmp_path, monkey
 def test_messages_saved_again_by_hermes_own_shortening_stay_lekoras(tmp_path, monkeypatch):
     """Owner, 2026-12-26: Hermes' own in-place compaction saves the recent messages again, without the
     platform's message id. They're still Lekora's, and known by the message they repeat."""
-    from hermes_state import SessionDB
+    from hermes_records import SessionDB
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     seed(tmp_path)
     db = SessionDB(db_path=tmp_path / "state.db")
@@ -291,7 +296,7 @@ def test_hermes_own_delete_removes_a_chat_and_refuses_one_with_a_turn_running(tm
     plugin's records; a conversation an active turn lease holds is refused and survives."""
     import sqlite3
 
-    from hermes_state import SessionDB
+    from hermes_records import SessionDB
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     seed(tmp_path)
     tidied = []
@@ -342,7 +347,7 @@ def test_most_messages_and_highest_cost_over_hermes_records(tmp_path, monkeypatc
 def test_a_chat_closed_later_is_not_missed_between_two_pages(tmp_path, monkeypatch):
     """Hermes lists by the last message; a chat closed long after its last one used to be dropped at a page's end."""
     import sqlite3
-    from hermes_state import SessionDB
+    from hermes_records import SessionDB
     from lekora.store import Store
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     now = time.time()
@@ -378,7 +383,7 @@ def test_hermes_own_rename_with_its_rules(tmp_path, monkeypatch):
     """Hermes' own title setter (its /title's) through the plugin: a user title the desktop app and
     every list show, never overwritten by Hermes' automatic titles; its length and uniqueness rules
     turned into plain sentences; a name of only invisible characters refused, nothing cleared."""
-    from hermes_state import SessionDB
+    from hermes_records import SessionDB
     from lekora.chat_sessions import ChatError
     from lekora.store import Store
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -421,7 +426,7 @@ def test_hermes_own_rename_with_its_rules(tmp_path, monkeypatch):
 
 def test_rename_goes_through_the_gateways_own_session_store(tmp_path, monkeypatch):
     """Inside the running Hermes the rename uses the gateway's own SessionDB for the agent (one writer)."""
-    from hermes_state import SessionDB
+    from hermes_records import SessionDB
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     seed(tmp_path)
     owner = SessionDB(db_path=tmp_path / "state.db")
@@ -439,7 +444,7 @@ def test_an_agents_other_chats_and_one_opened_from_another_app(tmp_path, monkeyp
     group's aren't, and a desktop one that Hermes' switch_session moved to a chat still says where it began."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     seed(tmp_path)
-    from hermes_state import SessionDB
+    from hermes_records import SessionDB
     main = "agent:main:lekora:dm:default"
     other, group = f"{main}.c-{'a' * 32}", "agent:main:lekora:dm:g.x.default"
     db = SessionDB(db_path=tmp_path / "state.db")

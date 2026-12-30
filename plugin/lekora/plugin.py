@@ -35,12 +35,12 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-# Hermes releases this plugin is known to work with (inclusive min, exclusive max).
+# The oldest Hermes this works with. No newest one: refusing to start on a Hermes that came out later locks
+# every new user out (2026-12-30). What a newer Hermes changed is switched off or handled piece by piece.
 MIN_HERMES = (0, 22, 0)
-MAX_HERMES_EXCLUSIVE = (1, 0, 0)
 
 class UnsupportedHermesVersion(RuntimeError):
-    """Raised at startup when the running Hermes is outside the supported range."""
+    """Raised at startup when the running Hermes is too old."""
 
 
 def _parse_version(text: str) -> Optional[tuple[int, int, int]]:
@@ -51,15 +51,13 @@ def _parse_version(text: str) -> Optional[tuple[int, int, int]]:
 
 
 def check_hermes_version(version: Optional[str]) -> None:
-    """Raise UnsupportedHermesVersion with plain-language guidance if out of range."""
+    """Raise UnsupportedHermesVersion with plain-language guidance if it's too old."""
     parsed = _parse_version(version or "")
-    lo = ".".join(map(str, MIN_HERMES))
-    hi = ".".join(map(str, MAX_HERMES_EXCLUSIVE))
-    if parsed is None or not (MIN_HERMES <= parsed < MAX_HERMES_EXCLUSIVE):
+    if parsed is None or parsed < MIN_HERMES:
         raise UnsupportedHermesVersion(
-            f"Lekora {__version__} works with Hermes {lo} up to (not including) {hi}, "
+            f"Lekora {__version__} needs Hermes {'.'.join(map(str, MIN_HERMES))} or newer, "
             f"but this Hermes reports version {version or 'unknown'}. "
-            "Update Hermes or Lekora, then restart. Lekora has not started."
+            "Update Hermes, then restart it. Lekora has not started."
         )
 
 

@@ -308,10 +308,13 @@ async def test_lekora_hands_it_to_the_gateway(tmp_path, fake_hermes_root):
         await svc.stop()
 
 
-async def test_now_leaves_hermes_up_when_its_helper_wont_start():
+@pytest.mark.parametrize("says", ["raises", "false"])  # Hermes 1.x answers False
+async def test_now_leaves_hermes_up_when_its_helper_wont_start(says):
     runner = Runner(working=1)
 
     async def broken():
+        if says == "false":
+            return False
         raise OSError("no helper")
 
     runner._launch_detached_restart_command = broken

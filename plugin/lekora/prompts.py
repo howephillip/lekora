@@ -247,8 +247,10 @@ class Prompts:
     # ---- Hermes asks -----------------------------------------------------------------
 
     async def ask_approval(self, chat_id: str, session_key: str, command: str, description: str,
-                           choices: list[str], smart_denied: bool = False) -> str:
-        """Show an approval card; returns the message id to hand back to Hermes."""
+                           choices: list[str], smart_denied: bool = False, request_id: Optional[str] = None,
+                           about: str = "command") -> str:
+        """Show an approval card; returns the message id to hand back to Hermes. ``request_id``: which of Hermes'
+        waiting approvals it's about, when Hermes says (1.x)."""
         allowed = [c for c in choices if c in APPROVAL_CHOICES] or ["once", "deny"]
         card: dict[str, Any] = {
             "kind": "approval", "id": "c_" + uuid.uuid4().hex[:10], "status": "pending",
@@ -258,9 +260,11 @@ class Prompts:
         timeout = self._safe(self.resolvers.approval_timeout)
         if timeout:
             card["expires_at"] = _iso(self._clock() + timedelta(seconds=int(timeout)))
-        text = "Wants to run: " + _one_line(command)
+        asks = {"schedule": "Wants to schedule: ", "schedule_batch": "Wants to schedule: ",
+                "schedule_edit": "Wants to change a schedule: "}.get(about, "Wants to run: ")
+        text = asks + _one_line(command)
         # Which of Hermes' waiting approvals this card is about, so its answer can't go to another.
-        request_id = self._safe(lambda: self.resolvers.approval_request(
+        request_id = request_id or self._safe(lambda: self.resolvers.approval_request(
             session_key, card["command"], card["description"], card["smart_denied"], frozenset(self._request_ids)))
         if request_id:
             self._request_ids.add(request_id)

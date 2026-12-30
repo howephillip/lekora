@@ -21,7 +21,12 @@ from agent.vault_backends import unlock  # noqa: E402
 from agent.vault_store import VaultStore  # noqa: E402
 from gateway.session_context import clear_session_vars, set_session_vars  # noqa: E402
 from hermes_constants import get_hermes_home, hermes_home_key  # noqa: E402
-from tools import browser_tool, browser_tool_session, browser_vault_tool  # noqa: E402
+from tools import browser_vault_tool  # noqa: E402
+try:
+    from tools import browser_tool, browser_tool_session  # noqa: E402
+except ImportError:  # Hermes 1.x drives the browser itself
+    browser_tool_session = None
+    from browser import session as browser_tool  # noqa: E402
 from tools.daemon_pool import DaemonThreadPoolExecutor  # noqa: E402
 from tools.interrupt import set_interrupt  # noqa: E402
 from tools.thread_context import propagate_context_to_thread  # noqa: E402
@@ -159,8 +164,9 @@ async def test_the_sign_in_page_stays_open_while_the_card_waits(rig, root, monke
         sent.append((task_id, command, list(args), str(get_hermes_home())))
         return "auto", {"success": True, "data": {"cdpUrl": "ws://127.0.0.1:1/devtools/browser/x"}}
 
-    monkeypatch.setattr(browser_tool_session, "_browser_command_preflight", lambda: {"browser_cmd": "not-run"})
-    monkeypatch.setattr(browser_tool_session, "_dispatch_browser_command", dispatch)
+    if browser_tool_session is not None:
+        monkeypatch.setattr(browser_tool_session, "_browser_command_preflight", lambda: {"browser_cmd": "not-run"})
+        monkeypatch.setattr(browser_tool_session, "_dispatch_browser_command", dispatch)
     monkeypatch.setattr(hermes_logins, "KEEP_OPEN_EVERY", 0.05)
     open_now = {key: {"session_name": f"h_{key}", "features": {}, "cdp_url": None, "home_key": home}
                 for key, home in (("mine", hermes_home_key()), ("theirs", "/another/agent"))}
@@ -172,7 +178,7 @@ async def test_the_sign_in_page_stays_open_while_the_card_waits(rig, root, monke
     tool = turn(rig, save_login)
     shown = await card(rig)
     await asyncio.sleep(0.4)
-    assert len(sent) >= 2 and set((t, c, tuple(a), h) for t, c, a, h in sent) == {("mine", "get", ("cdp-url",), str(root))}
+    assert browser_tool_session is None or len(sent) >= 2 and set((t, c, tuple(a), h) for t, c, a, h in sent) == {("mine", "get", ("cdp-url",), str(root))}
     assert browser_tool._session_last_activity["mine"] > 1.0 and browser_tool._session_last_activity["theirs"] == 1.0
     assert browser_tool._active_sessions == open_now  # nothing started, nothing replaced
     await rig.prompts.respond("default", {"card_id": shown["id"], "choice": "not_now"})

@@ -35,7 +35,11 @@ def test_the_hooks_lekora_uses_are_hermes_hooks():
 
 
 def test_hermes_still_sends_what_the_hooks_read():
-    from tools import delegate_tool, delegate_tool_results, kanban_tools
+    from tools import delegate_tool, kanban_tools
+    try:
+        from agent.subagents import results as delegate_tool_results
+    except ImportError:  # before Hermes 1.0
+        from tools import delegate_tool_results
     start = inspect.getsource(delegate_tool)
     for kw in ("parent_turn_id", "parent_subagent_id", "child_session_id", "child_subagent_id", "child_goal"):
         assert kw + "=" in start

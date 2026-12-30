@@ -37,11 +37,15 @@ class HermesLive:
         from gateway.run import _profile_runtime_scope
         from tools import voice_live
         with _profile_runtime_scope(Path(self._home_of(profile_id)), hydrate_secrets=True):
-            status = voice_live.resolve_gpt_live_status()
-            if not status.get("available"):
+            if hasattr(voice_live, "resolve_gpt_live_status"):  # before Hermes 1.0
+                ready = voice_live.resolve_gpt_live_status().get("available")
+                key, base = voice_live._resolve_credentials(voice_live._live_section()) if ready else ("", "")
+            else:  # of the ways Hermes 1.x can pay for a call, an OpenAI key is the one that works from here
+                found = voice_live._api_key(voice_live._live_section())
+                key, base = (found.bearer, found.base_url) if found else ("", "")
+            if not key:
                 # Shown beside GPT-Live in the call's menu, and when a call can't start (the setting: docs/live-calls.md).
                 raise LiveError("NO_KEY", "Needs an OpenAI key for this agent on your Hermes instance")
-            key, base = voice_live._resolve_credentials(voice_live._live_section())
             session = voice_live.build_session_config(history or None)
         name = self._agent_name(profile_id)
         session["instructions"] = (f"{session.get('instructions', '')}\n\nYou are the voice of {name}, the user's own "

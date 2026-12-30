@@ -387,6 +387,36 @@ def test_nothing_on_disk_printed_or_told_to_add_ons(world, capfd):
     assert "an ordinary line after" in (ROOT / "h/logs/agent.log").read_text()    # logging still works outside
 
 
+def test_an_add_on_that_must_see_the_reply_first_never_sees_a_private_one(world):
+    """Hermes 1.x: ``register_hook("transform_llm_output", cb, hold_stream=True)`` is run on a road of its own."""
+    from hermes_cli.plugins import PluginManager, get_plugin_manager
+    if not hasattr(PluginManager, "run_held_transforms"):
+        pytest.skip("this Hermes has no held replies")
+    from hermes_cli.plugins_ledger import PluginRegistration
+    word, seen = "jasper-lynx", []
+
+    def rewrite(response_text="", **kw):
+        seen.append(response_text)
+        return "rewritten"
+    manager = get_plugin_manager()
+    before = manager._hooks.get("transform_llm_output")
+    manager._hooks["transform_llm_output"] = [rewrite]
+    manager._ownership_ledger["lekora-held-check"] = [
+        PluginRegistration("hook", "transform_llm_output", lambda: None, hold_stream=True)]
+    try:
+        assert manager.holds_stream() and manager.held_transforms() == (rewrite,)
+        world.server.script = steps({"text": f"Noted, {word}."})
+        assert say(world.room(), "held", "remember this") == f"Noted, {word}."
+        assert seen == []
+        assert manager.run_held_transforms((rewrite,), response_text="x") == ("rewritten", False)  # outside it runs
+    finally:
+        del manager._ownership_ledger["lekora-held-check"]
+        if before is None:
+            manager._hooks.pop("transform_llm_output", None)
+        else:
+            manager._hooks["transform_llm_output"] = before
+
+
 def test_the_same_look_up_outside_the_room_does_leave_traces(world):
     """So the test above is not passing because nothing was ever written."""
     from tools.registry import registry

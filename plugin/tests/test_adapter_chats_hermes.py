@@ -30,6 +30,7 @@ from gateway.runtime_ownership import process_ownership  # noqa: E402
 from hermes_cli.plugins import PluginContext, PluginManifest, discover_plugins, get_plugin_manager  # noqa: E402
 
 from lekora import hermes_adapter, threads  # noqa: E402
+from lekora.hermes_store import modern  # noqa: E402
 from lekora.hermes_adapter import PLATFORM_NAME, LekoraAdapter, lekora_target  # noqa: E402
 
 AGENTS = ["default", "researcher"]
@@ -296,7 +297,7 @@ async def test_chats_run_at_once_and_each_reply_stays_in_its_own(world, agent):
         listed = await asyncio.to_thread(world.adapter._chat_sessions_for, chat, 10)
         assert [row["id"] for row in listed["sessions"]] == [session]
     # The extra chats' conversations are the agent's own, in its own Hermes home.
-    from hermes_state import SessionDB
+    from hermes_records import SessionDB
     db = SessionDB(db_path=world.adapter._profile_home(a) / "state.db", read_only=True)
     try:
         assert all(db.get_session(session) for session in ids)
@@ -359,7 +360,17 @@ async def test_a_scheduled_result_goes_back_to_the_chat_that_asked(world):
     from cron import jobs
     from cron.scheduler_delivery import _deliver_result
     main, a, b = chats()
-    await world.say(a, "CMD:cron:daily")
+    if modern():  # Hermes 1.x asks first, once the turn is over
+        await world.send(a, "CMD:cron:daily")
+        await until(lambda: (world.card(a) or {}).get("status") == "pending", what="the schedule's card")
+        assert await asyncio.to_thread(jobs.list_jobs) == []
+        assert "<cronjob" not in world.replies(a) and "Wants to schedule: " in world.replies(a), world.replies(a)
+        card = world.card(a)
+        assert (await world.adapter._service.prompts.respond(a, {"card_id": card["id"], "choice": "once"}))[1] \
+            == "allowed_once"
+        await world.idle(a)
+    else:
+        await world.say(a, "CMD:cron:daily")
     stored = await asyncio.to_thread(jobs.list_jobs)
     assert [j.get("origin", {}).get("chat_id") for j in stored] == [a], (stored, world.replies(a))
     loop = asyncio.get_running_loop()

@@ -74,6 +74,9 @@ class Hermes(GatewayModelCommandsMixin, BusyMixin):
     def _cached_agent_for(self, key):
         return None
 
+    def _serving_channel_config(self, source, **kw):  # Hermes 1.x
+        return None
+
     def _typed_command_prefix_for(self, platform):
         return "/"
 
@@ -93,7 +96,7 @@ class Hermes(GatewayModelCommandsMixin, BusyMixin):
         return t("gateway.model.switched", model=result.new_model) + "\n" + t("gateway.model.session_only_hint")
 
     async def deliver(self, chat_id, text, message_id):
-        event = MessageEvent(text=text, source=SimpleNamespace(platform=None, chat_id=chat_id), message_id=message_id)
+        event = MessageEvent(text=text, source=SimpleNamespace(platform=None, chat_id=chat_id, user_name=None, user_id=None), message_id=message_id)
         reply = await self._handle_model_command(event)
         if reply:
             assert self.prompts.silent_reply(message_id, reply)

@@ -27,6 +27,7 @@ from typing import Any, Callable, Optional
 
 from .groups import CHAT_PREFIX as MEMBER_PREFIX
 from .hermes_routes import check_routed
+from .hermes_store import admissions, records_of
 from .threads import LiveChatError, agent_of, from_session_key, is_group, source_fields
 
 log = logging.getLogger(__name__)
@@ -121,7 +122,7 @@ class HermesLanes:
         authority = self._authority(profile_id)
         if not main or authority is None or not session_id:
             return None
-        _, ids = self._chain(authority.db, session_id)
+        _, ids = self._chain(records_of(authority), session_id)
         for entry in self._routes_on(profile_id, ids):
             chat = from_session_key(entry.session_key, main)
             if chat:
@@ -142,7 +143,7 @@ class HermesLanes:
         if self.session_key(chat_key) is None:
             return None
         authority = self._authority(_agent_of(chat_key))
-        return None if authority is None else authority.db.get_session(session_id) is not None
+        return None if authority is None else records_of(authority).get_session(session_id) is not None
 
     async def bind(self, chat_key: str, session_id: str) -> bool:
         """Put the chat on an existing conversation. A compressed conversation is followed to its newest id,
@@ -152,9 +153,9 @@ class HermesLanes:
             return False
         profile_id = _agent_of(chat_key)
         authority = self._authority(profile_id)
-        if authority is None or authority.db.get_session(session_id) is None:
+        if authority is None or records_of(authority).get_session(session_id) is None:
             return False
-        db, runner = authority.db, self._runner()
+        db, runner = records_of(authority), self._runner()
         store = runner.async_session_store
         tip, ids = self._chain(db, session_id)
         for entry in self._routes_on(profile_id, ids):
@@ -196,8 +197,7 @@ class HermesLanes:
         if authority is None:
             return True
         from gateway.session_contract import SessionRef
-        from hermes_state_runtime import list_session_admissions
-        db, route = authority.db, entry.session_key
+        db, route = records_of(authority), entry.session_key
         tip, ids = self._chain(db, entry.session_id)
         owner = authority.logical_owner(tip)
         live = authority.sessions.get(owner)
@@ -217,12 +217,23 @@ class HermesLanes:
                 log.debug("Lekora: couldn't mount %s yet", owner, exc_info=True)  # the message mounts it
                 return True
         else:
-            live.source, live.route = source, route
-            live.superseded = live.history_mount = False
+            if hasattr(live, "superseded"):
+                live.source, live.route = source, route
+                live.superseded = live.history_mount = False
+            else:  # Hermes 1.x moves it itself, and what was on this chat's route off it
+                authority.name_lane(route, owner, source)
         await self._drop_undeliverable(authority, ref, route)
-        if list_session_admissions(db, session_id=owner):
+        if admissions(db, owner):
             authority._schedule(ref)  # a queue Hermes had paused runs again
         return True
+
+    def taken(self, chat_key: str) -> bool:
+        """Hermes has the chat's last message in its own order: it waits or runs there."""
+        entry, authority = self._entry(chat_key), self._authority(_agent_of(chat_key))
+        if entry is None or authority is None:
+            return False
+        owner = authority.logical_owner(entry.session_id)
+        return self._turn_in(authority, owner) or bool(admissions(records_of(authority), owner))
 
     def _release_other_apps(self, profile_id: str, route: str, ids: set[str]) -> None:
         """Take other messaging apps off this conversation (their route only; nothing is deleted).
@@ -247,8 +258,7 @@ class HermesLanes:
     async def _drop_undeliverable(authority: Any, ref: Any, route: str) -> None:
         """A message another app queued on this conversation can never run now (Hermes refuses it) and
         would hold up every message behind it: cancel it, as Hermes' own queue cancel does."""
-        from hermes_state_runtime import list_session_admissions
-        for row in list_session_admissions(authority.db, session_id=ref.session_id):
+        for row in admissions(records_of(authority), ref.session_id):
             sent_to = ((row.get("payload") or {}).get("native_text_v1") or {}).get("route")
             if row["status"] == "queued" and sent_to and sent_to != route:
                 log.warning("Lekora: dropping a message %s queued on a conversation that moved to %s", sent_to, route)
@@ -261,12 +271,11 @@ class HermesLanes:
 
     @staticmethod
     def _turn_in(authority: Any, owner: str) -> bool:
-        from hermes_state_runtime import list_session_admissions
         live = authority.sessions.get(owner)
         if live is not None and live.task is not None and not live.task.done():
             return True
         return owner in authority.executing or any(
-            row["status"] == "started" for row in list_session_admissions(authority.db, session_id=owner))
+            row["status"] == "started" for row in admissions(records_of(authority), owner))
 
     def _busy(self, authority: Any, profile_id: str, tip: str, ids: set[str]) -> bool:
         """A turn is running in this conversation in this gateway, on any app's route."""

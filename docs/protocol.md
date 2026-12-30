@@ -43,6 +43,7 @@ One persistent WebSocket between app and plugin. Messages are JSON envelopes.
 | `keys.*` | 34 |
 | `hermes.*` | 35 |
 | `chat_id`, `chat.open`, `chat.updated` | 37 |
+| `setup.*` | 38 |
 
 A new family gets its section here before any code is written for it.
 
@@ -891,3 +892,26 @@ A live chat as above (envelope `profile_id` and `chat_id` too), sent when a chat
 - One conversation is never on two chats. `chat.resume`, or a typed `/resume`, of a conversation another chat is on: refused (`RESUME_REFUSED`, "That chat is already open. Find it in All Chats.").
 - `chat.delete` of a conversation on another chat: no `/new`; the chat is removed (`chat.updated` `removed`) unless older messages are still in it.
 - `projects.assign` with `session_id: "current"` may carry `chat_id` in `data`: that chat's conversation.
+
+## 38. Setup (spec: `setup-wizard.md`)
+Offered when `hello.ack` carries `setup: true`. Requests go without a `profile_id`; each is answered `<type>.result` or `error` on the asking connection. `setup.key` carries a key and `setup.address` may: nothing of their `data` is logged, stored or repeated.
+
+- **Agent:** `{profile_id, name, state, provider, provider_name, model}`. `state`: `ready` (a model is chosen and Hermes has what its provider needs), `no_key` (a model is chosen, but its provider isn't set up) or `none`. `provider`, `provider_name` and `model` are `""` when unknown. `ready` is not proof: `setup.test` is.
+- **Provider:** `{id, name, how, key_name?, url?, popular, ready}`. `how`: `key` (paste a key), `sign_in` (a code on the provider's page), `address` (a server without a key) or `terminal` (only `hermes model` can). `key_name`: the variable Keys lists it under. `url`: where to get a key, `https` only. `ready`: at least one agent can use it now.
+
+| Request | Answer |
+|---|---|
+| `setup.status` `{}` | `{hermes, plugin, agents: [agent], extras: [{id, on, by}]}`. `hermes`, `plugin`: versions. `id`: `voices`, `live_calls`, `pictures`; `by`: the services that turn it on now, as names |
+| `setup.providers` `{}` | `{providers: [provider]}`, popular first, then by name |
+| `setup.key` `{provider, value, agents}` | `{checked, failed: [profile_id], restart: [profile_id]}`. Tried with the provider first: refused is `SETUP_KEY_REFUSED` and nothing is saved. `checked: false`: the provider couldn't be asked, and it's saved |
+| `setup.sign_in.start` `{provider, agents}` | `{session, code, url, expires_in}` |
+| `setup.sign_in.status` `{session}` | `{state, reason?}`: `waiting`, `done`, `failed` or `expired` |
+| `setup.sign_in.cancel` `{session}` | `{}` |
+| `setup.address` `{address}` | `{address, models: [model]}`: the address as it answered (often with `/v1`) |
+| `setup.models` `{provider, profile_id}` | `{models: [{id, name, recommended}]}`, recommended first |
+| `setup.choose` `{provider, model, agents, address?}` | `{agents: [agent], failed: [{profile_id, reason}]}`. `address` only with the provider whose `how` is `address` |
+| `setup.test` `{profile_id}` | `{ok, seconds, problem?, reason?}`. `problem`: `key`, `credit`, `model`, `busy`, `unreachable` or `other`; `reason`: a plain sentence |
+
+`agents` is a list of `profile_id`s, at least one. `setup.choose` and `setup.key` send `keys.changed` to the other phones when a key changed.
+
+Errors: `SETUP_UNAVAILABLE`, `SETUP_KEY_REFUSED`, `SETUP_UNREACHABLE` (an address or sign-in page didn't answer), `SETUP_SESSION_GONE`, `UNKNOWN_PROVIDER`, `UNKNOWN_MODEL`, `UNKNOWN_PROFILE`, `INVALID_REQUEST`, `SETUP_FAILED`. Reasons are Lekora's own sentences, never Hermes' or the provider's words where those could quote a key.

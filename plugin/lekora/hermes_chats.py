@@ -80,6 +80,8 @@ def _first_copies(db: Any, session_id: str, ids: list[int]) -> dict[int, tuple[i
             if "no such column" not in str(exc).lower():
                 raise
             rows = db._read_all(query.format(same=""), params)  # an older Hermes: role and time
+        except AttributeError:  # no such read here: copies can't be told apart
+            return {}
         for copy_id, first_id, platform_id, meta in rows:
             first, gateway = found.get(int(copy_id), (int(first_id), False))
             through = bool(platform_id) or '"gateway_input_owner"' in str(meta or "")
@@ -172,8 +174,8 @@ class HermesRecords:
                 return cached[1]
         if not path.is_file():
             return None
-        from hermes_state import SessionDB
-        db = SessionDB(db_path=path, read_only=True)
+        from .hermes_store import open_records
+        db = open_records(path.parent)
         with self._lock:
             self._dbs[profile_id] = (path, db)
         return db
@@ -297,8 +299,13 @@ class HermesRecords:
                 return []
             ids = [int(h["id"]) for h in hits]
             marks = ",".join("?" for _ in ids)
-            rows = {r[0]: (r[1], r[2]) for r in db._read_all(
-                f"SELECT id, content, display_kind FROM messages WHERE id IN ({marks})", ids)}
+            try:
+                rows = {r[0]: (r[1], r[2]) for r in db._read_all(
+                    f"SELECT id, content, display_kind FROM messages WHERE id IN ({marks})", ids)}
+            except AttributeError:  # no such read here: Hermes' public one, a conversation at a time
+                rows = {m["id"]: (m.get("content"), m.get("display_kind"))
+                        for sid in dict.fromkeys(h["session_id"] for h in hits)
+                        for m in db.get_messages(sid, include_compacted=True)}
             found: dict[str, str] = {}
             for hit in hits:
                 content, kind = rows.get(int(hit["id"]), (None, None))
@@ -338,7 +345,10 @@ class HermesRecords:
 
     def tail(self, profile_id: str, session_id: str) -> int:
         def work(db: Any) -> int:
-            row = db._read_one("SELECT MAX(id) FROM messages WHERE session_id = ?", (session_id,))
+            try:
+                row = db._read_one("SELECT MAX(id) FROM messages WHERE session_id = ?", (session_id,))
+            except AttributeError:  # no such read here: Hermes' public one
+                row = (max((m["id"] for m in db.get_messages(session_id)), default=0),)
             return int(row[0] or 0) if row else 0
         return self._read(profile_id, work, 0)
 
@@ -467,11 +477,13 @@ class HermesRecords:
             db = owned
         else:
             try:  # Hermes' shared store for that file (one writer per process), as its dashboard opens it
+                from .hermes_store import modern, open_records
+                if modern():  # the storage interface shares it by itself; ``hermes_state_registry`` goes in 1.3
+                    raise ImportError
                 from hermes_state_registry import acquire, release_or_close
                 db, release = acquire(home / "state.db"), release_or_close
-            except ImportError:  # an older Hermes
-                from hermes_state import SessionDB
-                db = SessionDB(db_path=home / "state.db")
+            except ImportError:
+                db = open_records(home, read_only=False)
                 release = lambda opened: opened.close()  # noqa: E731
         try:
             yield db
@@ -525,18 +537,14 @@ def hermes_rename(db: Any, session_id: str, title: str) -> tuple[str, Optional[s
 def hermes_delete(db: Any, session_id: str, sessions_dir: Optional[Path]) -> str:
     """Hermes' own delete, as its dashboard calls it: "deleted", "active" (a turn holds the
     conversation: Hermes refused) or "missing"."""
-    try:
-        from hermes_state_errors import SessionActiveWriteGuardError
-    except Exception:  # an older Hermes
-        class SessionActiveWriteGuardError(Exception):  # type: ignore[no-redef]
-            pass
+    from .hermes_store import write_guard_error
     try:
         try:
             deleted = db.delete_session(session_id, sessions_dir=sessions_dir, exclude_active_write_guards=True,
                                         include_compression_chain=True)
         except TypeError:  # an older Hermes without whole-chain deletes
             deleted = db.delete_session(session_id, sessions_dir=sessions_dir, exclude_active_write_guards=True)
-    except SessionActiveWriteGuardError:
+    except write_guard_error():
         return "active"
     if deleted:
         return "deleted"

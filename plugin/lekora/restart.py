@@ -180,7 +180,8 @@ class Restart:
             try:
                 if detached:  # Hermes starts its helper first; its stop path won't start a second one
                     try:
-                        await runner._launch_detached_restart_command()
+                        if await runner._launch_detached_restart_command() is False:  # Hermes 1.x says so
+                            raise RuntimeError
                     except Exception as exc:
                         # Stopping now would leave Hermes down with nothing to bring it back.
                         log.error("Lekora: Hermes' restart helper didn't start, so it stays up: %s", type(exc).__name__)

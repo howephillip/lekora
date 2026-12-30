@@ -10,7 +10,7 @@ from lekora.hermes_analytics import read_usage  # noqa: E402
 
 
 def test_reading_an_agents_usage_from_hermes_own_store(tmp_path, monkeypatch):
-    from hermes_state import SessionDB
+    from hermes_records import SessionDB
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     db = SessionDB(db_path=tmp_path / "state.db")
     db.create_session("s1", source="lekora", model="openrouter/anthropic/claude-x")

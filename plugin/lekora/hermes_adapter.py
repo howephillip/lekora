@@ -341,7 +341,9 @@ class LekoraAdapter(BasePlatformAdapter):
     def _hermes_analytics(self):
         """Hermes' usage records and account checks (docs/analytics.md); None without them."""
         try:
-            from hermes_state import SessionDB  # noqa: F401
+            from .hermes_store import modern
+            if not modern():
+                from hermes_state import SessionDB  # noqa: F401
             from .hermes_analytics import HermesAnalytics
             return HermesAnalytics(self._profile_home)
         except Exception:
@@ -417,8 +419,10 @@ class LekoraAdapter(BasePlatformAdapter):
         try:
             from gateway.session_authorities import authority_for_home  # noqa: F401
             from gateway.session_contract import SessionRef  # noqa: F401
-            from hermes_state_runtime import list_session_admissions  # noqa: F401
             from .hermes_lanes import HermesLanes
+            from .hermes_store import modern
+            if not modern():
+                from hermes_state_runtime import list_session_admissions  # noqa: F401
         except Exception:
             logger.info("Lekora: this Hermes can't keep several chats per agent; each agent has one")
             return None
@@ -691,12 +695,13 @@ class LekoraAdapter(BasePlatformAdapter):
     def _chat_sessions_for(self, profile_id: str, limit: int) -> dict:
         """This chat's Hermes conversations, newest first (title, start, end). Read only."""
         from gateway.run import _profile_runtime_scope
-        from hermes_state import SessionDB
+        from .hermes_store import open_records
         key = self._session_key_for(profile_id)
-        if not key:
+        home = self._profile_home(profile_id)
+        if not key or not (home / "state.db").is_file():
             return {}
-        with _profile_runtime_scope(self._profile_home(profile_id), hydrate_secrets=False):
-            db = SessionDB()
+        with _profile_runtime_scope(home, hydrate_secrets=False):
+            db = open_records(home)
             try:
                 rows = db.list_sessions_rich(source=PLATFORM_NAME, session_key=key, limit=limit)
             finally:
@@ -710,7 +715,9 @@ class LekoraAdapter(BasePlatformAdapter):
     def _chat_records(self):
         """Every agent's conversations from every app, read-only (docs/continuity.md); None without Hermes' SessionDB."""
         try:
-            from hermes_state import SessionDB  # noqa: F401
+            from .hermes_store import modern
+            if not modern():
+                from hermes_state import SessionDB  # noqa: F401
             from .hermes_chats import HermesRecords
         except Exception:
             logger.info("Lekora: Hermes' session records can't be read here; chats from other apps won't show")
@@ -728,8 +735,8 @@ class LekoraAdapter(BasePlatformAdapter):
             if runner is None:
                 return None
             from gateway.session_authorities import authority_for_home
-            authority = authority_for_home(runner, self._profile_home(profile_id))
-            return getattr(authority, "db", None)
+            from .hermes_store import records_of
+            return records_of(authority_for_home(runner, self._profile_home(profile_id)))
 
         def deleted(profile_id: str, session_id: str) -> None:
             """After Hermes deleted a conversation: drop the gateway's routing entries for it, as Hermes'
@@ -880,6 +887,7 @@ class LekoraAdapter(BasePlatformAdapter):
             return
         said = {"profile_id": profile_id, "text": text, "message_id": message_id, "files": files,
                 "instructions": instructions, "spoken": spoken, "heard": heard}
+        hermes_streaming.install(self.gateway_runner)  # this agent's settings may have been read since
         await self._hand_over(profile_id, _Held(said, await self._event_for(**said)))
 
     async def _event_for(self, profile_id: str, text: str, message_id: str, files: Optional[list[dict]],
@@ -923,6 +931,17 @@ class LekoraAdapter(BasePlatformAdapter):
             logger.warning("Lekora: couldn't get Hermes ready for a message of %s", chat_id, exc_info=True)
             return True  # Hermes decides
 
+    async def _taken(self, chat_id: str, event: MessageEvent) -> None:
+        """Hermes starts an idle chat's message in the background, and one right behind it can get ahead
+        (nearly always on Hermes 1.x): the next one waits until this one has its place. A second at most."""
+        if self._lanes is None or event.get_command():
+            return
+        for _ in range(50):
+            key = self._session_key_for(chat_id)
+            if not key or key not in self._active_sessions or self._lanes.taken(chat_id):
+                return
+            await asyncio.sleep(0.02)
+
     async def _hand_over(self, chat_id: str, held: _Held) -> None:
         """A message to Hermes' own handling, once Hermes will take it. While another app's turn runs in
         the conversation it would be refused and stay queued, so it waits here, after any already waiting,
@@ -941,6 +960,7 @@ class LekoraAdapter(BasePlatformAdapter):
         try:
             if await self._claim(chat_id):
                 await self.handle_message(held.event)
+                await self._taken(chat_id, held.event)
             else:
                 waits = True
         except asyncio.CancelledError:
@@ -1037,6 +1057,7 @@ class LekoraAdapter(BasePlatformAdapter):
                 if held.event is None:
                     held.event = await self._event_for(**held.said)
                 await self.handle_message(held.event)
+                await self._taken(chat_id, held.event)
             except Exception:
                 logger.error("Lekora: a message of %s didn't reach the agent", chat_id, exc_info=True)
                 if gateway is not None:
@@ -1280,7 +1301,9 @@ class LekoraAdapter(BasePlatformAdapter):
         try:
             message_id = await self._service.prompts.ask_approval(
                 str(prompt.chat_id), str(prompt.session_key), prompt.command, prompt.description,
-                list(prompt.choices), smart_denied=bool(prompt.smart_denied))
+                list(prompt.choices), smart_denied=bool(prompt.smart_denied),
+                # Hermes 1.x: which waiting request this is, and what it's about (a command, or a new schedule)
+                request_id=getattr(prompt, "request_id", None), about=str(getattr(prompt, "kind", None) or "command"))
         except Exception as exc:
             return SendResult(success=False, error=str(exc))
         return SendResult(success=True, message_id=message_id)

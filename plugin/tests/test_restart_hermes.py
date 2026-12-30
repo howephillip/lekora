@@ -143,7 +143,7 @@ def test_now_stops_without_waiting_even_when_a_restart_is_waiting(hermes, monkey
 
 
 @pytest.mark.parametrize("marker", ["INVOCATION_ID", None])
-def test_hermes_own_stop_marks_the_cut_off_chat_to_be_picked_up_again(hermes, monkeypatch, marker):
+def test_hermes_own_stop_marks_the_cut_off_chat_to_be_picked_up_again(hermes, monkeypatch, marker, tmp_path):
     """``now`` through Hermes' own ``stop``, all of it: only the helper's process and the sweep that kills
     tool processes are records."""
     if marker:
@@ -152,8 +152,16 @@ def test_hermes_own_stop_marks_the_cut_off_chat_to_be_picked_up_again(hermes, mo
     monkeypatch.setattr(GatewayShutdownMixin, "_stop_kill_tool_subprocesses",
                         staticmethod(lambda phase: swept.append(phase) or []))
     launched = []
-    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kwargs: launched.append(argv))
-    monkeypatch.setattr(hermes_run, "_resolve_hermes_bin", lambda: ["hermes-in-a-test"])
+    real_popen = subprocess.Popen
+
+    def popen(argv, **kwargs):
+        if argv[:1] == ["/usr/bin/xcode-select"]:  # Hermes 1.x looks for git
+            return real_popen(argv, **kwargs)
+        launched.append(argv)
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    program = tmp_path / "hermes-in-a-test"  # Hermes 1.x won't start a helper for a program that isn't there
+    program.write_text("")
+    monkeypatch.setattr(hermes_run, "_resolve_hermes_bin", lambda: [str(program)])
 
     async def go():
         runner = GatewayRunner(GatewayConfig())
